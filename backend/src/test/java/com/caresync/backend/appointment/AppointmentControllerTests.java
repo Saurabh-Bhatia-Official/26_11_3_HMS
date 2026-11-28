@@ -19,6 +19,9 @@ import com.caresync.backend.membership.repository.HospitalMembershipRepository;
 import com.caresync.backend.membership.repository.MembershipAuditEventRepository;
 import com.caresync.backend.patient.entity.Patient;
 import com.caresync.backend.patient.repository.PatientRepository;
+import com.caresync.backend.opd.repository.OpdVisitRepository;
+import com.caresync.backend.opd.repository.VitalsRepository;
+import com.caresync.backend.opd.repository.OpdConsultationRepository;
 import com.caresync.backend.security.AuthAccount;
 import com.caresync.backend.security.AuthAccountRepository;
 import com.caresync.backend.security.RefreshTokenRepository;
@@ -31,6 +34,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
@@ -48,6 +52,7 @@ import java.util.concurrent.TimeUnit;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -71,9 +76,17 @@ class AppointmentControllerTests {
     @Autowired AppointmentEventRepository appointmentEvents;
     @Autowired RefreshTokenRepository refreshTokens;
     @Autowired SecurityAuditEventRepository securityAudits;
+    @Autowired OpdVisitRepository opdVisits;
+    @Autowired VitalsRepository opdVitals;
+    @Autowired OpdConsultationRepository opdConsultations;
+    @Autowired JdbcTemplate jdbc;
 
     @BeforeEach
     void clearOnlyTestSchemaRowsInForeignKeyOrder() {
+        jdbc.execute("CREATE TABLE IF NOT EXISTS opd_token_counters (hospital_uuid UUID NOT NULL, doctor_uuid UUID NOT NULL, visit_date DATE NOT NULL, last_token INTEGER NOT NULL, updated_at TIMESTAMP WITH TIME ZONE NOT NULL, PRIMARY KEY(hospital_uuid,doctor_uuid,visit_date))");
+        opdConsultations.deleteAll();
+        opdVitals.deleteAll();
+        opdVisits.deleteAll();
         appointmentEvents.deleteAll();
         appointments.deleteAll();
         refreshTokens.deleteAll();
@@ -88,6 +101,123 @@ class AppointmentControllerTests {
         securityAudits.deleteAll();
         hospitals.deleteAll();
         accounts.deleteAll();
+    }
+
+    @Test
+    void flutterAppointmentCheckInContractAndUuidRetryCreateOneVisit() throws Exception {
+        Fixture f=fixture("opd-flutter-contract");
+        String token=login(f.hospital(),MembershipRole.RECEPTIONIST,"opd-contract-reception");
+        String appointment=mvc.perform(post("/api/v1/appointments").header("Authorization",bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON).content(createJson(f,"09:00")))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String appointmentUuid=mapper.readTree(appointment).path("appointmentUuid").asText();
+        UUID localUuid=UUID.randomUUID();
+        String request="{\"uuid\":\""+localUuid+"\",\"appointmentUuid\":\""+appointmentUuid
+                +"\",\"visitDate\":\""+f.day()+"\",\"localVisitId\":42}";
+        String first=mvc.perform(post("/api/v1/opd/visits").header("Authorization",bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        long firstId=mapper.readTree(first).path("id").asLong();
+        mvc.perform(post("/api/v1/opd/visits").header("Authorization",bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.uuid").value(localUuid.toString()))
+                .andExpect(jsonPath("$.id").value(firstId));
+        org.junit.jupiter.api.Assertions.assertEquals(1,opdVisits.count());
+    }
+
+    @Test
+    void consultationCrudIsTenantScopedAndRoleProtected() throws Exception {
+        Fixture f=fixture("opd-consultation");
+        String admin=login(f.hospital(),MembershipRole.ADMIN,"opd-consult-admin");
+        String create="{\"patientUuid\":\""+f.patient().getUuid()+"\",\"doctorUuid\":\""+f.doctor().getId()+"\",\"visitDate\":\""+f.day()+"\"}";
+        String visit=mvc.perform(post("/api/v1/opd/visits").header("Authorization",bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String uuid=mapper.readTree(visit).path("uuid").asText();
+        String body="{\"complaint\":\"Headache\",\"history\":\"Two days\",\"examination\":\"Normal\",\"diagnosis\":\"Tension headache\",\"advice\":\"Rest\",\"medications\":[{\"name\":\"Drug\",\"dosage\":\"1 tablet\"}],\"followUpDate\":\""+f.day().plusDays(7)+"\"}";
+        mvc.perform(put("/api/v1/opd/visits/by-uuid/{uuid}/consultation",uuid).header("Authorization",bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+        String doctor=loginExisting(f.hospital(),f.doctorUsername());
+        mvc.perform(put("/api/v1/opd/visits/by-uuid/{uuid}/consultation",uuid).header("Authorization",bearer(doctor))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.complaint").value("Headache"));
+        mvc.perform(get("/api/v1/opd/visits/by-uuid/{uuid}/consultation",uuid).header("Authorization",bearer(admin)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.medications[0].name").value("Drug"));
+        mvc.perform(put("/api/v1/opd/visits/by-uuid/{uuid}/consultation",uuid).header("Authorization",bearer(doctor))
+                        .contentType(MediaType.APPLICATION_JSON).content(body.replace("Headache","Migraine")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.complaint").value("Migraine"));
+        String unassignedUsername="opd-consult-unassigned-doctor";
+        HospitalMembership unassignedMembership=membership(f.hospital(),MembershipRole.DOCTOR,unassignedUsername);
+        doctors.saveAndFlush(new DoctorProfile(UUID.randomUUID(),f.hospital(),unassignedMembership,
+                null,"General Medicine","MBBS",null,Instant.now()));
+        String unassignedDoctor=loginExisting(f.hospital(),unassignedUsername);
+        mvc.perform(put("/api/v1/opd/visits/by-uuid/{uuid}/consultation",uuid)
+                        .header("Authorization",bearer(unassignedDoctor))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+        String nurse=login(f.hospital(),MembershipRole.NURSE,"opd-consult-nurse");
+        mvc.perform(put("/api/v1/opd/visits/by-uuid/{uuid}/consultation",uuid).header("Authorization",bearer(nurse))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+        String receptionist=login(f.hospital(),MembershipRole.RECEPTIONIST,"opd-consult-reception");
+        mvc.perform(get("/api/v1/opd/visits/by-uuid/{uuid}/consultation",uuid).header("Authorization",bearer(receptionist)))
+                .andExpect(status().isForbidden());
+        Hospital other=hospital("OPD Other Hospital",247_890_123_890L);
+        String otherAdmin=login(other,MembershipRole.ADMIN,"opd-consult-other");
+        String otherDoctorUsername="opd-consult-other-doctor";
+        HospitalMembership otherDoctorMembership=membership(other,MembershipRole.DOCTOR,otherDoctorUsername);
+        doctors.saveAndFlush(new DoctorProfile(UUID.randomUUID(),other,otherDoctorMembership,
+                null,"General Medicine","MBBS",null,Instant.now()));
+        String otherDoctor=loginExisting(other,otherDoctorUsername);
+        mvc.perform(get("/api/v1/opd/visits/by-uuid/{uuid}/consultation",uuid).header("Authorization",bearer(otherAdmin)))
+                .andExpect(status().isNotFound());
+        mvc.perform(put("/api/v1/opd/visits/by-uuid/{uuid}/consultation",uuid).header("Authorization",bearer(otherAdmin))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+        mvc.perform(put("/api/v1/opd/visits/by-uuid/{uuid}/consultation",uuid).header("Authorization",bearer(otherDoctor))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void nonClinicalMembershipsCannotCreateOpdVisits() throws Exception {
+        Fixture f=fixture("opd-create-roles");
+        String body="{\"patientUuid\":\""+f.patient().getUuid()+"\",\"doctorUuid\":\""+f.doctor().getId()+"\",\"visitDate\":\""+f.day()+"\"}";
+        for (MembershipRole role : new MembershipRole[]{MembershipRole.ACCOUNTS, MembershipRole.PHARMACIST,
+                MembershipRole.LAB_TECHNICIAN, MembershipRole.STAFF}) {
+            String token=login(f.hospital(),role,"opd-create-"+role.name().toLowerCase());
+            mvc.perform(post("/api/v1/opd/visits").header("Authorization",bearer(token))
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isForbidden());
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(0,opdVisits.count());
+    }
+
+    @Test
+    void uuidVitalsUpsertReadAndVisitStatusRetryAreIdempotent() throws Exception {
+        Fixture f=fixture("opd-vitals-status");
+        String admin=login(f.hospital(),MembershipRole.ADMIN,"opd-vitals-admin");
+        String body="{\"patientUuid\":\""+f.patient().getUuid()+"\",\"doctorUuid\":\""+f.doctor().getId()+"\",\"visitDate\":\""+f.day()+"\"}";
+        String visit=mvc.perform(post("/api/v1/opd/visits").header("Authorization",bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String uuid=mapper.readTree(visit).path("uuid").asText();
+        String vitals="{\"bpSystolic\":120,\"bpDiastolic\":80,\"pulse\":72,\"temperatureC\":37.0}";
+        mvc.perform(put("/api/v1/opd/visits/by-uuid/{uuid}/vitals",uuid).header("Authorization",bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content(vitals))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.temperatureC").value(37.0));
+        mvc.perform(get("/api/v1/opd/visits/by-uuid/{uuid}/vitals",uuid).header("Authorization",bearer(admin)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.pulse").value(72));
+        mvc.perform(put("/api/v1/opd/visits/by-uuid/{uuid}/vitals",uuid).header("Authorization",bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content(vitals.replace("72","74")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.pulse").value(74));
+        mvc.perform(patch("/api/v1/opd/visits/by-uuid/{uuid}/status",uuid).param("status","IN_CONSULTATION").header("Authorization",bearer(admin)))
+                .andExpect(status().isOk());
+        mvc.perform(patch("/api/v1/opd/visits/by-uuid/{uuid}/status",uuid).param("status","COMPLETED").header("Authorization",bearer(admin)))
+                .andExpect(status().isOk());
+        mvc.perform(patch("/api/v1/opd/visits/by-uuid/{uuid}/status",uuid).param("status","COMPLETED").header("Authorization",bearer(admin)))
+                .andExpect(status().isOk());
     }
 
     @Test
@@ -107,6 +237,76 @@ class AppointmentControllerTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$[0].eventType").value("CREATED"));
         mvc.perform(get("/api/v1/appointments").header("Authorization", bearer(token)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1));
+    }
+
+    @Test
+    void reschedulesCancelsAndFiltersAppointmentsWithinHospital() throws Exception {
+        Fixture fixture = fixture("resched-filter");
+        String token = login(fixture.hospital(), MembershipRole.ADMIN, "appointment-admin-reschedule");
+        String created = mvc.perform(post("/api/v1/appointments").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON).content(createJson(fixture, "09:00")))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String id = mapper.readTree(created).path("appointmentUuid").asText();
+        OffsetDateTime rescheduledStart = fixture.day().atTime(10, 0)
+                .atZone(ZoneId.of("Asia/Kolkata")).toOffsetDateTime();
+
+        mvc.perform(post("/api/v1/appointments/{id}/reschedule", id)
+                        .header("Authorization", bearer(token)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"startsAt\":\"" + rescheduledStart + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.startsAt").value(org.hamcrest.Matchers.containsString("10:00")));
+
+        OffsetDateTime dayStart = fixture.day().atStartOfDay(ZoneId.of("Asia/Kolkata")).toOffsetDateTime();
+        OffsetDateTime nextDay = fixture.day().plusDays(1).atStartOfDay(ZoneId.of("Asia/Kolkata")).toOffsetDateTime();
+        mvc.perform(get("/api/v1/appointments").header("Authorization", bearer(token))
+                        .param("doctorUuid", fixture.doctor().getId().toString())
+                        .param("patientUuid", fixture.patient().getUuid().toString())
+                        .param("status", "SCHEDULED")
+                        .param("from", dayStart.toString()).param("until", nextDay.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].appointmentUuid").value(id));
+
+        mvc.perform(post("/api/v1/appointments/{id}/cancel", id).header("Authorization", bearer(token)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+        mvc.perform(get("/api/v1/appointments").header("Authorization", bearer(token))
+                        .param("status", "CANCELLED"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    @Test
+    void rejectsInvalidReferencesUnauthorizedRolesAndCrossHospitalAppointmentReads() throws Exception {
+        Fixture fixture = fixture("appointment-authorization");
+        String receptionist = login(fixture.hospital(), MembershipRole.RECEPTIONIST, "appointment-reception-auth");
+        String doctor = loginExisting(fixture.hospital(), fixture.doctorUsername());
+
+        mvc.perform(get("/api/v1/appointments")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/v1/appointments").header("Authorization", bearer(doctor))
+                        .contentType(MediaType.APPLICATION_JSON).content(createJson(fixture, "09:00")))
+                .andExpect(status().isForbidden());
+        String invalidPatient = "{\"patientUuid\":\"" + UUID.randomUUID() + "\",\"doctorUuid\":\""
+                + fixture.doctor().getId() + "\",\"startsAt\":\"" + startAt(fixture, "09:00")
+                + "\",\"appointmentType\":\"CONSULTATION\"}";
+        mvc.perform(post("/api/v1/appointments").header("Authorization", bearer(receptionist))
+                        .contentType(MediaType.APPLICATION_JSON).content(invalidPatient))
+                .andExpect(status().isNotFound());
+        String invalidDoctor = "{\"patientUuid\":\"" + fixture.patient().getUuid() + "\",\"doctorUuid\":\""
+                + UUID.randomUUID() + "\",\"startsAt\":\"" + startAt(fixture, "09:00")
+                + "\",\"appointmentType\":\"CONSULTATION\"}";
+        mvc.perform(post("/api/v1/appointments").header("Authorization", bearer(receptionist))
+                        .contentType(MediaType.APPLICATION_JSON).content(invalidDoctor))
+                .andExpect(status().isNotFound());
+
+        String created = mvc.perform(post("/api/v1/appointments").header("Authorization", bearer(receptionist))
+                        .contentType(MediaType.APPLICATION_JSON).content(createJson(fixture, "09:00")))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String id = mapper.readTree(created).path("appointmentUuid").asText();
+        Hospital otherHospital = hospital("Appointment Isolated Hospital", 247_890_123_999L);
+        String otherToken = login(otherHospital, MembershipRole.ADMIN, "appointment-admin-isolated");
+        mvc.perform(get("/api/v1/appointments/{id}", id).header("Authorization", bearer(otherToken)))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/appointments").header("Authorization", bearer(otherToken)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
     }
 
     @Test
@@ -228,9 +428,13 @@ class AppointmentControllerTests {
     }
 
     private static String createJson(Fixture fixture, String time) {
-        OffsetDateTime start = fixture.day().atTime(LocalTime.parse(time)).atZone(ZoneId.of("Asia/Kolkata")).toOffsetDateTime();
+        OffsetDateTime start = startAt(fixture, time);
         return "{\"patientUuid\":\"" + fixture.patient().getUuid() + "\",\"doctorUuid\":\"" + fixture.doctor().getId()
                 + "\",\"startsAt\":\"" + start + "\",\"appointmentType\":\"CONSULTATION\",\"reason\":\"Review\"}";
+    }
+
+    private static OffsetDateTime startAt(Fixture fixture, String time) {
+        return fixture.day().atTime(LocalTime.parse(time)).atZone(ZoneId.of("Asia/Kolkata")).toOffsetDateTime();
     }
 
     private static String bearer(String token) { return "Bearer " + token; }
