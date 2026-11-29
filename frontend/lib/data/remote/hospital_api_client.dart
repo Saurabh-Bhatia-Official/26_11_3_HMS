@@ -81,9 +81,10 @@ class HospitalApiClient {
         .timeout(const Duration(seconds: 20));
     if (response.statusCode != 200) _throwApiError(response);
     final decoded = jsonDecode(response.body);
-    if (decoded is! List)
+    if (decoded is! List) {
       throw const HospitalApiException(
           'The server returned an invalid response.');
+    }
     return decoded
         .map((row) => HospitalApiRecord.fromJson(row as Map<String, dynamic>))
         .toList(growable: false);
@@ -101,7 +102,6 @@ class HospitalApiClient {
   }
 
   Future<Map<String, dynamic>> hospitalLogin({
-    required String hospitalId,
     required String username,
     required String password,
   }) async {
@@ -110,7 +110,6 @@ class HospitalApiClient {
           _uri('/api/auth/hospital-login'),
           headers: const {'Content-Type': 'application/json'},
           body: jsonEncode({
-            'hospitalId': hospitalId,
             'username': username,
             'password': password
           }),
@@ -173,9 +172,10 @@ class HospitalApiClient {
     ).timeout(const Duration(seconds: 20));
     if (response.statusCode != 200) _throwApiError(response);
     final decoded = jsonDecode(response.body);
-    if (decoded is! List)
+    if (decoded is! List) {
       throw const HospitalApiException(
           'The server returned an invalid response.');
+    }
     return decoded.cast<Map<String, dynamic>>();
   }
 
@@ -212,8 +212,9 @@ class HospitalApiClient {
     var message = 'The request could not be completed.';
     try {
       final decoded = jsonDecode(response.body);
-      if (decoded is Map && decoded['error'] is String)
+      if (decoded is Map && decoded['error'] is String) {
         message = decoded['error'] as String;
+      }
     } catch (_) {
       // Keep the UI error generic when a response is not valid JSON.
     }

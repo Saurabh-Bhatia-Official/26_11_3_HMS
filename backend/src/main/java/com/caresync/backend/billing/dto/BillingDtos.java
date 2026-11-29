@@ -7,7 +7,6 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import jakarta.validation.constraints.Max;
@@ -51,9 +50,15 @@ public final class BillingDtos {
             @NotEmpty List<@NotNull @Valid InvoiceItemRequest> items) {}
 
     public record PaymentRequest(
-            @NotBlank @Pattern(regexp = "cash|card|upi|cheque|advance|insurance") String paymentMode,
+            @NotBlank @Pattern(regexp = "(?i)cash|card|upi|cheque|advance|insurance") String paymentMode,
             @Min(1) @Max(1000000000000L) long amountPaise,
-            @Size(max = 100) String referenceNo) {}
+            @Size(max = 100) String referenceNo,
+            @Pattern(regexp = "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+            String idempotencyKey) {
+        public PaymentRequest(String paymentMode, long amountPaise, String referenceNo) {
+            this(paymentMode, amountPaise, referenceNo, null);
+        }
+    }
 
     public record InvoiceItemResponse(long id, String itemType, Long itemId, String description, int qty,
                                       long unitPricePaise, long discountPaise, double taxRatePct, long totalPaise) {}

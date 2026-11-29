@@ -103,6 +103,15 @@ public class OpdVisit {
             Integer tokenNo,
             LocalDate visitDate
     ) {
+        this(hospitalId, hospitalUuid, patientId, doctorUuid, departmentUuid, appointmentUuid,
+                visitType, tokenNo, visitDate, null);
+    }
+
+    public OpdVisit(
+            Long hospitalId, UUID hospitalUuid, Long patientId, UUID doctorUuid,
+            UUID departmentUuid, UUID appointmentUuid, String visitType,
+            Integer tokenNo, LocalDate visitDate, UUID clientUuid
+    ) {
         this.hospitalId = hospitalId;
         this.hospitalUuid = hospitalUuid;
         this.patientId = patientId;
@@ -113,6 +122,7 @@ public class OpdVisit {
         this.tokenNo = tokenNo;
         this.visitDate = visitDate;
         this.status = OpdVisitStatus.WAITING_FOR_VITALS;
+        this.uuid = clientUuid;
     }
 
     /**

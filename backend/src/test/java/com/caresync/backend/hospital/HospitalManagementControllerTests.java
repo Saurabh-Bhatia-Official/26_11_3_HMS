@@ -56,6 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -248,7 +249,12 @@ class HospitalManagementControllerTests {
         mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/approve", firstId)
                         .header("Authorization", "Bearer " + doctorToken))
                 .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/reject", firstId)
+                        .header("Authorization", "Bearer " + doctorToken))
+                .andExpect(status().isForbidden());
         assertEquals(1, accounts.count());
+        assertEquals(HospitalStatus.PENDING,
+                registrations.findById(UUID.fromString(firstId)).orElseThrow().getStatus());
 
         String centralToken = createTokenAccount("central-reviewer", "SUPER_ADMIN", null);
         mvc.perform(get("/api/v1/platform/hospital-registrations")
@@ -260,6 +266,9 @@ class HospitalManagementControllerTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.hospitalId").value("123456789013"))
                 .andExpect(jsonPath("$.status").value("APPROVED"));
+        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/approve", firstId)
+                        .header("Authorization", "Bearer " + centralToken))
+                .andExpect(status().isConflict());
 
         Hospital approved = hospitals.findAll().stream()
                 .filter(hospital -> "North Clinic".equals(hospital.getName())).findFirst().orElseThrow();
@@ -273,6 +282,12 @@ class HospitalManagementControllerTests {
         var membership = memberships.findByAccount_Id(admin.getId()).orElseThrow();
         assertEquals(MembershipStatus.ACTIVE, membership.getStatus());
         assertEquals(MembershipRole.HOSPITAL_SUPER_ADMIN, membership.getRole());
+        assertEquals(1, memberships.count());
+        HospitalRegistration approvedRegistration = registrations.findById(UUID.fromString(firstId)).orElseThrow();
+        assertEquals(HospitalStatus.APPROVED, approvedRegistration.getStatus());
+        assertNotNull(approvedRegistration.getReviewedAt());
+        assertEquals(accounts.findByUsername("central-reviewer").orElseThrow().getId(),
+                approvedRegistration.getReviewedByAccountId());
         mvc.perform(post("/api/auth/hospital-login").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"hospital-admin\",\"password\":\"HospitalPassword9!\",\"hospitalId\":\"123456789013\"}"))
                 .andExpect(status().isOk());
@@ -284,7 +299,7 @@ class HospitalManagementControllerTests {
     }
 
     @Test
-    void hospitalLoginRequiresSelectedHospitalAndKeepsLegacyLoginPath() throws Exception {
+    void hospitalLoginIgnoresLegacyHospitalIdAndResolvesTheAccountMembership() throws Exception {
         Hospital hospital = new Hospital(UUID.randomUUID(), "Login Clinic", "LC", "Clinic", null, null,
                 null, null, Instant.now());
         hospital.approve(456_789_012_345L);
@@ -293,18 +308,26 @@ class HospitalManagementControllerTests {
                 null, null, Instant.now());
         otherHospital.approve(456_789_012_346L);
         hospitals.saveAndFlush(otherHospital);
-        accounts.save(new AuthAccount("login-admin", passwordEncoder.encode("HospitalPassword9!"),
+        AuthAccount loginAdmin = accounts.saveAndFlush(new AuthAccount("login-admin", passwordEncoder.encode("HospitalPassword9!"),
                 "Hospital Admin", "HOSPITAL_SUPER_ADMIN", 456_789_012_345L));
+        memberships.saveAndFlush(new HospitalMembership(UUID.randomUUID(), loginAdmin, hospital,
+                MembershipRole.HOSPITAL_SUPER_ADMIN, Instant.now()));
 
         mvc.perform(post("/api/auth/hospital-login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"login-admin\",\"password\":\"HospitalPassword9!\",\"hospitalId\":\"456789012345\"}"))
+                        .content("{\"username\":\"login-admin\",\"password\":\"HospitalPassword9!\"}"))
                 .andExpect(status().isOk());
         mvc.perform(post("/api/auth/hospital-login").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"login-admin\",\"password\":\"HospitalPassword9!\",\"hospitalId\":\"456789012346\"}"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.user.hospitalId")
+                        .value(456789012345L))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.user.hospitalUuid")
+                        .value(hospital.getId().toString()));
         mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"login-admin\",\"password\":\"HospitalPassword9!\"}"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.user.hospitalUuid")
+                        .value(hospital.getId().toString()));
     }
 
     @Test
@@ -365,7 +388,98 @@ class HospitalManagementControllerTests {
     }
 
     @Test
-    void legacyAccountCanAuthenticateButCannotAccessMembershipProtectedHospitalProfile() throws Exception {
+    void hospitalAdministratorCanPartiallyUpdateOnlyTheirHospitalProfile() throws Exception {
+        Hospital hospital = new Hospital(UUID.randomUUID(), "Profile Clinic", "PC", "Clinic", "Old address",
+                "111", "old@example.test", null, Instant.now());
+        hospital.approve(678_901_234_568L);
+        hospitals.saveAndFlush(hospital);
+        String adminToken = createTokenAccount("profile-admin", "HOSPITAL_ADMIN", hospital.getHospitalId());
+
+        mvc.perform(patch("/api/v1/hospitals/me").header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Updated Clinic\",\"phone\":\"222\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("Updated Clinic"))
+                .andExpect(jsonPath("$.address").value("Old address"))
+                .andExpect(jsonPath("$.phone").value("222"))
+                .andExpect(jsonPath("$.email").value("old@example.test"));
+
+        mvc.perform(patch("/api/v1/hospitals/me").header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"address\":\"  \",\"email\":null}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.address").doesNotExist());
+
+        Hospital persisted = hospitals.findById(hospital.getId()).orElseThrow();
+        assertEquals("Updated Clinic", persisted.getName());
+        assertNull(persisted.getAddress());
+        assertEquals("222", persisted.getPhone());
+        assertEquals("old@example.test", persisted.getEmail());
+        mvc.perform(get("/api/v1/hospitals/me").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hospitalId").value("678901234568"))
+                .andExpect(jsonPath("$.email").value("old@example.test"));
+    }
+
+    @Test
+    void hospitalProfileUpdateRejectsInvalidOrUnauthorizedRequests() throws Exception {
+        Hospital hospital = new Hospital(UUID.randomUUID(), "Profile Validation Clinic", "PVC", "Clinic", null,
+                null, null, null, Instant.now());
+        hospital.approve(678_901_234_569L);
+        hospitals.saveAndFlush(hospital);
+        String adminToken = createTokenAccount("profile-validation-admin", "ADMIN", hospital.getHospitalId());
+        String doctorToken = createTokenAccount("profile-validation-doctor", "DOCTOR", hospital.getHospitalId());
+        String superAdminToken = createTokenAccount("profile-validation-platform", "SUPER_ADMIN", null);
+
+        for (String body : new String[] {"{}", "{\"name\":\"   \"}", "{\"email\":\"not-an-email\"}"}) {
+            mvc.perform(patch("/api/v1/hospitals/me").header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(patch("/api/v1/hospitals/me").header("Authorization", "Bearer " + doctorToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Unauthorized\"}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(patch("/api/v1/hospitals/me").header("Authorization", "Bearer " + superAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Unauthorized\"}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(patch("/api/v1/hospitals/me").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Unauthenticated\"}"))
+                .andExpect(status().isUnauthorized());
+        assertEquals("Profile Validation Clinic", hospitals.findById(hospital.getId()).orElseThrow().getName());
+    }
+
+    @Test
+    void profileReadAndUpdateRemainBoundToAuthenticatedHospital() throws Exception {
+        Hospital owner = new Hospital(UUID.randomUUID(), "Owner Clinic", "OWN", "Clinic", null,
+                null, null, null, Instant.now());
+        owner.approve(678_901_234_570L);
+        hospitals.saveAndFlush(owner);
+        Hospital other = new Hospital(UUID.randomUUID(), "Other Clinic", "OTH", "Clinic", null,
+                null, null, null, Instant.now());
+        other.approve(678_901_234_571L);
+        hospitals.saveAndFlush(other);
+        String ownerToken = createTokenAccount("profile-owner", "HOSPITAL_SUPER_ADMIN", owner.getHospitalId());
+        String otherToken = createTokenAccount("profile-other", "HOSPITAL_ADMIN", other.getHospitalId());
+
+        mvc.perform(get("/api/v1/hospitals/me").header("Authorization", "Bearer " + otherToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hospitalId").value("678901234571"))
+                .andExpect(jsonPath("$.name").value("Other Clinic"));
+        mvc.perform(patch("/api/v1/hospitals/me").header("Authorization", "Bearer " + otherToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Updated Other\",\"hospitalId\":\"678901234570\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hospitalId").value("678901234571"))
+                .andExpect(jsonPath("$.name").value("Updated Other"));
+        mvc.perform(get("/api/v1/hospitals/me").header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hospitalId").value("678901234570"))
+                .andExpect(jsonPath("$.name").value("Owner Clinic"));
+        assertEquals("Owner Clinic", hospitals.findById(owner.getId()).orElseThrow().getName());
+    }
+
+    @Test
+    void membershiplessLegacyAccountCannotStartAHospitalSession() throws Exception {
         Hospital hospital = new Hospital(UUID.randomUUID(), "Legacy Clinic", "LEG", "Clinic", null, null,
                 null, null, Instant.now());
         hospital.approve(678_901_234_567L);
@@ -375,12 +489,9 @@ class HospitalManagementControllerTests {
         assertTrue(membershipService.resolveActiveContext(
                 accounts.findByUsername("legacy-hospital-user").orElseThrow().getId(), 678_901_234_567L).isEmpty());
 
-        String legacyLogin = mvc.perform(post("/api/auth/hospital-login").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/auth/hospital-login").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"legacy-hospital-user\",\"password\":\"HospitalPassword9!\",\"hospitalId\":\"678901234567\"}"))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        String token = new tools.jackson.databind.ObjectMapper().readTree(legacyLogin).path("accessToken").asText();
-        mvc.perform(get("/api/v1/hospitals/me").header("Authorization", "Bearer " + token))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -423,11 +534,9 @@ class HospitalManagementControllerTests {
                 null, null, Instant.now());
         hospital.approve(789_012_345_678L);
         hospitals.saveAndFlush(hospital);
-        accounts.save(new AuthAccount("session-admin", passwordEncoder.encode("HospitalPassword9!"),
-                "Hospital Admin", "HOSPITAL_SUPER_ADMIN", 789_012_345_678L));
-
+        saveHospitalMember("session-admin", "HOSPITAL_SUPER_ADMIN", hospital);
         String loginBody = mvc.perform(post("/api/auth/hospital-login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"session-admin\",\"password\":\"HospitalPassword9!\",\"hospitalId\":\"789012345678\"}"))
+                        .content("{\"username\":\"session-admin\",\"password\":\"StrongPassword9!\",\"hospitalId\":\"789012345678\"}"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         var mapper = new tools.jackson.databind.ObjectMapper();
         var loginJson = mapper.readTree(loginBody);
@@ -461,10 +570,9 @@ class HospitalManagementControllerTests {
                 null, null, Instant.now());
         hospital.approve(789_012_345_678L);
         hospitals.saveAndFlush(hospital);
-        accounts.save(new AuthAccount("suspended-session", passwordEncoder.encode("HospitalPassword9!"),
-                "Hospital Admin", "HOSPITAL_SUPER_ADMIN", 789_012_345_678L));
+        saveHospitalMember("suspended-session", "HOSPITAL_SUPER_ADMIN", hospital);
         String loginBody = mvc.perform(post("/api/auth/hospital-login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"suspended-session\",\"password\":\"HospitalPassword9!\",\"hospitalId\":\"789012345678\"}"))
+                        .content("{\"username\":\"suspended-session\",\"password\":\"StrongPassword9!\",\"hospitalId\":\"789012345678\"}"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         String refresh = new tools.jackson.databind.ObjectMapper().readTree(loginBody).path("refreshToken").asText();
 
@@ -551,11 +659,67 @@ class HospitalManagementControllerTests {
         mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/reject", registrationId)
                         .header("Authorization", "Bearer " + centralToken))
                 .andExpect(status().isNoContent());
+        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/reject", registrationId)
+                        .header("Authorization", "Bearer " + centralToken))
+                .andExpect(status().isConflict());
 
         assertEquals(0, accounts.findAll().stream().filter(a -> "rejected-admin".equals(a.getUsername())).count());
         assertEquals(HospitalStatus.REJECTED, hospitals.findAll().getFirst().getStatus());
-        assertTrue(registrations.findAll().getFirst().getAdminPasswordHash() == null);
+        HospitalRegistration reviewed = registrations.findById(UUID.fromString(registrationId)).orElseThrow();
+        assertNull(reviewed.getAdminPasswordHash());
+        assertEquals(HospitalStatus.REJECTED, reviewed.getStatus());
+        assertNotNull(reviewed.getReviewedAt());
+        assertEquals(accounts.findByUsername("central-reviewer").orElseThrow().getId(), reviewed.getReviewedByAccountId());
         mvc.perform(get("/api/v1/hospitals")).andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+    }
+
+    @Test
+    void platformHospitalListingAndDetailsAreSuperAdminOnlyAndExcludeTaxData() throws Exception {
+        String pendingId = registerAndGetRegistrationId("platform-list-pending", "HospitalPassword9!");
+        Hospital approved = new Hospital(UUID.randomUUID(), "Approved Platform Clinic", "APC", "Clinic",
+                "2 Main St", "555-0100", "ops@example.test", "SENSITIVE-TAX-ID", Instant.now());
+        approved.approve(456_789_012_347L);
+        hospitals.saveAndFlush(approved);
+
+        String superAdminToken = createTokenAccount("platform-hospital-reader", "SUPER_ADMIN", null);
+        mvc.perform(get("/api/v1/platform/hospitals?page=0&size=10")
+                        .header("Authorization", "Bearer " + superAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.items[0].hospitalUuid").exists())
+                .andExpect(jsonPath("$.items[0].taxId").doesNotExist());
+        mvc.perform(get("/api/v1/platform/hospitals?status=APPROVED")
+                        .header("Authorization", "Bearer " + superAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].hospitalId").value("456789012347"));
+        mvc.perform(get("/api/v1/platform/hospitals?status=UNKNOWN")
+                        .header("Authorization", "Bearer " + superAdminToken))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/platform/hospitals?size=101")
+                        .header("Authorization", "Bearer " + superAdminToken))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/platform/hospitals/{id}", approved.getId())
+                        .header("Authorization", "Bearer " + superAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hospitalUuid").value(approved.getId().toString()))
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.email").value("ops@example.test"))
+                .andExpect(jsonPath("$.taxId").doesNotExist());
+        mvc.perform(get("/api/v1/platform/hospitals/{id}", UUID.randomUUID())
+                        .header("Authorization", "Bearer " + superAdminToken))
+                .andExpect(status().isNotFound());
+
+        String hospitalAdminToken = createTokenAccount("platform-hospital-denied", "HOSPITAL_ADMIN",
+                approved.getHospitalId());
+        mvc.perform(get("/api/v1/platform/hospitals").header("Authorization", "Bearer " + hospitalAdminToken))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/platform/hospitals/{id}", approved.getId())
+                        .header("Authorization", "Bearer " + hospitalAdminToken))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/platform/hospitals"))
+                .andExpect(status().isUnauthorized());
+        assertNotNull(registrations.findById(UUID.fromString(pendingId)).orElseThrow());
     }
 
     private String registerAndGetRegistrationId(String username, String password) throws Exception {
@@ -594,6 +758,14 @@ class HospitalManagementControllerTests {
         } catch (Exception exception) {
             throw new AssertionError("Test account could not obtain an access token: " + account.getId(), exception);
         }
+    }
+
+    private AuthAccount saveHospitalMember(String username, String role, Hospital hospital) {
+        AuthAccount account = accounts.saveAndFlush(new AuthAccount(username,
+                passwordEncoder.encode("StrongPassword9!"), "Test Account", role, hospital.getHospitalId()));
+        memberships.saveAndFlush(new HospitalMembership(UUID.randomUUID(), account, hospital,
+                MembershipRole.valueOf(role), Instant.now()));
+        return account;
     }
 
     private static String registrationJson(String username, String password) {

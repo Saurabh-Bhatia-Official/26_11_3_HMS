@@ -22,6 +22,15 @@ public record OpdVisitRequest(
         UUID appointmentUuid,
 
         // Defaults to hospital-local current date in the service
-        LocalDate visitDate
+        LocalDate visitDate,
 
-) {}
+        // Stable client identifier allows safe retries from the offline outbox.
+        UUID uuid,
+        UUID patientUuid,
+        Long localVisitId
+) {
+    public OpdVisitRequest(Long patientId, UUID doctorUuid, UUID departmentUuid,
+            UUID appointmentUuid, LocalDate visitDate) {
+        this(patientId, doctorUuid, departmentUuid, appointmentUuid, visitDate, null, null, null);
+    }
+}

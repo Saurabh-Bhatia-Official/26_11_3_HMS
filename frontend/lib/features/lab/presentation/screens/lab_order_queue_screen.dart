@@ -308,7 +308,7 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                     const Gap(8),
                     if (uniquePatients.isNotEmpty)
                       DropdownButtonFormField<String>(
-                        value: uniquePatients.containsKey(selectedUhid)
+                        initialValue: uniquePatients.containsKey(selectedUhid)
                             ? selectedUhid
                             : uniquePatients.keys.first,
                         isExpanded: true,
@@ -352,7 +352,7 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                         style: TextStyle(fontWeight: FontWeight.bold)),
                     const Gap(8),
                     DropdownButtonFormField<String>(
-                      value: doctorList.contains(selectedDoctor)
+                      initialValue: doctorList.contains(selectedDoctor)
                           ? selectedDoctor
                           : doctorList.first,
                       isExpanded: true,
@@ -369,8 +369,9 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                         );
                       }).toList(),
                       onChanged: (val) {
-                        if (val != null)
+                        if (val != null) {
                           setModalState(() => selectedDoctor = val);
+                        }
                       },
                     ),
                     const Gap(16),
@@ -380,7 +381,7 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                         style: TextStyle(fontWeight: FontWeight.bold)),
                     const Gap(8),
                     DropdownButtonFormField<String>(
-                      value: _testTemplates.containsKey(selectedTest)
+                      initialValue: _testTemplates.containsKey(selectedTest)
                           ? selectedTest
                           : _testTemplates.keys.first,
                       isExpanded: true,
@@ -454,8 +455,9 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                                       child: Text('Swab')),
                                 ],
                                 onChanged: (val) {
-                                  if (val != null)
+                                  if (val != null) {
                                     setModalState(() => sampleType = val);
+                                  }
                                 },
                               ),
                             ],
@@ -471,7 +473,7 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                                       TextStyle(fontWeight: FontWeight.bold)),
                               const Gap(8),
                               DropdownButtonFormField<String>(
-                                value: const [
+                                initialValue: const [
                                   'Routine',
                                   'Urgent',
                                   'STAT (Emergency)'
@@ -493,8 +495,9 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                                       child: Text('STAT (Emergency)')),
                                 ],
                                 onChanged: (val) {
-                                  if (val != null)
+                                  if (val != null) {
                                     setModalState(() => priority = val);
+                                  }
                                 },
                               ),
                             ],
@@ -720,8 +723,9 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                             child: Text('Completed & Verified')),
                       ],
                       onChanged: (v) {
-                        if (v != null)
+                        if (v != null) {
                           setState(() => _selectedStatusFilter = v);
+                        }
                       },
                     ),
                     const Gap(16),

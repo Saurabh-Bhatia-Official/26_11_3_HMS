@@ -2,6 +2,29 @@ import 'dart:convert';
 
 /// Bed record model representing hospital beds and occupancy status.
 class BedModel {
+
+  factory BedModel.fromMap(Map<String, dynamic> map) {
+    return BedModel(
+      id: map['id'] as int? ?? 0,
+      bedNo: map['bed_no'] as String? ?? '',
+      ward: map['ward'] as String? ?? '',
+      type: (map['bed_type'] ?? map['type']) as String? ?? 'general',
+      tariffPaise:
+          (map['tariff_paise'] ?? map['daily_tariff_paise']) as int? ?? 0,
+      status: map['status'] as String? ?? 'available',
+      patientName: map['patient_name'] as String?,
+      uhid: map['uhid'] as String?,
+      roomId: map['room_id'] as int? ?? 0,
+      wardId: map['ward_id'] as int? ?? 0,
+      roomNo: map['room_no'] as String? ?? '',
+      floor: map['floor'] as int? ?? 0,
+      createdAt: map['created_at'] as String? ?? '',
+      updatedAt: map['updated_at'] as String? ?? '',
+    );
+  }
+
+  factory BedModel.fromJson(String source) =>
+      BedModel.fromMap(jsonDecode(source) as Map<String, dynamic>);
   const BedModel({
     required this.id,
     required this.bedNo,
@@ -27,29 +50,6 @@ class BedModel {
   bool get isOccupied => status.toLowerCase() == 'occupied';
   bool get isCleaning => status.toLowerCase() == 'cleaning';
   bool get isMaintenance => status.toLowerCase() == 'maintenance';
-
-  factory BedModel.fromMap(Map<String, dynamic> map) {
-    return BedModel(
-      id: map['id'] as int? ?? 0,
-      bedNo: map['bed_no'] as String? ?? '',
-      ward: map['ward'] as String? ?? '',
-      type: (map['bed_type'] ?? map['type']) as String? ?? 'general',
-      tariffPaise:
-          (map['tariff_paise'] ?? map['daily_tariff_paise']) as int? ?? 0,
-      status: map['status'] as String? ?? 'available',
-      patientName: map['patient_name'] as String?,
-      uhid: map['uhid'] as String?,
-      roomId: map['room_id'] as int? ?? 0,
-      wardId: map['ward_id'] as int? ?? 0,
-      roomNo: map['room_no'] as String? ?? '',
-      floor: map['floor'] as int? ?? 0,
-      createdAt: map['created_at'] as String? ?? '',
-      updatedAt: map['updated_at'] as String? ?? '',
-    );
-  }
-
-  factory BedModel.fromJson(String source) =>
-      BedModel.fromMap(jsonDecode(source) as Map<String, dynamic>);
   final int id;
   final String bedNo;
   final String ward;
@@ -239,17 +239,6 @@ class WardModel {
 /// Field names align with the Spring Boot Room API. [fromMap] also accepts
 /// legacy SQLite snake_case keys so existing local data remains readable.
 class RoomModel {
-  final int id;
-  final String uuid;
-  final int wardId;
-  final String wardName;
-  final String roomNumber;
-  final String roomType;
-  final String floor;
-  final String description;
-  final bool active;
-  final String createdAt;
-  final String updatedAt;
 
   const RoomModel({
     required this.id,
@@ -267,6 +256,40 @@ class RoomModel {
     this.updatedAt = '',
   })  : roomNumber = roomNumber ?? roomNo ?? '',
         active = active ?? isActive ?? true;
+
+  factory RoomModel.fromMap(Map<String, dynamic> map) {
+    final rawFloor = map['floor'];
+    return RoomModel(
+      id: (map['id'] as num?)?.toInt() ?? 0,
+      uuid: map['uuid'] as String? ?? '',
+      wardId: _readInt(map['wardId'] ?? map['ward_id']),
+      wardName: map['wardName'] as String? ?? map['ward_name'] as String? ?? '',
+      roomNumber:
+          map['roomNumber'] as String? ?? map['room_no'] as String? ?? '',
+      roomType: map['roomType'] as String? ?? map['room_type'] as String? ?? '',
+      floor: rawFloor?.toString() ?? '',
+      description: map['description'] as String? ?? '',
+      active: _readBool(
+        map['active'] ?? map['is_active'],
+        defaultValue: true,
+      ),
+      createdAt:
+          map['createdAt'] as String? ?? map['created_at'] as String? ?? '',
+      updatedAt:
+          map['updatedAt'] as String? ?? map['updated_at'] as String? ?? '',
+    );
+  }
+  final int id;
+  final String uuid;
+  final int wardId;
+  final String wardName;
+  final String roomNumber;
+  final String roomType;
+  final String floor;
+  final String description;
+  final bool active;
+  final String createdAt;
+  final String updatedAt;
 
   /// Backward-compatible alias for older UI code.
   @Deprecated('Use roomNumber instead.')
@@ -291,29 +314,6 @@ class RoomModel {
       if (normalized == 'false' || normalized == '0') return false;
     }
     return defaultValue;
-  }
-
-  factory RoomModel.fromMap(Map<String, dynamic> map) {
-    final rawFloor = map['floor'];
-    return RoomModel(
-      id: (map['id'] as num?)?.toInt() ?? 0,
-      uuid: map['uuid'] as String? ?? '',
-      wardId: _readInt(map['wardId'] ?? map['ward_id']),
-      wardName: map['wardName'] as String? ?? map['ward_name'] as String? ?? '',
-      roomNumber:
-          map['roomNumber'] as String? ?? map['room_no'] as String? ?? '',
-      roomType: map['roomType'] as String? ?? map['room_type'] as String? ?? '',
-      floor: rawFloor?.toString() ?? '',
-      description: map['description'] as String? ?? '',
-      active: _readBool(
-        map['active'] ?? map['is_active'],
-        defaultValue: true,
-      ),
-      createdAt:
-          map['createdAt'] as String? ?? map['created_at'] as String? ?? '',
-      updatedAt:
-          map['updatedAt'] as String? ?? map['updated_at'] as String? ?? '',
-    );
   }
 
   /// Serializes using backend JSON property names (camelCase).

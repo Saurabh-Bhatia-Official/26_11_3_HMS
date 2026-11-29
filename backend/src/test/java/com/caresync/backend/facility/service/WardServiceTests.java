@@ -27,6 +27,9 @@ class WardServiceTests {
     @Mock
     private WardRepository wardRepository;
 
+    @Mock
+    private FacilityTenantAccess tenantAccess;
+
     @InjectMocks
     private WardService wardService;
 
@@ -173,7 +176,7 @@ class WardServiceTests {
     @Test
     void rejectRequestWhenHospitalIdIsNull() {
         assertThrows(
-                IllegalStateException.class,
+                org.springframework.web.server.ResponseStatusException.class,
                 () -> wardService.getAllWards(null)
         );
 

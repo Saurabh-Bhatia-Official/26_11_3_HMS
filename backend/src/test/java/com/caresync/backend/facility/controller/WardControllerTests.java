@@ -26,6 +26,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.caresync.backend.facility.entity.Ward;
 import com.caresync.backend.facility.repository.WardRepository;
+import com.caresync.backend.hospital.repository.HospitalRepository;
+import com.caresync.backend.membership.repository.HospitalMembershipRepository;
 import com.caresync.backend.security.AuthAccount;
 import com.caresync.backend.security.AuthAccountRepository;
 
@@ -37,11 +39,15 @@ import tools.jackson.databind.ObjectMapper;
 })
 @AutoConfigureMockMvc
 class WardControllerTests {
+    private static final long TEST_HOSPITAL_ID = FacilityControllerTestAccounts.HOSPITAL_A;
+    private static final long OTHER_HOSPITAL_ID = FacilityControllerTestAccounts.HOSPITAL_B;
 
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
     @Autowired WardRepository wardRepository;
     @Autowired AuthAccountRepository accounts;
+    @Autowired HospitalRepository hospitals;
+    @Autowired HospitalMembershipRepository memberships;
     @Autowired PasswordEncoder passwordEncoder;
     @Autowired JwtEncoder jwtEncoder;
 
@@ -51,26 +57,11 @@ class WardControllerTests {
     @BeforeEach
     void setUp() {
         wardRepository.deleteAll();
+        memberships.deleteAll();
         accounts.deleteAll();
-
-        accounts.save(new AuthAccount(
-                "doctor42",
-                passwordEncoder.encode("TestPassword123!"),
-                "Doctor 42",
-                "DOCTOR",
-                42L
-        ));
-
-        accounts.save(new AuthAccount(
-                "doctor99",
-                passwordEncoder.encode("TestPassword123!"),
-                "Doctor 99",
-                "DOCTOR",
-                99L
-        ));
-
-        hospital42Token = createToken("doctor42", 42L);
-        hospital99Token = createToken("doctor99", 99L);
+        FacilityControllerTestAccounts.provision(accounts, hospitals, memberships, passwordEncoder);
+        hospital42Token = createToken("admin42", TEST_HOSPITAL_ID);
+        hospital99Token = createToken("admin99", OTHER_HOSPITAL_ID);
     }
 
 
@@ -102,11 +93,11 @@ class WardControllerTests {
     @Test
     void userCanOnlySeeWardsBelongingToTheirHospital() throws Exception {
         wardRepository.save(new Ward(
-                42L, "General Ward", "GW-01", "Hospital 42 ward"
+                TEST_HOSPITAL_ID, "General Ward", "GW-01", "Hospital 42 ward"
         ));
 
         wardRepository.save(new Ward(
-                99L, "Private Ward", "PW-01", "Hospital 99 ward"
+                OTHER_HOSPITAL_ID, "Private Ward", "PW-01", "Hospital 99 ward"
         ));
 
         mvc.perform(get("/api/v1/facilities/wards")
@@ -119,7 +110,7 @@ class WardControllerTests {
     @Test
     void userCannotAccessAnotherHospitalsWard() throws Exception {
         Ward ward = wardRepository.save(new Ward(
-                99L, "Private Ward", "PW-01", "Hospital 99 ward"
+                OTHER_HOSPITAL_ID, "Private Ward", "PW-01", "Hospital 99 ward"
         ));
 
         mvc.perform(get("/api/v1/facilities/wards/" + ward.getId())
@@ -145,7 +136,7 @@ class WardControllerTests {
     @Test
     void duplicateWardCodeInSameHospitalReturnsConflict() throws Exception {
         wardRepository.save(new Ward(
-                42L, "General Ward", "GW-01", "Existing ward"
+                TEST_HOSPITAL_ID, "General Ward", "GW-01", "Existing ward"
         ));
 
         mvc.perform(post("/api/v1/facilities/wards")
@@ -164,7 +155,7 @@ class WardControllerTests {
 @Test
 void userCannotUpdateAnotherHospitalsWard() throws Exception {
     Ward ward = wardRepository.saveAndFlush(new Ward(
-            99L, "Private Ward", "PW-01", "Hospital 99 ward"
+            OTHER_HOSPITAL_ID, "Private Ward", "PW-01", "Hospital 99 ward"
     ));
 
     mvc.perform(put("/api/v1/facilities/wards/" + ward.getId())
@@ -187,7 +178,7 @@ void userCannotUpdateAnotherHospitalsWard() throws Exception {
 @Test
 void userCannotChangeStatusOfAnotherHospitalsWard() throws Exception {
     Ward ward = wardRepository.saveAndFlush(new Ward(
-            99L, "Private Ward", "PW-01", "Hospital 99 ward"
+            OTHER_HOSPITAL_ID, "Private Ward", "PW-01", "Hospital 99 ward"
     ));
 
     mvc.perform(patch("/api/v1/facilities/wards/" + ward.getId() + "/status")

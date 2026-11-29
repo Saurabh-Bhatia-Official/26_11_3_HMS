@@ -22,13 +22,16 @@ public class BedService {
 
     private final BedRepository bedRepository;
     private final RoomRepository roomRepository;
+    private final FacilityTenantAccess tenantAccess;
 
     public BedService(
             BedRepository bedRepository,
-            RoomRepository roomRepository
+            RoomRepository roomRepository,
+            FacilityTenantAccess tenantAccess
     ) {
         this.bedRepository = bedRepository;
         this.roomRepository = roomRepository;
+        this.tenantAccess = tenantAccess;
     }
 
     public BedResponse createBed(Long hospitalId, BedRequest request) {
@@ -145,11 +148,9 @@ public class BedService {
     }
 
     private void validateHospitalId(Long hospitalId) {
-        if (hospitalId == null) {
-            throw new IllegalStateException(
-                    "No hospital is associated with the authenticated user"
-            );
-        }
+        if (hospitalId == null) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.FORBIDDEN, "Active Hospital membership required");
+        tenantAccess.requireAdministrator(hospitalId);
     }
 
     private String normalizeBedNo(String bedNo) {

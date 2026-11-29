@@ -55,9 +55,10 @@ abstract class _OnlinePageState<T extends ConsumerStatefulWidget>
     } on OnlineApiException catch (e) {
       if (mounted) setState(() => error = e.message);
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() => error =
             'The online request failed. Check your connection and retry.');
+      }
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -131,10 +132,11 @@ class _OnlineAppointmentsPageState
     final role = ref.watch(onlineHospitalSessionProvider).user?.role ?? '';
     final canCreate =
         const {'HOSPITAL_SUPER_ADMIN', 'ADMIN', 'RECEPTIONIST'}.contains(role);
-    if (!_loaded && !loading)
+    if (!_loaded && !loading) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _load();
       });
+    }
     return pageState(
         child: Column(children: [
       Padding(
@@ -226,22 +228,25 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
       _patient = _patients.isEmpty ? null : _patients.first['uuid']?.toString();
       _doctor = _doctors.isEmpty ? null : _doctors.first['id']?.toString();
       _loading = false;
-      if (_doctor != null)
+      if (_doctor != null) {
         await _loadSlots();
-      else
+      } else {
         setState(() {});
+      }
     } on OnlineApiException catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _loading = false;
           _error = e.message;
         });
+      }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _loading = false;
           _error = 'Could not load Patients and Doctors from the server.';
         });
+      }
     }
   }
 
@@ -254,22 +259,25 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
     });
     try {
       _slots = await widget.api.availability(_doctor!, _date);
-      if (mounted)
+      if (mounted) {
         setState(() {
           _loading = false;
         });
+      }
     } on OnlineApiException catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _loading = false;
           _error = e.message;
         });
+      }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _loading = false;
           _error = 'Availability could not be loaded.';
         });
+      }
     }
   }
 
@@ -277,7 +285,9 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
     if (!_formKey.currentState!.validate() ||
         _patient == null ||
         _doctor == null ||
-        _slot == null) return;
+        _slot == null) {
+      return;
+    }
     setState(() {
       _saving = true;
       _error = null;
@@ -293,17 +303,19 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
       });
       if (mounted) Navigator.pop(context, true);
     } on OnlineApiException catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _saving = false;
           _error = e.message;
         });
+      }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _saving = false;
           _error = 'Appointment could not be saved online.';
         });
+      }
     }
   }
 
@@ -329,7 +341,7 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
                                     color:
                                         Theme.of(context).colorScheme.error))),
                       DropdownButtonFormField<String>(
-                          value: _patient,
+                          initialValue: _patient,
                           decoration:
                               const InputDecoration(labelText: 'Patient'),
                           items: _patients
@@ -344,7 +356,7 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
                               : null),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
-                          value: _doctor,
+                          initialValue: _doctor,
                           decoration:
                               const InputDecoration(labelText: 'Doctor'),
                           items: _doctors
@@ -384,7 +396,7 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
                             child: const Text('Choose date'))
                       ]),
                       DropdownButtonFormField<String>(
-                          value: _slot,
+                          initialValue: _slot,
                           decoration: const InputDecoration(
                               labelText: 'Available slot (Hospital timezone)'),
                           items: _slots
@@ -399,7 +411,7 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
                               : null),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
-                          value: _type,
+                          initialValue: _type,
                           decoration: const InputDecoration(
                               labelText: 'Appointment type'),
                           items: const ['CONSULTATION', 'FOLLOW_UP', 'OTHER']
@@ -467,17 +479,19 @@ class _AppointmentDetailDialogState extends State<_AppointmentDetailDialog> {
       await widget.onChanged();
       if (mounted) Navigator.pop(context);
     } on OnlineApiException catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           loading = false;
           error = e.message;
         });
+      }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           loading = false;
           error = 'The server could not complete this change.';
         });
+      }
     }
   }
 
@@ -493,10 +507,11 @@ class _AppointmentDetailDialogState extends State<_AppointmentDetailDialog> {
     } catch (_) {
       error = 'Event history could not be loaded.';
     }
-    if (mounted)
+    if (mounted) {
       setState(() {
         loading = false;
       });
+    }
   }
 
   List<String> _transitions(String status) {
@@ -610,8 +625,9 @@ class _AppointmentDetailDialogState extends State<_AppointmentDetailDialog> {
                                         .toList(),
                                   ),
                                 );
-                                if (startsAt == null || !context.mounted)
+                                if (startsAt == null || !context.mounted) {
                                   return;
+                                }
                                 await _act(
                                     () => widget.api.reschedule(id, startsAt));
                               },
@@ -693,13 +709,14 @@ class _OnlineDepartmentsPageState
                     child: const Text('Cancel')),
                 FilledButton(
                     onPressed: () {
-                      if (formKey.currentState!.validate())
+                      if (formKey.currentState!.validate()) {
                         Navigator.pop(context, true);
+                      }
                     },
                     child: const Text('Save'))
               ],
             ));
-    if (save == true)
+    if (save == true) {
       await run(() async {
         final body = {
           'name': name.text.trim(),
@@ -715,6 +732,7 @@ class _OnlineDepartmentsPageState
         _items = await api.departments();
         _loaded = true;
       });
+    }
     name.dispose();
     code.dispose();
     description.dispose();
@@ -724,10 +742,11 @@ class _OnlineDepartmentsPageState
   Widget build(BuildContext context) {
     final role = ref.watch(onlineHospitalSessionProvider).user?.role ?? '';
     final canManage = const {'HOSPITAL_SUPER_ADMIN', 'ADMIN'}.contains(role);
-    if (!_loaded && !loading)
+    if (!_loaded && !loading) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _load();
       });
+    }
     return pageState(
         child: Column(children: [
       Padding(
@@ -821,7 +840,7 @@ class _OnlineDoctorsPageState extends _OnlinePageState<_OnlineDoctorsPage> {
                                                 ? 'Membership UUID is required.'
                                                 : null),
                                     DropdownButtonFormField<String>(
-                                        value: departmentId,
+                                        initialValue: departmentId,
                                         decoration: const InputDecoration(
                                             labelText: 'Department (optional)'),
                                         items: departments
@@ -855,13 +874,14 @@ class _OnlineDoctorsPageState extends _OnlinePageState<_OnlineDoctorsPage> {
                         child: const Text('Cancel')),
                     FilledButton(
                         onPressed: () {
-                          if (formKey.currentState!.validate())
+                          if (formKey.currentState!.validate()) {
                             Navigator.pop(context, true);
+                          }
                         },
                         child: const Text('Create'))
                   ],
                 )));
-    if (save == true)
+    if (save == true) {
       await run(() async {
         await api.createDoctor({
           'membershipId': membership.text.trim(),
@@ -872,6 +892,7 @@ class _OnlineDoctorsPageState extends _OnlinePageState<_OnlineDoctorsPage> {
         _items = await api.doctors();
         _loaded = true;
       });
+    }
     membership.dispose();
     specialization.dispose();
     qualification.dispose();
@@ -933,8 +954,9 @@ class _OnlineDoctorsPageState extends _OnlinePageState<_OnlineDoctorsPage> {
                 child: const Text('Cancel')),
             FilledButton(
                 onPressed: () {
-                  if (formKey.currentState!.validate())
+                  if (formKey.currentState!.validate()) {
                     Navigator.pop(context, true);
+                  }
                 },
                 child: const Text('Save')),
           ],
@@ -973,10 +995,11 @@ class _OnlineDoctorsPageState extends _OnlinePageState<_OnlineDoctorsPage> {
   Widget build(BuildContext context) {
     final role = ref.watch(onlineHospitalSessionProvider).user?.role ?? '';
     final canManage = const {'HOSPITAL_SUPER_ADMIN', 'ADMIN'}.contains(role);
-    if (!_loaded && !loading)
+    if (!_loaded && !loading) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _load();
       });
+    }
     return pageState(
         child: Column(children: [
       Padding(
@@ -1123,7 +1146,7 @@ class _DoctorScheduleDialogState extends State<_DoctorScheduleDialog> {
                       key: form,
                       child: Column(mainAxisSize: MainAxisSize.min, children: [
                         DropdownButtonFormField<int>(
-                            value: day,
+                            initialValue: day,
                             decoration:
                                 const InputDecoration(labelText: 'Day of week'),
                             items: List.generate(
@@ -1149,7 +1172,7 @@ class _DoctorScheduleDialogState extends State<_DoctorScheduleDialog> {
                             decoration: const InputDecoration(
                                 labelText: 'End time (HH:mm)')),
                         DropdownButtonFormField<int>(
-                            value: slotMinutes,
+                            initialValue: slotMinutes,
                             decoration: const InputDecoration(
                                 labelText: 'Server schedule slot duration'),
                             items: const [15, 20, 30, 45, 60]

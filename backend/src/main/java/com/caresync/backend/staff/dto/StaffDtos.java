@@ -41,7 +41,9 @@ public final class StaffDtos {
             @Min(0) long followupFeePaise,
             @Min(0) @Max(365) Integer followupDays,
             @Min(1) @Max(500) Integer maxSlotsPerDay,
-            Boolean active) {}
+            Boolean active,
+            @Pattern(regexp = "(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+            String uuid) {}
 
     public record StaffResponse(
             long id, String uuid, String name, String gender, LocalDate dob, String phone, String email,

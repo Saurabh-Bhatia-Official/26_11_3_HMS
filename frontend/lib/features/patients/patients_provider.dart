@@ -32,9 +32,10 @@ Future<void> _syncIfOnline(Ref ref) async {
   if (!ref.read(onlineHospitalSessionProvider).isAuthenticated) return;
   try {
     final result = await ref.read(patientSyncCoordinatorProvider).synchronize();
-    if (result.blocked)
+    if (result.blocked) {
       throw PatientSyncBlockedException(
           result.error ?? 'Hospital authorization is required.');
+    }
   } catch (_) {
     rethrow;
   }

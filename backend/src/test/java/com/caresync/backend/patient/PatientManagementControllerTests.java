@@ -100,9 +100,92 @@ class PatientManagementControllerTests {
         Patient stored = patients.findByUuid(uuid).orElseThrow();
         assertEquals(hospital.getId(), stored.getHospital().getId());
         assertEquals("Asha Patient", stored.getName());
+        assertEquals(false, stored.isVip());
+        assertEquals(null, stored.getNotes());
         assertNotNull(stored.getCreatedByAccountId());
         assertTrue(securityAuditEvents.findAll().stream()
                 .anyMatch(event -> "PATIENT_CREATED".equals(event.getEventType())));
+    }
+
+    @Test
+    void vipAndNotesRoundTripWithBackwardCompatibleDefaultsAndPartialUpdates() throws Exception {
+        Hospital hospital = hospital("Patient Notes Hospital", 234_567_890_145L);
+        String token = token(hospital, MembershipRole.ADMIN, "patient-vip-notes");
+
+        UUID defaultUuid = UUID.randomUUID();
+        mvc.perform(post("/api/v1/patients").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(createJson(defaultUuid, "Default Patient", null, null)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.isVip").value(false))
+                .andExpect(jsonPath("$.notes").doesNotExist());
+
+        UUID uuid = UUID.randomUUID();
+        String created = mvc.perform(post("/api/v1/patients").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"uuid\":\"" + uuid + "\",\"name\":\"VIP Patient\",\"isVip\":true,\"notes\":\"Initial note\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.isVip").value(true))
+                .andExpect(jsonPath("$.notes").value("Initial note"))
+                .andReturn().getResponse().getContentAsString();
+        long version = mapper.readTree(created).path("version").longValue();
+
+        mvc.perform(get("/api/v1/patients/{uuid}", uuid).header("Authorization", bearer(token)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isVip").value(true))
+                .andExpect(jsonPath("$.notes").value("Initial note"));
+
+        String preserved = "{\"version\":" + version + ",\"name\":\"VIP Patient Updated\",\"isVip\":null,\"notes\":null}";
+        String updated = mvc.perform(put("/api/v1/patients/{uuid}", uuid).header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON).content(preserved))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isVip").value(true))
+                .andExpect(jsonPath("$.notes").value("Initial note"))
+                .andReturn().getResponse().getContentAsString();
+        version = mapper.readTree(updated).path("version").longValue();
+
+        mvc.perform(put("/api/v1/patients/{uuid}", uuid).header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":" + version + ",\"name\":\"VIP Patient Updated\",\"isVip\":false,\"notes\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isVip").value(false))
+                .andExpect(jsonPath("$.notes").value(""));
+    }
+
+    @Test
+    void vipNotesValidationAndCrossHospitalUpdateDenial() throws Exception {
+        Hospital owner = hospital("Patient Notes Owner", 234_567_890_146L);
+        Hospital other = hospital("Patient Notes Other", 234_567_890_147L);
+        String ownerToken = token(owner, MembershipRole.ADMIN, "patient-notes-owner");
+        String otherToken = token(other, MembershipRole.ADMIN, "patient-notes-other");
+        String doctorToken = token(owner, MembershipRole.DOCTOR, "patient-notes-doctor");
+        UUID uuid = UUID.randomUUID();
+        String created = mvc.perform(post("/api/v1/patients").header("Authorization", bearer(ownerToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"uuid\":\"" + uuid + "\",\"name\":\"Scoped VIP\",\"isVip\":true,\"notes\":\"Private note\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+
+        mvc.perform(get("/api/v1/patients/{uuid}", uuid).header("Authorization", bearer(otherToken)))
+                .andExpect(status().isNotFound());
+        mvc.perform(put("/api/v1/patients/{uuid}", uuid).header("Authorization", bearer(otherToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":" + mapper.readTree(created).path("version").longValue()
+                                + ",\"name\":\"Stolen\",\"isVip\":false,\"notes\":\"Changed\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(put("/api/v1/patients/{uuid}", uuid).header("Authorization", bearer(doctorToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":" + mapper.readTree(created).path("version").longValue()
+                                + ",\"name\":\"Denied Edit\",\"isVip\":false,\"notes\":\"Denied\"}"))
+                .andExpect(status().isForbidden());
+        Patient unchanged = patients.findByUuid(uuid).orElseThrow();
+        assertTrue(unchanged.isVip());
+        assertEquals("Private note", unchanged.getNotes());
+
+        String longNotes = "x".repeat(2001);
+        mvc.perform(post("/api/v1/patients").header("Authorization", bearer(ownerToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"uuid\":\"" + UUID.randomUUID() + "\",\"name\":\"Invalid Notes\",\"notes\":\"" + longNotes + "\"}"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
@@ -251,9 +334,9 @@ class PatientManagementControllerTests {
         Hospital hospital = hospital("Legacy Hospital", 234_567_890_129L);
         AuthAccount legacy = accounts.saveAndFlush(new AuthAccount("legacy-patient-user",
                 passwordEncoder.encode("StrongPassword9!"), "Legacy User", "DOCTOR", hospital.getHospitalId()));
-        String legacyToken = login(hospital.getHospitalId(), legacy.getUsername(), "StrongPassword9!");
-        mvc.perform(get("/api/v1/patients").header("Authorization", bearer(legacyToken)))
-                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/auth/hospital-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"legacy-patient-user\",\"password\":\"StrongPassword9!\",\"hospitalId\":\"234567890129\"}"))
+                .andExpect(status().isUnauthorized());
 
         AuthAccount central = accounts.saveAndFlush(new AuthAccount("central-patient-admin",
                 passwordEncoder.encode("StrongPassword9!"), "Central User", "SUPER_ADMIN", null));
@@ -316,6 +399,10 @@ class PatientManagementControllerTests {
         mvc.perform(post("/api/v1/patients").header("Authorization", bearer(token))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"uuid\":\"" + UUID.randomUUID() + "\",\"name\":\"\",\"phone\":\"abc\",\"email\":\"bad\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/patients").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"uuid\":\"" + UUID.randomUUID() + "\",\"name\":\"Bad VIP\",\"isVip\":\"yes\"}"))
                 .andExpect(status().isBadRequest());
         assertEquals(0, patients.count());
     }

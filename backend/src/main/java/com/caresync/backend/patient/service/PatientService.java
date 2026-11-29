@@ -102,7 +102,7 @@ String normalizedQuery = query == null || query.isBlank()
         patient.update(request.name(), request.gender(), request.dateOfBirth(), request.ageYears(),
                 request.phone(), request.alternatePhone(), request.email(), request.address(), request.city(),
                 request.state(), request.pincode(), request.bloodGroup(), request.emergencyContactName(),
-                request.emergencyContactPhone(), context.accountId(), Instant.now());
+                request.emergencyContactPhone(), request.isVip(), request.notes(), context.accountId(), Instant.now());
         patients.flush();
         auditEvents.save(new SecurityAuditEvent("PATIENT_UPDATED", context.accountId(), Instant.now()));
         return PatientResponse.from(patient);
@@ -135,9 +135,8 @@ String normalizedQuery = query == null || query.isBlank()
 
     private TenantContext requireContext(BearerTokenFilter.AuthPrincipal principal) {
         TenantContext context = tenantContext.get();
-        if (principal == null || context == null || principal.hospitalId() == null
-                || context.accountId() != principal.userId()
-                || context.hospitalId() != principal.hospitalId()) {
+        if (principal == null || context == null
+                || !context.matches(principal.userId(), principal.hospitalId(), principal.role())) {
             throw new PatientApiException(HttpStatus.FORBIDDEN, "Active Hospital membership required");
         }
         return context;
@@ -174,6 +173,8 @@ String normalizedQuery = query == null || query.isBlank()
                 && java.util.Objects.equals(patient.getPincode(), request.pincode())
                 && java.util.Objects.equals(patient.getBloodGroup(), request.bloodGroup())
                 && java.util.Objects.equals(patient.getEmergencyContactName(), request.emergencyContactName())
-                && java.util.Objects.equals(patient.getEmergencyContactPhone(), request.emergencyContactPhone());
+                && java.util.Objects.equals(patient.getEmergencyContactPhone(), request.emergencyContactPhone())
+                && patient.isVip() == request.isVip()
+                && java.util.Objects.equals(patient.getNotes(), request.notes());
     }
 }

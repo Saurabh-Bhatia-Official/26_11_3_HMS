@@ -63,7 +63,7 @@ public class PatientCreationTransaction {
                 request.dateOfBirth(), request.ageYears(), request.phone(), request.alternatePhone(),
                 request.email(), request.address(), request.city(), request.state(), request.pincode(),
                 request.bloodGroup(), request.emergencyContactName(), request.emergencyContactPhone(),
-                actorAccountId, now);
+                request.isVip(), request.notes(), actorAccountId, now);
         Patient saved = patients.save(patient);
         entityManager.flush();
         auditEvents.save(new SecurityAuditEvent("PATIENT_CREATED", actorAccountId, now));
@@ -94,6 +94,8 @@ public class PatientCreationTransaction {
                 && java.util.Objects.equals(patient.getPincode(), request.pincode())
                 && java.util.Objects.equals(patient.getBloodGroup(), request.bloodGroup())
                 && java.util.Objects.equals(patient.getEmergencyContactName(), request.emergencyContactName())
-                && java.util.Objects.equals(patient.getEmergencyContactPhone(), request.emergencyContactPhone());
+                && java.util.Objects.equals(patient.getEmergencyContactPhone(), request.emergencyContactPhone())
+                && patient.isVip() == request.isVip()
+                && java.util.Objects.equals(patient.getNotes(), request.notes());
     }
 }

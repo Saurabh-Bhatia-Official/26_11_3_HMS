@@ -6,10 +6,15 @@ import com.caresync.backend.hospital.dto.HospitalRegistrationRequest;
 import com.caresync.backend.hospital.dto.HospitalRegistrationReviewResponse;
 import com.caresync.backend.hospital.dto.HospitalRegistrationSubmitted;
 import com.caresync.backend.hospital.dto.HospitalProfileResponse;
+import com.caresync.backend.hospital.dto.HospitalProfileUpdateRequest;
 import com.caresync.backend.hospital.dto.HospitalTimeZoneRequest;
+import com.caresync.backend.hospital.dto.PlatformHospitalResponse;
+import com.caresync.backend.common.dto.PaginationResponse;
 import com.caresync.backend.hospital.service.HospitalManagementService;
 import com.caresync.backend.security.BearerTokenFilter;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -20,11 +25,14 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.RequestParam;
 
 import java.util.List;
 import java.util.UUID;
 
 @RestController
+@Validated
 @RequestMapping("/api/v1")
 public class HospitalController {
     private final HospitalManagementService hospitals;
@@ -58,6 +66,22 @@ public class HospitalController {
         hospitals.reject(registrationId, principal);
     }
 
+    @GetMapping("/platform/hospitals")
+    public PaginationResponse<PlatformHospitalResponse> platformHospitals(
+            @RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size,
+            @AuthenticationPrincipal BearerTokenFilter.AuthPrincipal principal) {
+        return hospitals.platformHospitals(status, page, size, principal);
+    }
+
+    @GetMapping("/platform/hospitals/{hospitalUuid}")
+    public PlatformHospitalResponse platformHospital(
+            @PathVariable UUID hospitalUuid,
+            @AuthenticationPrincipal BearerTokenFilter.AuthPrincipal principal) {
+        return hospitals.platformHospital(hospitalUuid, principal);
+    }
+
     @GetMapping("/hospitals")
     public List<HospitalLoginOption> approvedHospitals() {
         return hospitals.approvedHospitals();
@@ -67,6 +91,13 @@ public class HospitalController {
     public HospitalProfileResponse currentHospital(
             @AuthenticationPrincipal BearerTokenFilter.AuthPrincipal principal) {
         return hospitals.currentHospital(principal);
+    }
+
+    @PatchMapping("/hospitals/me")
+    public HospitalProfileResponse updateCurrentHospital(
+            @Valid @RequestBody HospitalProfileUpdateRequest request,
+            @AuthenticationPrincipal BearerTokenFilter.AuthPrincipal principal) {
+        return hospitals.updateCurrentHospitalProfile(request, principal);
     }
 
     @PatchMapping("/hospitals/me/time-zone")

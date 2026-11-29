@@ -31,7 +31,7 @@ import java.util.UUID;
 
 @RestController
 @Validated
-@RequestMapping("/api/v1/patients")
+@RequestMapping({"/api/v1/patients", "/api/patients"})
 public class PatientController {
     private final PatientService patients;
 
@@ -54,7 +54,7 @@ public class PatientController {
         return patients.list(query, status, new PaginationRequest(page, size), principal);
     }
 
-    @GetMapping("/{patientUuid}")
+    @GetMapping({"/{patientUuid}", "/by-uuid/{patientUuid}"})
     public PatientResponse get(@PathVariable UUID patientUuid,
                                @AuthenticationPrincipal BearerTokenFilter.AuthPrincipal principal) {
         return patients.get(patientUuid, principal);

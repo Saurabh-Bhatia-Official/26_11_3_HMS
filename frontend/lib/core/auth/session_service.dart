@@ -194,12 +194,6 @@ class SessionNotifier extends StateNotifier<SessionState> {
         try {
           final remoteUser = await _backendApi.login(username.trim(), password);
           final remoteHospitalId = remoteUser['hospitalId'] as int?;
-          if (selectedHospitalId != null &&
-              selectedHospitalId != remoteHospitalId) {
-            await _backendApi.clearCredentials();
-            state = state.copyWith(isLoading: false);
-            return 'This account does not belong to the selected hospital.';
-          }
           final id = remoteUser['id'];
           final remoteUsername = remoteUser['username'];
           final fullName = remoteUser['fullName'];
@@ -223,10 +217,6 @@ class SessionNotifier extends StateNotifier<SessionState> {
             hospitalName: selectedHospitalName,
             isRemote: true,
           );
-          if (remoteHospitalId != null) {
-            await _db.saveSetting(
-                'active_hospital_id', remoteHospitalId.toString());
-          }
           state = SessionState(
               user: sessionUser, isAuthenticated: true, isLocked: false);
           unawaited(

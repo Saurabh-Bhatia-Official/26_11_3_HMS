@@ -55,6 +55,7 @@ public class AuthController {
 
     @GetMapping("/me")
     public AuthDtos.UserResponse me(@AuthenticationPrincipal BearerTokenFilter.AuthPrincipal principal) {
-        return new AuthDtos.UserResponse(principal.userId(), principal.username(), principal.fullName(), principal.role(), principal.hospitalId());
+        return new AuthDtos.UserResponse(principal.userId(), principal.username(), principal.fullName(), principal.role(),
+                principal.hospitalId(), principal.hospitalUuid());
     }
 }

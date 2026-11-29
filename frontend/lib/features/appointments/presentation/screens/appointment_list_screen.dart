@@ -107,7 +107,7 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
               children: [
                 pw.Text(
                   'CareSync Central Hospital',
-                  style: pw.TextStyle(
+                  style: const pw.TextStyle(
                     fontSize: 20,
                     fontWeight: pw.FontWeight.bold,
                   ),
@@ -121,7 +121,7 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
                 pw.SizedBox(height: 12),
                 pw.Text(
                   'TOKEN #${item.tokenNo}',
-                  style: pw.TextStyle(
+                  style: const pw.TextStyle(
                     fontSize: 28,
                     fontWeight: pw.FontWeight.bold,
                   ),
@@ -220,18 +220,62 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
           throw const BackendApiException(
               'The patient must be synced before this visit can be synced.');
         }
+        final api = ref.read(backendApiClientProvider);
+        final doctorPage = await api.get('/api/v1/doctors', query: {
+          'active': 'true', 'page': '0', 'size': '100',
+        });
+        final doctorItems = doctorPage is Map ? doctorPage['items'] : null;
+        final doctorMatches = doctorItems is List
+            ? doctorItems.whereType<Map>().where((d) =>
+                d['displayName']?.toString().trim().toLowerCase() ==
+                    item.doctorName.trim().toLowerCase() &&
+                d['departmentName']?.toString().trim().toLowerCase() ==
+                    item.department.trim().toLowerCase()).toList()
+            : <Map>[];
+        if (doctorMatches.length != 1) {
+          throw const BackendApiException(
+            'The selected doctor cannot be matched uniquely to an active backend doctor profile.',
+          );
+        }
+        final doctor = doctorMatches.single;
+        final visitDay = DateTime.tryParse(item.date)?.toLocal();
+        final appointments = await api.get('/api/v1/appointments', query: {
+          'patientUuid': patient.uuid,
+          'doctorUuid': doctor['id'].toString(),
+          'page': '0', 'size': '100',
+        });
+        final appointmentItems = appointments is Map ? appointments['items'] : null;
+        final matchingAppointments = appointmentItems is List
+            ? appointmentItems.whereType<Map>().where((a) {
+                final startsAt = DateTime.tryParse(a['startsAt']?.toString() ?? '')?.toLocal();
+                return startsAt != null && visitDay != null &&
+                    startsAt.year == visitDay.year && startsAt.month == visitDay.month &&
+                    startsAt.day == visitDay.day &&
+                    const {'SCHEDULED', 'CONFIRMED', 'CHECKED_IN'}
+                        .contains(a['status']);
+              }).toList()
+            : <Map>[];
+        if (matchingAppointments.length > 1) {
+          throw const BackendApiException(
+            'More than one backend appointment matches this local visit; it was kept local to avoid linking the wrong record.',
+          );
+        }
+        final appointmentUuid = matchingAppointments.length == 1
+            ? matchingAppointments.single['appointmentUuid']?.toString()
+            : null;
         await db.hmsDao.enqueueSyncOperation(
           operationId: visit.uuid,
           resourceType: 'visit',
           method: 'POST',
-          path: '/api/visits',
+          path: '/api/v1/opd/visits',
           payloadJson: jsonEncode({
             'uuid': visit.uuid,
-            'patientUuid': patient.uuid,
-            'visitType': 'opd',
-            'visitDate':
-                DateTime.now().toUtc().toIso8601String().substring(0, 10),
-            'status': 'open',
+            if (appointmentUuid == null) 'patientUuid': patient.uuid,
+            if (appointmentUuid == null) 'doctorUuid': doctor['id'],
+            if (appointmentUuid == null) 'departmentUuid': doctor['departmentId'],
+            if (appointmentUuid != null) 'appointmentUuid': appointmentUuid,
+            'visitDate': (visitDay ?? DateTime.now()).toIso8601String().substring(0, 10),
+            'localVisitId': visitId,
           }),
         );
         final errors = await ref.read(hmsSyncServiceProvider).syncPending();

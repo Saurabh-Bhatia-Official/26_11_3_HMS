@@ -13,11 +13,15 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface DoctorProfileRepository extends JpaRepository<DoctorProfile, UUID> {
+    long countByHospital_Id(UUID hospitalId);
+
     boolean existsByMembership_Id(UUID membershipId);
 
     Optional<DoctorProfile> findByIdAndHospital_Id(UUID doctorId, UUID hospitalId);
 
     Optional<DoctorProfile> findByMembership_IdAndHospital_Id(UUID membershipId, UUID hospitalId);
+
+    Optional<DoctorProfile> findByHospital_IdAndStaffId(UUID hospitalId, Long staffId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select d from DoctorProfile d where d.id = :doctorId and d.hospital.id = :hospitalId")

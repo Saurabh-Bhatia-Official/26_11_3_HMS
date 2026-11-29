@@ -264,7 +264,7 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              value: _genders.contains(_gender)
+                              initialValue: _genders.contains(_gender)
                                   ? _gender
                                   : _genders.first,
                               decoration: const InputDecoration(
@@ -311,7 +311,7 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
                           const Gap(16),
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              value: _bloodGroups.contains(_bloodGroup)
+                              initialValue: _bloodGroups.contains(_bloodGroup)
                                   ? _bloodGroup
                                   : _bloodGroups.first,
                               decoration: const InputDecoration(

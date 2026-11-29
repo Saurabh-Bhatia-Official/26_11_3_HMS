@@ -2,35 +2,6 @@ import 'dart:convert';
 
 /// OPD Visit record model including patient vitals, diagnosis and clinical notes.
 class OpdVisitModel {
-  final int id;
-  final String uuid;
-  final String tokenNo;
-  final String patientName;
-  final String uhid;
-  final String doctorName;
-  final String department;
-  final String ageGender;
-  final String status;
-  final String complaint;
-  final String history;
-  final String examination;
-  final String diagnosis;
-  final String advice;
-  final String bpSys;
-  final String bpDia;
-  final String pulse;
-  final String temp;
-  final String spo2;
-  final String weight;
-  final String height;
-  final List<Map<String, String>> medications;
-  final int patientId;
-  final int doctorId;
-  final String visitDate;
-  final String icdCode;
-  final String followUpDate;
-  final String createdAt;
-  final String updatedAt;
 
   const OpdVisitModel({
     required this.id,
@@ -111,6 +82,35 @@ class OpdVisitModel {
 
   factory OpdVisitModel.fromJson(String source) =>
       OpdVisitModel.fromMap(jsonDecode(source) as Map<String, dynamic>);
+  final int id;
+  final String uuid;
+  final String tokenNo;
+  final String patientName;
+  final String uhid;
+  final String doctorName;
+  final String department;
+  final String ageGender;
+  final String status;
+  final String complaint;
+  final String history;
+  final String examination;
+  final String diagnosis;
+  final String advice;
+  final String bpSys;
+  final String bpDia;
+  final String pulse;
+  final String temp;
+  final String spo2;
+  final String weight;
+  final String height;
+  final List<Map<String, String>> medications;
+  final int patientId;
+  final int doctorId;
+  final String visitDate;
+  final String icdCode;
+  final String followUpDate;
+  final String createdAt;
+  final String updatedAt;
   String get vitalsSummary =>
       'BP $bpSys/$bpDia, Pulse $pulse, Temp $temp°F, SpO2 $spo2%';
 

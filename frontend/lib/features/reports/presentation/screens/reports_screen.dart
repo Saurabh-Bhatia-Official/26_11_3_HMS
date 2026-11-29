@@ -52,8 +52,6 @@ class ReportsScreen extends ConsumerWidget {
           final ipdCount = data['totalAdmissions'] as int;
           final departments = data['departments'] as List<Map<String, dynamic>>;
 
-          final deptReportDate = DateFormat('EEE, dd MMM yyyy')
-              .format(DateTime.parse(data['reportFrom'] as String));
           final deptGeneratedTime = DateFormat('hh:mm a')
               .format(DateTime.parse(data['generatedAt'] as String).toLocal());
 
@@ -212,6 +210,12 @@ class ReportsScreen extends ConsumerWidget {
                             else
                               ...departments.map((dept) {
                                 final deptTotal = dept['totalPaise'] as int;
+                                final transactionDate = dept['transactionDate'] as String?;
+                                final deptReportDate =
+                                    transactionDate?.isNotEmpty == true
+                                        ? DateFormat('EEE, dd MMM yyyy').format(
+                                            DateTime.parse(transactionDate!))
+                                        : '-';
                                 final pct = revenuePaise > 0
                                     ? ((deptTotal / revenuePaise) * 100)
                                         .toStringAsFixed(1)

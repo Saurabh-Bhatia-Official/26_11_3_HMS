@@ -13,6 +13,8 @@ class PatientServerRecord {
   String get uhid => json['uhid'] as String;
   int get version => (json['version'] as num).toInt();
   String get status => json['status'] as String? ?? 'ACTIVE';
+  bool get isVip => json['isVip'] as bool? ?? false;
+  String? get notes => json['notes'] as String?;
 }
 
 class PatientApiClient {

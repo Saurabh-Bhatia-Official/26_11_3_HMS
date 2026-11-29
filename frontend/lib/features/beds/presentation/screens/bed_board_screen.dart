@@ -378,8 +378,9 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                           value: 'Pediatric', child: Text('Pediatric')),
                     ],
                     onChanged: (v) {
-                      if (v != null)
+                      if (v != null) {
                         setModalState(() => typeController.text = v);
+                      }
                     },
                   ),
                   const Gap(12),
@@ -389,10 +390,12 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                         labelText: 'Daily Tariff (₹) *', hintText: 'e.g. 1200'),
                     keyboardType: TextInputType.number,
                     validator: (v) {
-                      if (v == null || v.trim().isEmpty)
+                      if (v == null || v.trim().isEmpty) {
                         return 'Tariff is required';
-                      if (double.tryParse(v.trim()) == null)
+                      }
+                      if (double.tryParse(v.trim()) == null) {
                         return 'Must be a valid number';
+                      }
                       return null;
                     },
                   ),

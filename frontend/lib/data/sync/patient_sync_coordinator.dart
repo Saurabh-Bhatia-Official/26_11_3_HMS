@@ -34,8 +34,9 @@ class PatientSyncCoordinator {
   PatientSyncDao get _sync => _db.patientSyncDao;
 
   Future<PatientSyncResult> synchronize() async {
-    if (_running || !_session.state.isAuthenticated)
+    if (_running || !_session.state.isAuthenticated) {
       return const PatientSyncResult();
+    }
     _running = true;
     var acknowledged = 0;
     try {
@@ -64,13 +65,14 @@ class PatientSyncCoordinator {
                 : (conflict ? 'SERVER_VERSION_CONFLICT' : 'SERVER_UNAVAILABLE'),
             updatedAt: DateTime.now().toIso8601String(),
           );
-          if (blocked)
+          if (blocked) {
             return PatientSyncResult(
               acknowledged: acknowledged,
               blocked: true,
               error:
                   'Saved on this device. Sync requires an active Hospital membership.',
             );
+          }
         } catch (_) {
           await _sync.markFailure(
             entry: entry,
@@ -152,9 +154,10 @@ class PatientSyncCoordinator {
 
   Future<T> _withToken<T>(Future<T> Function(String token) request) async {
     var token = await _session.accessTokenForApi();
-    if (token == null)
+    if (token == null) {
       throw const HospitalApiException('Active Hospital session required.',
           statusCode: 401);
+    }
     try {
       return await request(token);
     } on HospitalApiException catch (error) {

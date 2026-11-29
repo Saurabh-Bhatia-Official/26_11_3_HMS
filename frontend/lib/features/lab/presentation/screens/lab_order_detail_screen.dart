@@ -371,12 +371,12 @@ class _LabOrderDetailScreenState extends ConsumerState<LabOrderDetailScreen> {
                         'Reported on: ${DateTime.now().toLocal().toString().split(".")[0]}',
                         style: TextStyle(
                             fontSize: 10, color: Colors.grey.shade600)),
-                    Column(
+                    const Column(
                       children: [
-                        const Text('___________________________',
+                        Text('___________________________',
                             style: TextStyle(fontSize: 10)),
-                        const Gap(2),
-                        const Text('Verified Pathologist / Technologist',
+                        Gap(2),
+                        Text('Verified Pathologist / Technologist',
                             style: TextStyle(
                                 fontSize: 11, fontWeight: FontWeight.bold)),
                       ],

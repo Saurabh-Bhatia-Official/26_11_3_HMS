@@ -4,6 +4,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import com.caresync.backend.common.dto.PaginationRequest;
+import com.caresync.backend.common.dto.PaginationResponse;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,6 +54,11 @@ public class LabService {
                 .stream().map(LabService::testResponse).toList();
     }
 
+    @Transactional(readOnly = true)
+    public LabDtos.TestResponse test(long id) {
+        return testResponse(findTest(id));
+    }
+
     public LabDtos.TestResponse createTest(LabDtos.TestRequest request) {
         LabTest test = new LabTest(access.hospitalId(), request.name().trim(), request.category(),
                 request.sampleType(), request.pricePaise(), request.turnaroundHours(),
@@ -69,9 +79,28 @@ public class LabService {
 
     @Transactional(readOnly = true)
     public List<LabDtos.OrderResponse> orders(String status) {
-        return orders.findAllByHospitalIdAndDeletedFalseOrderByOrderedAtDesc(access.hospitalId()).stream()
-                .filter(order -> status == null || status.isBlank() || order.getStatus().equals(status))
-                .map(LabService::orderResponse).toList();
+        List<LabOrder> result = status == null || status.isBlank()
+                ? orders.findAllByHospitalIdAndDeletedFalseOrderByOrderedAtDesc(access.hospitalId())
+                : orders.findAllByHospitalIdAndDeletedFalseAndStatusIgnoreCaseOrderByOrderedAtDesc(
+                        access.hospitalId(), status.trim());
+        return result.stream().map(LabService::orderResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public LabDtos.OrderResponse order(long id) {
+        LabOrder order = orders.findByIdAndHospitalIdAndDeletedFalse(id, access.hospitalId())
+                .orElseThrow(() -> BusinessException.notFound("Lab order"));
+        return orderResponse(order);
+    }
+
+    @Transactional(readOnly = true)
+    public PaginationResponse<LabDtos.OrderResponse> pageOrders(String status, PaginationRequest page) {
+        String normalizedStatus = status == null || status.isBlank() ? null : status.trim();
+        Page<LabOrder> result = orders.searchHospitalOrders(access.hospitalId(), normalizedStatus,
+                PageRequest.of(page.page(), page.size(), Sort.by(Sort.Order.desc("orderedAt"),
+                        Sort.Order.desc("id"))));
+        return PaginationResponse.of(result.getContent().stream().map(LabService::orderResponse).toList(),
+                page, result.getTotalElements());
     }
 
     public LabDtos.OrderResponse createOrder(LabDtos.OrderRequest request) {
@@ -117,6 +146,10 @@ public class LabService {
         if (!required.isEmpty() && !required.equals(names)) {
             throw BusinessException.invalid("Results must include each configured test parameter exactly once");
         }
+        if (!order.getResults().isEmpty()) {
+            if (sameResults(order.getResults(), request.results())) return orderResponse(order);
+            throw BusinessException.conflict("Results already exist; corrections require an approved amendment workflow");
+        }
         List<LabResult> results = request.results().stream()
                 .map(result -> new LabResult(result.parameterName().trim(), result.value().trim(), result.unit(),
                         result.referenceRange(), result.abnormalFlag())).toList();
@@ -154,6 +187,25 @@ public class LabService {
             return new LabTestParameter(name, parameter.unit(), parameter.rangeLow(), parameter.rangeHigh(),
                     parameter.referenceText());
         }).toList();
+    }
+
+    private static boolean sameResults(List<LabResult> persisted, List<LabDtos.ResultValueRequest> requested) {
+        if (persisted.size() != requested.size()) return false;
+        java.util.Map<String, LabDtos.ResultValueRequest> byName = new java.util.HashMap<>();
+        for (LabDtos.ResultValueRequest result : requested) {
+            byName.put(result.parameterName().trim().toLowerCase(), result);
+        }
+        for (LabResult result : persisted) {
+            LabDtos.ResultValueRequest candidate = byName.get(result.getParameterName().trim().toLowerCase());
+            if (candidate == null
+                    || !result.getResultValue().equals(candidate.value().trim())
+                    || !result.getUnit().equals(candidate.unit() == null ? "" : candidate.unit())
+                    || !result.getReferenceRange().equals(candidate.referenceRange() == null ? "" : candidate.referenceRange())
+                    || !result.getAbnormalFlag().equals(candidate.abnormalFlag() == null ? "normal" : candidate.abnormalFlag())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private LabTest findTest(long id) {

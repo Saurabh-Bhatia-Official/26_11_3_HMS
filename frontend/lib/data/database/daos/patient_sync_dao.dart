@@ -180,8 +180,8 @@ class PatientSyncDao extends DatabaseAccessor<AppDatabase> {
         await customStatement(
           'INSERT INTO patients '
           '(uuid, uhid, name, gender, dob, age_years, phone, alt_phone, email, address, city, state, pincode, '
-          'blood_group, emergency_contact_name, emergency_contact_phone, is_vip, created_at, updated_at, is_deleted) '
-          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)',
+          'blood_group, emergency_contact_name, emergency_contact_phone, is_vip, notes, created_at, updated_at, is_deleted) '
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
           [
             uuid,
             localAlias,
@@ -199,6 +199,8 @@ class PatientSyncDao extends DatabaseAccessor<AppDatabase> {
             patient['bloodGroup'],
             patient['emergencyContactName'],
             patient['emergencyContactPhone'],
+            patient['isVip'] == true ? 1 : 0,
+            patient['notes'],
             createdAt,
             updatedAt
           ],
@@ -207,7 +209,7 @@ class PatientSyncDao extends DatabaseAccessor<AppDatabase> {
         await customStatement(
           'UPDATE patients SET name = ?, gender = ?, dob = ?, age_years = ?, phone = ?, alt_phone = ?, email = ?, '
           'address = ?, city = ?, state = ?, pincode = ?, blood_group = ?, emergency_contact_name = ?, '
-          'emergency_contact_phone = ?, updated_at = ? WHERE id = ?',
+          'emergency_contact_phone = ?, is_vip = ?, notes = ?, updated_at = ? WHERE id = ?',
           [
             patient['name'],
             patient['gender'],
@@ -223,6 +225,8 @@ class PatientSyncDao extends DatabaseAccessor<AppDatabase> {
             patient['bloodGroup'],
             patient['emergencyContactName'],
             patient['emergencyContactPhone'],
+            patient['isVip'] == true ? 1 : 0,
+            patient['notes'],
             updatedAt,
             existingRows.single.read<int>('id')
           ],

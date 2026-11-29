@@ -34,10 +34,12 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
     final lower = clean.toLowerCase().replaceAll('-', '').replaceAll(' ', '');
     if (lower.contains('multi')) return 'Multispeciality Hospital';
     if (lower.contains('general')) return 'General Hospital';
-    if (lower.contains('clinic') || lower.contains('outpatient'))
+    if (lower.contains('clinic') || lower.contains('outpatient')) {
       return 'Clinic / Outpatient';
-    if (lower.contains('trauma') || lower.contains('emergency'))
+    }
+    if (lower.contains('trauma') || lower.contains('emergency')) {
       return 'Trauma & Emergency Center';
+    }
     if (lower.contains('diagnos')) return 'Diagnostic Clinic';
     if (lower.contains('surgery')) return 'Day Surgery Center';
     return _facilityTypes.first;

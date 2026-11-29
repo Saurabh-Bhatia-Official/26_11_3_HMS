@@ -155,6 +155,17 @@ class MembershipControllerTests {
 
         grant(employee, "DOCTOR").andExpect(status().isCreated());
 
+        AuthAccount delegatedAdmin = createAccount("membership-delegated-admin", "STAFF", HOSPITAL_ID);
+        grant(delegatedAdmin, "HOSPITAL_ADMIN").andExpect(status().isCreated());
+        String delegatedToken = login(delegatedAdmin.getUsername(), HOSPITAL_ID).accessToken();
+        mvc.perform(get("/api/v1/memberships").header("Authorization", bearer(delegatedToken)))
+                .andExpect(status().isOk());
+        AuthAccount peerAdmin = createAccount("membership-peer-admin", "STAFF", HOSPITAL_ID);
+        mvc.perform(post("/api/v1/memberships").header("Authorization", bearer(delegatedToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":" + peerAdmin.getId() + ",\"role\":\"HOSPITAL_ADMIN\"}"))
+                .andExpect(status().isForbidden());
+
         mvc.perform(post("/api/v1/memberships").header("Authorization", bearer(hospitalAdminToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountId\":" + otherHospitalAccount.getId() + ",\"role\":\"NURSE\"}"))

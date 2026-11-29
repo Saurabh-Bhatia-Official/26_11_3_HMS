@@ -157,6 +157,11 @@ class OnlineClinicalApi {
         if (active != null) 'active': '$active',
       });
 
+  Future<Map<String, dynamic>> dashboardStats({String? date}) =>
+      _object('GET', '/api/reports/dashboard/stats', query: {
+        if (date != null) 'date': date,
+      });
+
   Future<Map<String, dynamic>> department(String id) =>
       _object('GET', '/api/v1/departments/$id');
   Future<Map<String, dynamic>> createDepartment(Map<String, dynamic> body) =>

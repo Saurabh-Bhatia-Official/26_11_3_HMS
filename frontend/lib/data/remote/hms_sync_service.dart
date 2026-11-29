@@ -1,3 +1,5 @@
+import 'package:hospital_management/data/remote/hms_sync_service.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -58,7 +60,14 @@ class HmsSyncService {
     if (!_api.isConfigured || _isSyncing) return const [];
     _isSyncing = true;
     try {
-      final operations = await _database.hmsDao.getPendingSyncOperations();
+      final queued = await _database.hmsDao.getPendingSyncOperations();
+      final indexed = queued.indexed.toList()
+        ..sort((a, b) {
+          final priority = _syncPriority(a.$2['resource_type'] as String)
+              .compareTo(_syncPriority(b.$2['resource_type'] as String));
+          return priority != 0 ? priority : a.$1.compareTo(b.$1);
+        });
+      final operations = indexed.map((entry) => entry.$2).toList();
       final errors = <String>[];
       for (final operation in operations) {
         final operationId = operation['operation_id'] as String;
@@ -68,16 +77,85 @@ class HmsSyncService {
           final payload =
               jsonDecode(operation['payload_json'] as String) as Object?;
 
+          final resourceType = operation['resource_type'] as String;
+          if (resourceType == 'admission' && payload is Map) {
+            final visitUuid = payload['visitUuid']?.toString();
+            if (visitUuid != null) {
+              final dependency =
+                  await _database.hmsDao.getSyncOperationStatus(visitUuid);
+              if (dependency != null && dependency != 'completed') continue;
+            }
+          }
+          if (resourceType == 'ipd-cancel') {
+            final admissionUuid = _admissionUuidFromPath(path);
+            if (admissionUuid == null) {
+              throw const BackendApiException(
+                  'Cancellation operation has no admission UUID.');
+            }
+            final dependency =
+                await _database.hmsDao.getSyncOperationStatus(admissionUuid);
+            // A missing create outbox row means this admission was imported from
+            // the server or its create operation was already compacted. Pending,
+            // failed, or otherwise nonterminal creates still block cancellation.
+            if (dependency != null && dependency != 'completed') continue;
+          }
+          if (const {'ipd-nursing-note', 'ipd-treatment', 'ipd-discharge'}
+              .contains(resourceType)) {
+            final admissionUuid = _admissionUuidFromPath(path);
+            if (admissionUuid != null) {
+              final dependency =
+                  await _database.hmsDao.getSyncOperationStatus(admissionUuid);
+              if (dependency != null && dependency != 'completed') continue;
+            }
+          }
+
+          dynamic response;
           if (method == 'POST') {
-            await _api.post(path, body: payload, idempotencyKey: operationId);
+            response = await _api.post(path,
+                body: payload, idempotencyKey: operationId);
           } else if (method == 'PUT') {
-            await _api.put(path, body: payload);
+            response = await _api.put(path, body: payload);
+          } else if (method == 'PATCH') {
+            response = await _api.patch(path, body: payload);
           } else if (method == 'DELETE') {
-            await _api.delete(path);
+            response = await _api.delete(path);
           } else {
             throw BackendApiException('Unsupported sync method: $method');
           }
-          await _api.post(path, body: payload, idempotencyKey: operationId);
+          if (method == 'POST' &&
+              operation['resource_type'] == 'visit' &&
+              response is Map &&
+              response['id'] is num &&
+              response['uuid'] is String) {
+            await _database.hmsDao.saveOpdServerMapping(
+              localVisitUuid: operationId,
+              localVisitId: (payload is Map && payload['localVisitId'] is num)
+                  ? (payload['localVisitId'] as num).toInt()
+                  : 0,
+              serverVisitId: (response['id'] as num).toInt(),
+              serverVisitUuid: response['uuid'] as String,
+            );
+          }
+          if (method == 'POST' &&
+              resourceType == 'admission' &&
+              path == '/api/ipd/admissions') {
+            final expectedUuid = payload is Map ? payload['uuid'] : null;
+            if (response is! Map ||
+                response['uuid'] != expectedUuid ||
+                response['admissionNumber'] is! String) {
+              throw const BackendApiException(
+                  'Backend acknowledgement did not match the queued admission.');
+            }
+          }
+          if (method == 'POST' && resourceType == 'ipd-cancel') {
+            final expectedUuid = _admissionUuidFromPath(path);
+            if (response is! Map ||
+                response['uuid'] != expectedUuid ||
+                response['status'] != 'CANCELLED') {
+              throw const BackendApiException(
+                  'Backend acknowledgement did not confirm admission cancellation.');
+            }
+          }
           await _database.hmsDao.markSyncOperationComplete(operationId);
         } on BackendConnectionException {
           errors.add('Saved locally; waiting for online connection.');
@@ -86,8 +164,20 @@ class HmsSyncService {
           break;
         } on BackendApiException catch (error) {
           // If conflict/already exists (e.g. 409), treat as completed to avoid blocking the queue
-          if (error.statusCode == 409 ||
-              error.message.toLowerCase().contains('already exists')) {
+          final isOpd = const {
+            'visit',
+            'consultation',
+            'vitals',
+            'visit-status',
+            'admission',
+            'ipd-nursing-note',
+            'ipd-treatment',
+            'ipd-discharge',
+            'ipd-cancel'
+          }.contains(operation['resource_type']);
+          if (!isOpd &&
+              (error.statusCode == 409 ||
+                  error.message.toLowerCase().contains('already exists'))) {
             await _database.hmsDao.markSyncOperationComplete(operationId);
           } else {
             await _database.hmsDao
@@ -117,6 +207,20 @@ class HmsSyncService {
     } finally {
       _isSyncing = false;
     }
+  }
+
+  static int _syncPriority(String resourceType) => switch (resourceType) {
+        'patient' => 0,
+        'visit' => 1,
+        'admission' => 2,
+        'ipd-cancel' => 3,
+        'ipd-nursing-note' || 'ipd-treatment' || 'ipd-discharge' => 4,
+        _ => 10,
+      };
+
+  static String? _admissionUuidFromPath(String path) {
+    final match = RegExp(r'^/api/ipd/admissions/([^/]+)/').firstMatch(path);
+    return match?.group(1);
   }
 
   Future<void> retryFailedOperations() async {

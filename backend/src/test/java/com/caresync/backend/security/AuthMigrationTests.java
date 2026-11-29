@@ -61,6 +61,8 @@ class AuthMigrationTests {
         Flyway flyway = Flyway.configure()
                 .dataSource(databaseUrl, "sa", "")
                 .locations("classpath:db/migration")
+                // V5 uses a PostgreSQL-only partial expression index; this H2 fixture covers V1-V4.
+                .target("4")
                 .load();
         flyway.migrate();
 

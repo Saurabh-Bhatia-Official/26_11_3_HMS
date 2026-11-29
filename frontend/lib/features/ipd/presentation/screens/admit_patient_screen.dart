@@ -1,3 +1,5 @@
+import 'package:hospital_management/core/providers/hms_providers.dart';
+
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -28,6 +30,7 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
   String _ward = 'All';
   String _bed = '';
   String _doctor = '';
+  String? _doctorMembershipId;
   String _paymentMode = 'Cash';
 
   Future<void> _admit() async {
@@ -49,6 +52,30 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
         const SnackBar(
             content: Text('Select a synced patient before admission.')),
       );
+      return;
+    }
+
+    final selectedBed = remoteSession
+        ? (await db.hmsDao.getAllBeds())
+            .where((b) =>
+                b.bedNo == _bed &&
+                b.status.toLowerCase() == 'available' &&
+                (_ward == 'All' || b.ward == _ward))
+            .firstOrNull
+        : null;
+    if (remoteSession && selectedBed == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Select an available bed before admission.'),
+      ));
+      return;
+    }
+    if (remoteSession &&
+        (_doctorMembershipId == null || _doctorMembershipId!.isEmpty)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Select an active hospital doctor before admission.'),
+      ));
       return;
     }
 
@@ -80,7 +107,7 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
 
     await db.hmsDao.insertIpdAdmission(admission);
     String? syncError;
-    if (remoteSession && localPatient != null) {
+    if (remoteSession && localPatient != null && selectedBed != null) {
       final serverDate =
           DateTime.now().toUtc().toIso8601String().substring(0, 10);
       await db.hmsDao.enqueueSyncOperation(
@@ -100,14 +127,18 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
         operationId: admissionUuid,
         resourceType: 'admission',
         method: 'POST',
-        path: '/api/admissions',
+        path: '/api/ipd/admissions',
         payloadJson: jsonEncode({
           'uuid': admissionUuid,
           'patientUuid': localPatient.uuid,
           'visitUuid': visitUuid,
-          'admitDate': serverDate,
+          'bedNo': selectedBed.bedNo,
+          'wardName': selectedBed.ward,
+          'doctorName': _doctor.split(' (').first.trim(),
+          'doctorMembershipId': _doctorMembershipId,
+          'admitDate': now.toUtc().toIso8601String(),
           'reason': _reasonController.text.trim(),
-          'status': 'admitted',
+          'depositPaise': deposit,
         }),
       );
       final errors = await ref.read(hmsSyncServiceProvider).syncPending();
@@ -146,6 +177,8 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
     final patientsAsync = ref.watch(patientListProvider);
     final bedsAsync = ref.watch(bedsListProvider);
     final staffAsync = ref.watch(staffListProvider);
+    final doctorMembershipsAsync = ref.watch(ipdDoctorMembershipsProvider);
+    final remoteSession = ref.watch(sessionProvider).user?.isRemote ?? false;
 
     final patients = patientsAsync.value ?? [];
     final allBeds = bedsAsync.value ?? [];
@@ -164,16 +197,45 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
       _bed = filteredBeds.first.bedNo;
     }
 
-    final doctors = (staffAsync.value ?? [])
-        .where((s) => s.role.toLowerCase().contains('doctor'))
-        .map((s) => '${s.name} (${s.department})')
-        .toSet()
-        .toList();
+    final doctorMemberships =
+        doctorMembershipsAsync.value ?? const <Map<String, dynamic>>[];
+    String remoteDoctorLabel(Map<String, dynamic> doctor) {
+      final membershipId = doctor['membershipId']?.toString() ?? '';
+      final suffix = membershipId.length >= 8
+          ? membershipId.substring(0, 8)
+          : membershipId;
+      final specialization = doctor['specialization']?.toString() ?? '';
+      return '${doctor['displayName'] ?? 'Doctor'} ($specialization) · $suffix';
+    }
+
+    final hasRemoteDoctorChoices =
+        remoteSession && doctorMemberships.isNotEmpty;
+    final doctors = hasRemoteDoctorChoices
+        ? doctorMemberships.map(remoteDoctorLabel).toList()
+        : (staffAsync.value ?? [])
+            .where((s) => s.role.toLowerCase().contains('doctor'))
+            .map((s) => '${s.name} (${s.department})')
+            .toSet()
+            .toList();
 
     if (_doctor.isEmpty && doctors.isNotEmpty) {
       _doctor = doctors.first;
+      if (hasRemoteDoctorChoices) {
+        _doctorMembershipId = doctorMemberships
+            .firstWhere(
+              (doctor) => remoteDoctorLabel(doctor) == _doctor,
+            )['membershipId']
+            ?.toString();
+      }
     } else if (doctors.isNotEmpty && !doctors.contains(_doctor)) {
       _doctor = doctors.first;
+      if (hasRemoteDoctorChoices) {
+        _doctorMembershipId = doctorMemberships
+            .firstWhere(
+              (doctor) => remoteDoctorLabel(doctor) == _doctor,
+            )['membershipId']
+            ?.toString();
+      }
     }
 
     return Scaffold(
@@ -248,7 +310,7 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              value:
+                              initialValue:
                                   wards.contains(_ward) ? _ward : wards.first,
                               decoration: const InputDecoration(
                                 labelText: 'Ward *',
@@ -273,11 +335,12 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                           const Gap(16),
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              value: filteredBeds.any((b) => b.bedNo == _bed)
-                                  ? _bed
-                                  : (filteredBeds.isNotEmpty
-                                      ? filteredBeds.first.bedNo
-                                      : null),
+                              initialValue:
+                                  filteredBeds.any((b) => b.bedNo == _bed)
+                                      ? _bed
+                                      : (filteredBeds.isNotEmpty
+                                          ? filteredBeds.first.bedNo
+                                          : null),
                               decoration: const InputDecoration(
                                 labelText: 'Available Bed *',
                                 prefixIcon: Icon(Icons.hotel),
@@ -295,8 +358,9 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                                           child: Text('No available beds'))
                                     ],
                               onChanged: (v) {
-                                if (v != null && v.isNotEmpty)
+                                if (v != null && v.isNotEmpty) {
                                   setState(() => _bed = v);
+                                }
                               },
                               validator: (v) => v == null || v.isEmpty
                                   ? 'Bed required'
@@ -308,7 +372,7 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                       const Gap(16),
 
                       DropdownButtonFormField<String>(
-                        value: doctors.contains(_doctor)
+                        initialValue: doctors.contains(_doctor)
                             ? _doctor
                             : (doctors.isNotEmpty ? doctors.first : null),
                         decoration: const InputDecoration(
@@ -326,8 +390,19 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                                     child: Text('No doctors registered'))
                               ],
                         onChanged: (v) {
-                          if (v != null && v.isNotEmpty)
-                            setState(() => _doctor = v);
+                          if (v != null && v.isNotEmpty) {
+                            setState(() {
+                              _doctor = v;
+                              if (hasRemoteDoctorChoices) {
+                                _doctorMembershipId = doctorMemberships
+                                    .firstWhere(
+                                      (doctor) =>
+                                          remoteDoctorLabel(doctor) == v,
+                                    )['membershipId']
+                                    ?.toString();
+                              }
+                            });
+                          }
                         },
                         validator: (v) =>
                             v == null || v.isEmpty ? 'Doctor required' : null,
@@ -406,7 +481,7 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                           const Gap(16),
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              value: const [
+                              initialValue: const [
                                 'Cash',
                                 'UPI / QR',
                                 'Card (POS)',

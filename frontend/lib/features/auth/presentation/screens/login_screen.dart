@@ -58,7 +58,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _nursePasswordController = TextEditingController(text: 'Nurse@1234');
   final _staffUsernameController = TextEditingController();
   final _staffPasswordController = TextEditingController(text: 'Staff@1234');
-  bool _customStaffExpanded = false;
+  final bool _customStaffExpanded = false;
 
   bool _isSubmitting = false;
 
@@ -516,7 +516,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           // ── Hospital Selector ──────────────────────────────────────────────
           if (hospitals.isNotEmpty) ...[
             DropdownButtonFormField<HospitalModel>(
-              value: hospitals.any((h) => h.id == _selectedHospital?.id)
+              initialValue: hospitals.any((h) => h.id == _selectedHospital?.id)
                   ? hospitals.firstWhere((h) => h.id == _selectedHospital?.id)
                   : hospitals.first,
               decoration: const InputDecoration(
@@ -799,8 +799,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             textCapitalization: TextCapitalization.words,
             textInputAction: TextInputAction.next,
             validator: (value) {
-              if (value == null || value.trim().isEmpty)
+              if (value == null || value.trim().isEmpty) {
                 return 'Hospital name is required';
+              }
               return null;
             },
           ),
@@ -820,8 +821,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   textCapitalization: TextCapitalization.characters,
                   textInputAction: TextInputAction.next,
                   validator: (value) {
-                    if (value == null || value.trim().isEmpty)
+                    if (value == null || value.trim().isEmpty) {
                       return 'Code required';
+                    }
                     return null;
                   },
                 ),
@@ -829,7 +831,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               const Gap(12),
               Expanded(
                 child: DropdownButtonFormField<String>(
-                  value: _hospType,
+                  initialValue: _hospType,
                   decoration: const InputDecoration(
                     labelText: 'Type',
                     prefixIcon: Icon(Icons.category_outlined),
@@ -897,8 +899,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             textCapitalization: TextCapitalization.words,
             textInputAction: TextInputAction.next,
             validator: (value) {
-              if (value == null || value.trim().isEmpty)
+              if (value == null || value.trim().isEmpty) {
                 return 'Full name is required';
+              }
               return null;
             },
           ),
@@ -918,8 +921,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   textInputAction: TextInputAction.next,
                   autocorrect: false,
                   validator: (value) {
-                    if (value == null || value.trim().isEmpty)
+                    if (value == null || value.trim().isEmpty) {
                       return 'Username required';
+                    }
                     if (value.trim().contains(' ')) return 'No spaces allowed';
                     if (value.trim().length < 3) return 'Min 3 chars';
                     return null;
@@ -938,10 +942,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   keyboardType: TextInputType.emailAddress,
                   textInputAction: TextInputAction.next,
                   validator: (value) {
-                    if (value == null || value.trim().isEmpty)
+                    if (value == null || value.trim().isEmpty) {
                       return 'Email required';
-                    if (!value.contains('@') || !value.contains('.'))
+                    }
+                    if (!value.contains('@') || !value.contains('.')) {
                       return 'Invalid email';
+                    }
                     return null;
                   },
                 ),
@@ -997,10 +1003,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             textInputAction: TextInputAction.done,
             onFieldSubmitted: (_) => _submitCreateHospitalAndSuperAdmin(),
             validator: (value) {
-              if (value == null || value.isEmpty)
+              if (value == null || value.isEmpty) {
                 return 'Please confirm password';
-              if (value != _adminPasswordController.text)
+              }
+              if (value != _adminPasswordController.text) {
                 return 'Passwords do not match';
+              }
               return null;
             },
           ),

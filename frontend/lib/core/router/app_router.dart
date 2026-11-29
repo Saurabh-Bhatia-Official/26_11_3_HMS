@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/auth/auto_lock_service.dart';
-import 'package:hospital_management/data/models/hms_models.dart';
 import 'package:hospital_management/core/auth/online_hospital_session.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/permissions/permission_service.dart';

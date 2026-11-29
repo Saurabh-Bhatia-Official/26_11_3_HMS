@@ -16,12 +16,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -34,6 +36,8 @@ import com.caresync.backend.hospital.repository.HospitalRegistrationRepository;
 import com.caresync.backend.hospital.repository.HospitalRepository;
 import com.caresync.backend.membership.repository.HospitalMembershipRepository;
 import com.caresync.backend.membership.repository.MembershipAuditEventRepository;
+import com.caresync.backend.membership.entity.HospitalMembership;
+import com.caresync.backend.membership.entity.MembershipRole;
 import com.caresync.backend.patient.repository.PatientRepository;
 
 import tools.jackson.databind.JsonNode;
@@ -58,6 +62,7 @@ class AuthControllerTests {
     @Autowired PasswordEncoder passwordEncoder;
     @Autowired SecurityAuditEventRepository auditEvents;
     @Autowired JwtEncoder jwtEncoder;
+    @Autowired JwtDecoder jwtDecoder;
     @Autowired AuthService authService;
     @Autowired JdbcTemplate jdbc;
     @Autowired RefreshTokenCleanupJob cleanupJob;
@@ -82,8 +87,10 @@ class AuthControllerTests {
                 "Clinic", null, null, null, null, Instant.now());
         activeHospital.approve(TEST_HOSPITAL_ID);
         hospitals.saveAndFlush(activeHospital);
-        accounts.save(new AuthAccount("doctor1", passwordEncoder.encode("CorrectHorseBattery9!"),
+        AuthAccount doctor = accounts.saveAndFlush(new AuthAccount("doctor1", passwordEncoder.encode("CorrectHorseBattery9!"),
                 "Test Doctor", "DOCTOR", TEST_HOSPITAL_ID));
+        memberships.saveAndFlush(new HospitalMembership(java.util.UUID.randomUUID(), doctor,
+                activeHospital, MembershipRole.DOCTOR, Instant.now()));
     }
 
     @Test
@@ -110,6 +117,95 @@ class AuthControllerTests {
                         .content(mapper.writeValueAsString(java.util.Map.of(
                                 "username", "platform-admin", "password", "CentralPassword9!",
                                 "hospitalId", Long.toString(TEST_HOSPITAL_ID)))))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void hospitalSessionRequiresAnActiveMembershipForLoginAccessAndRefresh() throws Exception {
+        accounts.saveAndFlush(new AuthAccount("orphan", passwordEncoder.encode("CorrectHorseBattery9!"),
+                "Unlinked Account", "DOCTOR", TEST_HOSPITAL_ID));
+        loginStatus("orphan", "CorrectHorseBattery9!", 401);
+
+        JsonNode tokens = login("doctor1", "CorrectHorseBattery9!");
+        HospitalMembership membership = memberships.findByAccount_Id(
+                accounts.findByUsername("doctor1").orElseThrow().getId()).orElseThrow();
+        membership.deactivate(Instant.now());
+        memberships.saveAndFlush(membership);
+
+        mvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + tokens.path("accessToken").asText()))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/auth/refresh").contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(java.util.Map.of("refreshToken", tokens.path("refreshToken").asText()))))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void hospitalLoginNeedsOnlyCredentialsAndTokenTenantComesFromMembershipUuid() throws Exception {
+        Hospital hospital = hospitals.findByHospitalIdAndStatus(TEST_HOSPITAL_ID,
+                com.caresync.backend.hospital.entity.HospitalStatus.APPROVED).orElseThrow();
+        HospitalMembership membership = memberships.findByAccount_Id(
+                accounts.findByUsername("doctor1").orElseThrow().getId()).orElseThrow();
+
+        JsonNode response = mapper.readTree(mvc.perform(post("/api/auth/hospital-login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"doctor1\",\"password\":\"CorrectHorseBattery9!\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+
+        var jwt = jwtDecoder.decode(response.path("accessToken").asText());
+        assertEquals(hospital.getId().toString(), jwt.getClaimAsString("hospitalUuid"));
+        assertEquals(membership.getId().toString(), jwt.getClaimAsString("membershipId"));
+        assertEquals(hospital.getId().toString(), response.path("user").path("hospitalUuid").asText());
+        mvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + response.path("accessToken").asText()))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.hospitalUuid")
+                        .value(hospital.getId().toString()));
+
+        mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"doctor1\",\"password\":\"CorrectHorseBattery9!\"}"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.user.role")
+                        .value("DOCTOR"));
+    }
+
+    @Test
+    void emailShapedRegisteredUsernameCanAuthenticateWithoutPublicHospitalId() throws Exception {
+        Hospital hospital = hospitals.findByHospitalIdAndStatus(TEST_HOSPITAL_ID,
+                com.caresync.backend.hospital.entity.HospitalStatus.APPROVED).orElseThrow();
+        AuthAccount emailUsername = accounts.saveAndFlush(new AuthAccount("doctor@example.test",
+                passwordEncoder.encode("CorrectHorseBattery9!"), "Email User", "DOCTOR", TEST_HOSPITAL_ID));
+        memberships.saveAndFlush(new HospitalMembership(java.util.UUID.randomUUID(), emailUsername, hospital,
+                MembershipRole.DOCTOR, Instant.now()));
+
+        mvc.perform(post("/api/auth/hospital-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"doctor@example.test\",\"password\":\"CorrectHorseBattery9!\"}"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void existingMembershipConstraintRejectsMultipleHospitalAssignmentsForOneAccount() {
+        Hospital otherHospital = new Hospital(java.util.UUID.randomUUID(), "Second Auth Hospital", "AUTH-2",
+                "Clinic", null, null, null, null, Instant.now());
+        otherHospital.approve(123_456_789_043L);
+        hospitals.saveAndFlush(otherHospital);
+        AuthAccount account = accounts.findByUsername("doctor1").orElseThrow();
+
+        org.junit.jupiter.api.Assertions.assertThrows(DataIntegrityViolationException.class,
+                () -> memberships.saveAndFlush(new HospitalMembership(java.util.UUID.randomUUID(), account,
+                        otherHospital, MembershipRole.DOCTOR, Instant.now())));
+    }
+
+    @Test
+    void inactiveHospitalInvalidatesExistingAccessAndRefreshSessions() throws Exception {
+        JsonNode tokens = login("doctor1", "CorrectHorseBattery9!");
+        Hospital hospital = hospitals.findByHospitalIdAndStatus(TEST_HOSPITAL_ID,
+                com.caresync.backend.hospital.entity.HospitalStatus.APPROVED).orElseThrow();
+        hospital.suspend();
+        hospitals.saveAndFlush(hospital);
+
+        mvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + tokens.path("accessToken").asText()))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/auth/refresh").contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(java.util.Map.of("refreshToken", tokens.path("refreshToken").asText()))))
                 .andExpect(status().isUnauthorized());
     }
 
@@ -221,15 +317,29 @@ class AuthControllerTests {
     }
 
     @Test
-    void tokenIsRejectedWhenDatabaseHospitalScopeChanges() throws Exception {
+    void accountLegacyHospitalIdDoesNotOverrideMembershipTenantContext() throws Exception {
         JsonNode issued = login("doctor1", "CorrectHorseBattery9!");
+        Hospital hospital = hospitals.findByHospitalIdAndStatus(TEST_HOSPITAL_ID,
+                com.caresync.backend.hospital.entity.HospitalStatus.APPROVED).orElseThrow();
         long id = accounts.findByUsername("doctor1").orElseThrow().getId();
         jdbc.update("UPDATE auth_accounts SET hospital_id = ? WHERE id = ?", 99L, id);
         mvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + issued.path("accessToken").asText()))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.hospitalUuid")
+                        .value(hospital.getId().toString()));
         mvc.perform(post("/api/auth/refresh").contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(java.util.Map.of("refreshToken", issued.path("refreshToken").asText()))))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void hospitalLoginDoesNotRequireLegacyAccountHospitalIdWhenMembershipIsActive() throws Exception {
+        jdbc.update("UPDATE auth_accounts SET hospital_id = NULL WHERE username = ?", "doctor1");
+        mvc.perform(post("/api/auth/hospital-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"doctor1\",\"password\":\"CorrectHorseBattery9!\"}"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.user.hospitalUuid")
+                        .isNotEmpty());
     }
 
     @Test
@@ -282,6 +392,19 @@ class AuthControllerTests {
         JsonNode response = mapper.readTree(mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
         assertEquals(true, response.path("user").path("hospitalId").isNull());
+    }
+
+    @Test
+    void platformSuperAdminCannotAccessClinicalOrLegacyBusinessEndpoints() throws Exception {
+        accounts.save(new AuthAccount("platform-clinical-check", passwordEncoder.encode("AnotherStrongPassphrase9!"),
+                "Platform Admin", "SUPER_ADMIN", null));
+        JsonNode tokens = login("platform-clinical-check", "AnotherStrongPassphrase9!");
+        String bearer = "Bearer " + tokens.path("accessToken").asText();
+
+        mvc.perform(get("/api/v1/patients").header("Authorization", bearer))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/patients").header("Authorization", bearer))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -369,10 +492,6 @@ private JsonNode login(String username, String password) throws Exception {
     body.put("username", username);
     body.put("password", password);
 
-    if (!isSuperAdmin) {
-        body.put("hospitalId", String.valueOf(account.getHospitalId()));
-    }
-
     return mapper.readTree(
             mvc.perform(post(path)
                     .contentType(MediaType.APPLICATION_JSON)
@@ -391,7 +510,6 @@ private JsonNode login(String username, String password) throws Exception {
         java.util.Map<String, String> body = new java.util.HashMap<>();
         body.put("username", username);
         body.put("password", password);
-        if (!path.equals("/api/auth/login")) body.put("hospitalId", Long.toString(TEST_HOSPITAL_ID));
         mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(body)))
                 .andExpect(status().is(status));
     }

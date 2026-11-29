@@ -527,8 +527,9 @@ class _DispenseScreenState extends ConsumerState<DispenseScreen> {
                               data: (patients) {
                                 final uniquePatients = <String, dynamic>{};
                                 for (final p in patients) {
-                                  if (p.uhid.isNotEmpty)
+                                  if (p.uhid.isNotEmpty) {
                                     uniquePatients[p.uhid] = p;
+                                  }
                                 }
                                 final hasMatch =
                                     uniquePatients.containsKey(_customerUhid);
@@ -897,7 +898,7 @@ class _DispenseScreenState extends ConsumerState<DispenseScreen> {
                         ),
                         const Gap(24),
                         DropdownButtonFormField<String>(
-                          value: _paymentModes.contains(_paymentMode)
+                          initialValue: _paymentModes.contains(_paymentMode)
                               ? _paymentMode
                               : _paymentModes.first,
                           decoration: const InputDecoration(

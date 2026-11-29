@@ -44,7 +44,7 @@ class HmsPdfGenerator {
             children: [
               pw.Text(
                 hospitalName.toUpperCase(),
-                style: pw.TextStyle(
+                style: const pw.TextStyle(
                   fontSize: 18,
                   fontWeight: pw.FontWeight.bold,
                   color: primaryColor,
@@ -72,7 +72,7 @@ class HmsPdfGenerator {
                 ),
                 child: pw.Text(
                   documentTitle.toUpperCase(),
-                  style: pw.TextStyle(
+                  style: const pw.TextStyle(
                     fontSize: 11,
                     fontWeight: pw.FontWeight.bold,
                     color: PdfColors.white,
@@ -159,7 +159,7 @@ class HmsPdfGenerator {
 
               // KPI Summary Grid
               pw.Text('KEY PERFORMANCE INDICATORS (TODAY)',
-                  style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12, color: primaryColor)),
+                  style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12, color: primaryColor)),
               pw.SizedBox(height: 10),
               pw.Table(
                 border: pw.TableBorder.all(color: borderColor),
@@ -188,12 +188,12 @@ class HmsPdfGenerator {
                     _tableCell('Accounts & Cashier'),
                   ]),
                   pw.TableRow(children: [
-                    _tableCell("Inpatient Bed Occupancy"),
+                    _tableCell('Inpatient Bed Occupancy'),
                     _tableCell('$occupiedBeds / $totalBeds Beds ($bedOccupancy)', isBold: true),
                     _tableCell('Inpatient Nursing / Ward Master'),
                   ]),
                   pw.TableRow(children: [
-                    _tableCell("Pending Diagnostic Lab Tests"),
+                    _tableCell('Pending Diagnostic Lab Tests'),
                     _tableCell('$pendingLabTests pending/in-progress', isBold: true),
                     _tableCell('Clinical Pathology & Biochemistry'),
                   ]),
@@ -202,7 +202,7 @@ class HmsPdfGenerator {
 
               pw.SizedBox(height: 24),
               pw.Text('FACILITY BED DISTRIBUTION SUMMARY',
-                  style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12, color: primaryColor)),
+                  style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12, color: primaryColor)),
               pw.SizedBox(height: 8),
               pw.Text(
                 'Total Available Capacity: ${totalBeds - (occupiedBeds as int)} Beds\nOperational Status: Fully Synchronized (Local Drift & PostgreSQL Cloud)\nVerified against actual database tables without estimations.',
@@ -225,7 +225,7 @@ class HmsPdfGenerator {
                     children: [
                       pw.Container(width: 140, height: 1, color: PdfColors.black),
                       pw.SizedBox(height: 4),
-                      pw.Text('Medical Superintendent / Director', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                      pw.Text('Medical Superintendent / Director', style: const pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
                     ],
                   ),
                 ],
@@ -292,7 +292,7 @@ class HmsPdfGenerator {
                     pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
-                        pw.Text('Patient Name: $patientName', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
+                        pw.Text('Patient Name: $patientName', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
                         pw.SizedBox(height: 2),
                         pw.Text('UHID: $uhid • Age/Gender: $ageGender', style: const pw.TextStyle(fontSize: 9)),
                       ],
@@ -300,7 +300,7 @@ class HmsPdfGenerator {
                     pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.end,
                       children: [
-                        pw.Text('Consultant: Dr. $doctorName', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
+                        pw.Text('Consultant: Dr. $doctorName', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
                         pw.SizedBox(height: 2),
                         pw.Text('Queue Token: #$tokenNo • Reg No: MCI/2018/7841', style: const pw.TextStyle(fontSize: 9)),
                       ],
@@ -318,7 +318,7 @@ class HmsPdfGenerator {
                     child: pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
-                        pw.Text('RECORDED VITALS', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
+                        pw.Text('RECORDED VITALS', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
                         pw.SizedBox(height: 2),
                         pw.Text(vitals.isNotEmpty ? vitals : 'Normal parameters recorded.', style: const pw.TextStyle(fontSize: 9)),
                       ],
@@ -328,7 +328,7 @@ class HmsPdfGenerator {
                     child: pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
-                        pw.Text('CLINICAL DIAGNOSIS', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
+                        pw.Text('CLINICAL DIAGNOSIS', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
                         pw.SizedBox(height: 2),
                         pw.Text(diagnosis.isNotEmpty ? diagnosis : 'Under clinical evaluation', style: const pw.TextStyle(fontSize: 9)),
                       ],
@@ -341,9 +341,9 @@ class HmsPdfGenerator {
               // Rx Symbol & Prescribed Drugs
               pw.Row(
                 children: [
-                  pw.Text('Rx', style: pw.TextStyle(fontSize: 22, fontWeight: pw.FontWeight.bold, color: primaryColor)),
+                  pw.Text('Rx', style: const pw.TextStyle(fontSize: 22, fontWeight: pw.FontWeight.bold, color: primaryColor)),
                   pw.SizedBox(width: 8),
-                  pw.Text('MEDICATIONS & PHARMACOLOGICAL REGIMEN', style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+                  pw.Text('MEDICATIONS & PHARMACOLOGICAL REGIMEN', style: const pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
                 ],
               ),
               pw.SizedBox(height: 8),
@@ -389,14 +389,14 @@ class HmsPdfGenerator {
 
               if (clinicalNotes != null && clinicalNotes.isNotEmpty) ...[
                 pw.SizedBox(height: 14),
-                pw.Text('ADVICE & DIETARY GUIDELINES', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
+                pw.Text('ADVICE & DIETARY GUIDELINES', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
                 pw.SizedBox(height: 4),
                 pw.Text(clinicalNotes, style: const pw.TextStyle(fontSize: 9)),
               ],
 
               if (followUp != null && followUp.isNotEmpty) ...[
                 pw.SizedBox(height: 10),
-                pw.Text('FOLLOW UP: $followUp', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: secondaryColor)),
+                pw.Text('FOLLOW UP: $followUp', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: secondaryColor)),
               ],
 
               pw.Spacer(),
@@ -409,7 +409,7 @@ class HmsPdfGenerator {
                     children: [
                       pw.Container(width: 150, height: 1, color: PdfColors.black),
                       pw.SizedBox(height: 4),
-                      pw.Text('Dr. $doctorName', style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+                      pw.Text('Dr. $doctorName', style: const pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
                       pw.Text('Signature & Registration Stamp', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
                     ],
                   ),
@@ -470,12 +470,12 @@ class HmsPdfGenerator {
                       children: [
                         pw.Text(
                           hospitalName.toUpperCase(),
-                          style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12, color: primaryColor),
+                          style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12, color: primaryColor),
                         ),
                         pw.Container(
                           padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: pw.BoxDecoration(color: secondaryColor, borderRadius: pw.BorderRadius.circular(2)),
-                          child: pw.Text('PATIENT PASS', style: pw.TextStyle(color: PdfColors.white, fontSize: 8, fontWeight: pw.FontWeight.bold)),
+                          child: pw.Text('PATIENT PASS', style: const pw.TextStyle(color: PdfColors.white, fontSize: 8, fontWeight: pw.FontWeight.bold)),
                         ),
                       ],
                     ),
@@ -500,12 +500,12 @@ class HmsPdfGenerator {
                           child: pw.Column(
                             crossAxisAlignment: pw.CrossAxisAlignment.start,
                             children: [
-                              pw.Text(patient.name.toUpperCase(), style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 13)),
+                              pw.Text(patient.name.toUpperCase(), style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 13)),
                               pw.SizedBox(height: 3),
-                              pw.Text('UHID: ${patient.uhid}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11, color: primaryColor)),
+                              pw.Text('UHID: ${patient.uhid}', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11, color: primaryColor)),
                               pw.SizedBox(height: 3),
                               pw.Text('Gender / Age: ${patient.gender} • ${patient.ageYears} Yrs', style: const pw.TextStyle(fontSize: 9)),
-                              pw.Text('Blood Group: ${patient.bloodGroup.isNotEmpty ? patient.bloodGroup : "Not Recorded"}', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: PdfColors.red800)),
+                              pw.Text('Blood Group: ${patient.bloodGroup.isNotEmpty ? patient.bloodGroup : "Not Recorded"}', style: const pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: PdfColors.red800)),
                               pw.Text('Phone: ${patient.phone}', style: const pw.TextStyle(fontSize: 9)),
                               pw.Text('Emergency Contact: ${patient.emergencyContactName} (${patient.emergencyContactPhone})', style: const pw.TextStyle(fontSize: 8)),
                             ],
@@ -519,7 +519,7 @@ class HmsPdfGenerator {
                       mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                       children: [
                         pw.Text('Registered: ${patient.createdAt.isNotEmpty ? patient.createdAt.substring(0, 10) : DateFormat("yyyy-MM-dd").format(DateTime.now())}', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
-                        pw.Text('Barcode: *${patient.uhid}*', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                        pw.Text('Barcode: *${patient.uhid}*', style: const pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
                       ],
                     ),
                   ],
@@ -527,7 +527,7 @@ class HmsPdfGenerator {
               ),
 
               pw.SizedBox(height: 24),
-              pw.Text('IMPORTANT PATIENT INFORMATION', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: primaryColor)),
+              pw.Text('IMPORTANT PATIENT INFORMATION', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: primaryColor)),
               pw.SizedBox(height: 6),
               pw.Text(
                 '1. Always carry this card during hospital visits, diagnostic test collections, and pharmacy purchases.\n'
@@ -633,7 +633,7 @@ class HmsPdfGenerator {
           return pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
-              pw.Text(hospitalName.toUpperCase(), style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12), textAlign: pw.TextAlign.center),
+              pw.Text(hospitalName.toUpperCase(), style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12), textAlign: pw.TextAlign.center),
               pw.SizedBox(height: 2),
               pw.Text('OPD CONSULTATION TOKEN', style: const pw.TextStyle(fontSize: 8)),
               pw.Divider(color: borderColor),
@@ -641,7 +641,7 @@ class HmsPdfGenerator {
               pw.Text('TOKEN NUMBER', style: const pw.TextStyle(fontSize: 9)),
               pw.Text(
                 '#${appointment.tokenNo}',
-                style: pw.TextStyle(fontSize: 28, fontWeight: pw.FontWeight.bold, color: primaryColor),
+                style: const pw.TextStyle(fontSize: 28, fontWeight: pw.FontWeight.bold, color: primaryColor),
               ),
               pw.SizedBox(height: 6),
               pw.Divider(color: borderColor),
@@ -705,9 +705,9 @@ class HmsPdfGenerator {
                       child: pw.Column(
                         crossAxisAlignment: pw.CrossAxisAlignment.start,
                         children: [
-                          pw.Text('BILLED TO (PATIENT):', style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: primaryColor)),
+                          pw.Text('BILLED TO (PATIENT):', style: const pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: primaryColor)),
                           pw.SizedBox(height: 2),
-                          pw.Text(invoice.patientName, style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold)),
+                          pw.Text(invoice.patientName, style: const pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold)),
                           pw.Text('UHID: ${invoice.uhid}', style: const pw.TextStyle(fontSize: 9)),
                           pw.Text('Bill Type: ${invoice.billType.toUpperCase()}', style: const pw.TextStyle(fontSize: 9)),
                         ],
@@ -722,9 +722,9 @@ class HmsPdfGenerator {
                       child: pw.Column(
                         crossAxisAlignment: pw.CrossAxisAlignment.start,
                         children: [
-                          pw.Text('INVOICE DETAILS:', style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: primaryColor)),
+                          pw.Text('INVOICE DETAILS:', style: const pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: primaryColor)),
                           pw.SizedBox(height: 2),
-                          pw.Text('Invoice No: ${invoice.invoiceNo}', style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold)),
+                          pw.Text('Invoice No: ${invoice.invoiceNo}', style: const pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold)),
                           pw.Text('Invoice Date: ${invoice.dateTime}', style: const pw.TextStyle(fontSize: 9)),
                           pw.Text('Payment Mode: ${invoice.paymentMode.toUpperCase()}', style: const pw.TextStyle(fontSize: 9)),
                           pw.Text('Payment Status: ${invoice.status.toUpperCase()}', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: invoice.status.toLowerCase() == 'paid' ? PdfColors.green800 : PdfColors.amber800)),
@@ -788,7 +788,7 @@ class HmsPdfGenerator {
               ),
 
               pw.SizedBox(height: 16),
-              pw.Text('TERMS & CONDITIONS:', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8, color: primaryColor)),
+              pw.Text('TERMS & CONDITIONS:', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8, color: primaryColor)),
               pw.Text(
                 '1. All medical fees, pharmacy products and diagnostic procedures are non-refundable once dispensed/performed.\n'
                 '2. For queries regarding your bill, present this original invoice at the Accounts Helpdesk within 7 days.',
@@ -805,7 +805,7 @@ class HmsPdfGenerator {
                     children: [
                       pw.Container(width: 140, height: 1, color: PdfColors.black),
                       pw.SizedBox(height: 4),
-                      pw.Text('Authorized Cashier / Accountant', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                      pw.Text('Authorized Cashier / Accountant', style: const pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
                     ],
                   ),
                 ],
@@ -841,7 +841,7 @@ class HmsPdfGenerator {
           return pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
-              pw.Text(hospitalName.toUpperCase(), style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11), textAlign: pw.TextAlign.center),
+              pw.Text(hospitalName.toUpperCase(), style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11), textAlign: pw.TextAlign.center),
               pw.Text('BILL PAYMENT RECEIPT', style: const pw.TextStyle(fontSize: 8)),
               pw.Divider(color: borderColor),
               _thermalRow('Receipt No:', invoice.invoiceNo),
@@ -926,7 +926,7 @@ class HmsPdfGenerator {
                     pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
-                        pw.Text('Patient Name: ${order.patientName}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
+                        pw.Text('Patient Name: ${order.patientName}', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
                         pw.Text('UHID: ${order.uhid}', style: const pw.TextStyle(fontSize: 9)),
                         pw.Text('Sample Type: ${order.sampleType}', style: const pw.TextStyle(fontSize: 9)),
                       ],
@@ -934,7 +934,7 @@ class HmsPdfGenerator {
                     pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.end,
                       children: [
-                        pw.Text('Lab Order #: ${order.orderNo}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11, color: primaryColor)),
+                        pw.Text('Lab Order #: ${order.orderNo}', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11, color: primaryColor)),
                         pw.Text('Referred By: Dr. ${order.doctorName}', style: const pw.TextStyle(fontSize: 9)),
                         pw.Text('Report Date: ${order.resultDate.isNotEmpty ? order.resultDate : DateFormat("yyyy-MM-dd").format(DateTime.now())}', style: const pw.TextStyle(fontSize: 9)),
                       ],
@@ -944,7 +944,7 @@ class HmsPdfGenerator {
               ),
               pw.SizedBox(height: 16),
 
-              pw.Text('TEST: ${order.testName.toUpperCase()}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12, color: primaryColor)),
+              pw.Text('TEST: ${order.testName.toUpperCase()}', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12, color: primaryColor)),
               pw.SizedBox(height: 8),
 
               // Parameters Table
@@ -981,7 +981,7 @@ class HmsPdfGenerator {
 
               if (order.technicianNotes.isNotEmpty) ...[
                 pw.SizedBox(height: 16),
-                pw.Text('CLINICAL PATHOLOGY REMARKS:', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
+                pw.Text('CLINICAL PATHOLOGY REMARKS:', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
                 pw.SizedBox(height: 4),
                 pw.Text(order.technicianNotes, style: const pw.TextStyle(fontSize: 9)),
               ],
@@ -1003,7 +1003,7 @@ class HmsPdfGenerator {
                     children: [
                       pw.Container(width: 150, height: 1, color: PdfColors.black),
                       pw.SizedBox(height: 4),
-                      pw.Text('Dr. Rajesh Verma, MD (Pathology)', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                      pw.Text('Dr. Rajesh Verma, MD (Pathology)', style: const pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
                       pw.Text('Chief Consultant Pathologist', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
                     ],
                   ),
@@ -1057,9 +1057,9 @@ class HmsPdfGenerator {
                     pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
-                        pw.Text('Patient Name: ${admission.patientName}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
+                        pw.Text('Patient Name: ${admission.patientName}', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
                         pw.Text('UHID: ${admission.uhid}', style: const pw.TextStyle(fontSize: 9)),
-                        pw.Text('Provisional Diagnosis: ${admission.diagnosis}', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                        pw.Text('Provisional Diagnosis: ${admission.diagnosis}', style: const pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
                       ],
                     ),
                     pw.Column(
@@ -1075,7 +1075,7 @@ class HmsPdfGenerator {
               ),
               pw.SizedBox(height: 16),
 
-              pw.Text('MEDICATION ADMINISTRATION RECORD (MAR)', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: primaryColor)),
+              pw.Text('MEDICATION ADMINISTRATION RECORD (MAR)', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: primaryColor)),
               pw.SizedBox(height: 8),
               pw.Table(
                 border: pw.TableBorder.all(color: borderColor),
@@ -1174,7 +1174,7 @@ class HmsPdfGenerator {
                     pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
-                        pw.Text('Patient Name: ${admission.patientName}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
+                        pw.Text('Patient Name: ${admission.patientName}', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
                         pw.Text('UHID: ${admission.uhid}', style: const pw.TextStyle(fontSize: 9)),
                         pw.Text('Ward / Bed: ${admission.ward} / ${admission.bedNo}', style: const pw.TextStyle(fontSize: 9)),
                       ],
@@ -1182,7 +1182,7 @@ class HmsPdfGenerator {
                     pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.end,
                       children: [
-                        pw.Text('Attending Consultant: Dr. ${admission.doctorName}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
+                        pw.Text('Attending Consultant: Dr. ${admission.doctorName}', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
                         pw.Text('Admission Date: ${admission.admitDate}', style: const pw.TextStyle(fontSize: 9)),
                         pw.Text('Discharge Date: ${admission.dischargeDate.isNotEmpty ? admission.dischargeDate : DateFormat("yyyy-MM-dd").format(DateTime.now())}', style: const pw.TextStyle(fontSize: 9)),
                       ],
@@ -1192,12 +1192,12 @@ class HmsPdfGenerator {
               ),
               pw.SizedBox(height: 14),
 
-              pw.Text('FINAL CLINICAL DIAGNOSIS', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
+              pw.Text('FINAL CLINICAL DIAGNOSIS', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
               pw.SizedBox(height: 2),
-              pw.Text(admission.diagnosis, style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+              pw.Text(admission.diagnosis, style: const pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
               pw.SizedBox(height: 10),
 
-              pw.Text('HOSPITAL COURSE & TREATMENT SUMMARY', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
+              pw.Text('HOSPITAL COURSE & TREATMENT SUMMARY', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
               pw.SizedBox(height: 2),
               pw.Text(
                 admission.dischargeSummary.isNotEmpty
@@ -1209,7 +1209,7 @@ class HmsPdfGenerator {
               ),
               pw.SizedBox(height: 14),
 
-              pw.Text('DISCHARGE MEDICATIONS & PRESCRIPTION', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
+              pw.Text('DISCHARGE MEDICATIONS & PRESCRIPTION', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: primaryColor)),
               pw.SizedBox(height: 6),
               pw.Table(
                 border: pw.TableBorder.all(color: borderColor),
@@ -1250,7 +1250,7 @@ class HmsPdfGenerator {
               ),
               pw.SizedBox(height: 12),
 
-              pw.Text('FOLLOW-UP INSTRUCTIONS & EMERGENCY WARNINGS', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: secondaryColor)),
+              pw.Text('FOLLOW-UP INSTRUCTIONS & EMERGENCY WARNINGS', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: secondaryColor)),
               pw.SizedBox(height: 2),
               pw.Text(
                 '1. Review in OPD after 7 days with Dr. ${admission.doctorName}.\n'
@@ -1275,7 +1275,7 @@ class HmsPdfGenerator {
                     children: [
                       pw.Container(width: 150, height: 1, color: PdfColors.black),
                       pw.SizedBox(height: 4),
-                      pw.Text('Dr. ${admission.doctorName}', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                      pw.Text('Dr. ${admission.doctorName}', style: const pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
                       pw.Text('Attending Consultant Physician', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
                     ],
                   ),
@@ -1401,7 +1401,7 @@ class HmsPdfGenerator {
                 subTitle: 'Reporting Period: Comprehensive Real-Time Aggregates',
               ),
               pw.SizedBox(height: 16),
-              pw.Text('FINANCIAL PERFORMANCE METRICS', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11, color: primaryColor)),
+              pw.Text('FINANCIAL PERFORMANCE METRICS', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11, color: primaryColor)),
               pw.SizedBox(height: 8),
               pw.Table(
                 border: pw.TableBorder.all(color: borderColor),
@@ -1425,7 +1425,7 @@ class HmsPdfGenerator {
               ),
               pw.SizedBox(height: 20),
 
-              pw.Text('CLINICAL VOLUME PERFORMANCE', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11, color: primaryColor)),
+              pw.Text('CLINICAL VOLUME PERFORMANCE', style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11, color: primaryColor)),
               pw.SizedBox(height: 8),
               pw.Table(
                 border: pw.TableBorder.all(color: borderColor),
@@ -1488,7 +1488,7 @@ class HmsPdfGenerator {
       padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 6),
       child: pw.Text(
         text,
-        style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8, color: textColor),
+        style: const pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8, color: textColor),
       ),
     );
   }

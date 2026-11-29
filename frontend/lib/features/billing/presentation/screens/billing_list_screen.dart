@@ -2,10 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
-import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/database/app_database.dart';
-import 'package:hospital_management/features/patients/patients_provider.dart';
 import 'package:hospital_management/data/models/billing_models.dart';
 
 class BillingListScreen extends ConsumerStatefulWidget {

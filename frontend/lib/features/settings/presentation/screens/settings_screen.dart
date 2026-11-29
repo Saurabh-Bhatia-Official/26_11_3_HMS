@@ -218,8 +218,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     if (prefix != null) _invoicePrefixController.text = prefix.value;
 
     final disclaimer = await dao.getSetting('invoice_disclaimer');
-    if (disclaimer != null)
+    if (disclaimer != null) {
       _invoiceDisclaimerController.text = disclaimer.value;
+    }
 
     final autoLock = await dao.getSetting('auto_lock_time');
     if (autoLock != null) _autoLockTime = autoLock.value;
@@ -683,8 +684,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                                 child: Text('£ (GBP - British Pound)')),
                           ],
                           onChanged: (val) {
-                            if (val != null)
+                            if (val != null) {
                               setState(() => _currencySymbol = val);
+                            }
                           },
                         ),
                       ),
@@ -1198,8 +1200,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                                     child: Text('Never (Disabled)')),
                               ],
                               onChanged: (v) {
-                                if (v != null)
+                                if (v != null) {
                                   setState(() => _autoLockTime = v);
+                                }
                               },
                             ),
                           ),
@@ -1437,17 +1440,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                     itemCount: users.length,
                     separatorBuilder: (_, __) => const Gap(10),
                     itemBuilder: (context, idx) {
-                      // allUsersProvider returns Map<String, dynamic>, so read
-                      // each user field using its map key rather than a model getter.
-                      final Map<String, dynamic> u =
-                          Map<String, dynamic>.from(users[idx] as Map);
-
-                      final userId = int.tryParse('${u['id'] ?? ''}') ?? 0;
-                      final username = (u['username'] ?? '').toString();
-                      final fullName = (u['fullName'] ?? '').toString();
-                      final role = (u['role'] ?? 'Staff').toString();
-                      final email = (u['email'] ?? '').toString();
-                      final hospitalName = u['hospitalName']?.toString();
+                      final user = users[idx];
+                      final userId = user.id;
+                      final username = user.username;
+                      final fullName = user.fullName;
+                      final role = user.role;
+                      final email = user.email;
+                      final hospitalName = user.hospitalName;
                       final isDemo = userId < 100;
                       final roleColor = _getRoleColor(role);
                       final displayName =
@@ -1672,8 +1671,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                           );
                         }).toList(),
                         onChanged: (val) {
-                          if (val != null)
+                          if (val != null) {
                             setDlgState(() => selectedHospital = val);
+                          }
                         },
                       ),
                       const Gap(12),
@@ -1700,8 +1700,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                               prefixIcon: Icon(Icons.person_outline),
                             ),
                             validator: (v) {
-                              if (v == null || v.trim().isEmpty)
+                              if (v == null || v.trim().isEmpty) {
                                 return 'Required';
+                              }
                               if (v.trim().contains(' ')) return 'No spaces';
                               return null;
                             },
@@ -1739,8 +1740,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                                   value: 'Staff', child: Text('Staff')),
                             ],
                             onChanged: (v) {
-                              if (v != null)
+                              if (v != null) {
                                 setDlgState(() => selectedRole = v);
+                              }
                             },
                           ),
                         ),

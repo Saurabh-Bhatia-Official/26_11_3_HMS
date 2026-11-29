@@ -1,13 +1,18 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/hms_sync_service.dart';
+import 'package:hospital_management/data/remote/opd_remote_api_client.dart';
 
 class OpdConsultationScreen extends ConsumerStatefulWidget {
   const OpdConsultationScreen({super.key, required this.visitId});
@@ -253,6 +258,51 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
     );
 
     await db.hmsDao.updateOpdVisit(updated);
+    if (ref.read(sessionProvider).user?.isRemote ?? false) {
+      final visit = await db.hmsDao.getOpdVisitById(visitId);
+      if (visit != null) {
+        final revision = DateTime.now().toUtc().microsecondsSinceEpoch;
+        final consultation = <String, dynamic>{
+          'complaint': updated.complaint,
+          'history': updated.history,
+          'examination': updated.examination,
+          'diagnosis': updated.diagnosis,
+          'advice': updated.advice,
+          'medications': updated.medications,
+        };
+        await db.hmsDao.enqueueSyncOperation(
+          operationId: '${visit.uuid}-consultation-$revision', resourceType: 'consultation',
+          method: 'PUT', path: '/api/v1/opd/visits/by-uuid/${visit.uuid}/consultation',
+          payloadJson: jsonEncode(consultation),
+        );
+        final temperatureC = OpdRemoteApiClient.fahrenheitToCelsius(updated.temp);
+        final vitals = <String, dynamic>{
+          'bpSystolic': int.tryParse(updated.bpSys),
+          'bpDiastolic': int.tryParse(updated.bpDia),
+          'pulse': int.tryParse(updated.pulse),
+          'temperatureC': temperatureC,
+          'spo2': int.tryParse(updated.spo2),
+          'weightKg': double.tryParse(updated.weight),
+          'heightCm': double.tryParse(updated.height),
+        };
+        if (vitals.values.any((value) => value != null)) {
+          await db.hmsDao.enqueueSyncOperation(
+            operationId: '${visit.uuid}-vitals-$revision', resourceType: 'vitals',
+            method: 'PUT', path: '/api/v1/opd/visits/by-uuid/${visit.uuid}/vitals',
+            payloadJson: jsonEncode(vitals),
+          );
+        }
+        await db.hmsDao.enqueueSyncOperation(
+          operationId: '${visit.uuid}-status-$revision', resourceType: 'visit-status',
+          method: 'PATCH', path: '/api/v1/opd/visits/by-uuid/${visit.uuid}/status?status=COMPLETED',
+          payloadJson: jsonEncode(<String, dynamic>{}),
+        );
+        final errors = await ref.read(hmsSyncServiceProvider).syncPending();
+        if (errors.isNotEmpty && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errors.first)));
+        }
+      }
+    }
     ref.invalidate(opdQueueProvider);
     ref.invalidate(opdVisitDetailProvider(visitId));
     ref.invalidate(dashboardStatsProvider);

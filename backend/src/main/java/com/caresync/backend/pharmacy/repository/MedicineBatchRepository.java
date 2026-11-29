@@ -19,6 +19,9 @@ public interface MedicineBatchRepository extends JpaRepository<MedicineBatch, Lo
     List<MedicineBatch> findAllByHospitalIdAndMedicineIdAndDeletedFalseOrderByExpiryDateAsc(
             Long hospitalId, Long medicineId);
 
+    List<MedicineBatch> findAllByHospitalIdAndMedicineIdInAndDeletedFalse(Long hospitalId, List<Long> medicineIds);
+    Optional<MedicineBatch> findByIdAndHospitalIdAndDeletedFalse(Long id, Long hospitalId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select b from MedicineBatch b where b.hospitalId = :hospitalId and b.medicine.id = :medicineId " +
             "and b.deleted = false and b.quantityOnHand > 0 order by b.expiryDate asc, b.id asc")

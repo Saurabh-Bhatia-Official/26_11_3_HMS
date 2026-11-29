@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
@@ -5,10 +7,14 @@ import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/hms_sync_service.dart';
+import 'package:uuid/uuid.dart';
+import 'package:hospital_management/core/providers/hms_providers.dart';
 
 class IpdAdmissionScreen extends ConsumerStatefulWidget {
   const IpdAdmissionScreen({super.key, required this.admissionId});
@@ -35,20 +41,37 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
     final text = _newNoteController.text.trim();
     if (text.isEmpty) return;
 
-    setState(() => _isSaving = true);
-    final db = ref.read(appDatabaseProvider);
     final now = TimeOfDay.now();
     final timeStr = 'Today, ${now.format(context)}';
+    setState(() => _isSaving = true);
+    final db = ref.read(appDatabaseProvider);
+    final admission = await db.hmsDao.getIpdAdmissionById(admissionId);
+    final noteUuid = const Uuid().v4();
 
     await db.hmsDao.addIpdNursingNote(admissionId, {
+      'uuid': noteUuid,
       'time': timeStr,
       'author': 'Duty Nurse',
       'note': text,
     });
 
+    if ((ref.read(sessionProvider).user?.isRemote ?? false) &&
+        admission != null &&
+        admission.uuid.isNotEmpty) {
+      await db.hmsDao.enqueueSyncOperation(
+        operationId: noteUuid,
+        resourceType: 'ipd-nursing-note',
+        method: 'POST',
+        path: '/api/ipd/admissions/${admission.uuid}/nursing-notes',
+        payloadJson: jsonEncode({'uuid': noteUuid, 'note': text}),
+      );
+      await ref.read(hmsSyncServiceProvider).syncPending();
+    }
+
     _newNoteController.clear();
     ref.invalidate(ipdAdmissionDetailProvider(_parsedAdmissionId));
     ref.invalidate(ipdAdmissionsListProvider);
+    if (!mounted) return;
     setState(() => _isSaving = false);
   }
 
@@ -65,6 +88,29 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
     final db = ref.read(appDatabaseProvider);
     await db.hmsDao
         .updateIpdMedicationStatus(admissionId, index, 'Given', 'Duty Nurse');
+    final remoteSession = ref.read(sessionProvider).user?.isRemote ?? false;
+    final admission = await db.hmsDao.getIpdAdmissionById(admissionId);
+    if (remoteSession &&
+        admission != null &&
+        admission.uuid.isNotEmpty &&
+        index >= 0 &&
+        index < admission.medications.length) {
+      final operationUuid = const Uuid().v4();
+      final medication = admission.medications[index];
+      await db.hmsDao.enqueueSyncOperation(
+        operationId: operationUuid,
+        resourceType: 'ipd-treatment',
+        method: 'POST',
+        path: '/api/ipd/admissions/${admission.uuid}/treatments',
+        payloadJson: jsonEncode({
+          'uuid': operationUuid,
+          'recordType': 'MEDICATION',
+          'details': jsonEncode(medication),
+          'medicationStatus': 'GIVEN',
+        }),
+      );
+      await ref.read(hmsSyncServiceProvider).syncPending();
+    }
     ref.invalidate(ipdAdmissionDetailProvider(_parsedAdmissionId));
     ref.invalidate(ipdAdmissionsListProvider);
     if (mounted) {
@@ -89,8 +135,9 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
             onPressed: () async {
               Navigator.pop(ctx);
               final db = ref.read(appDatabaseProvider);
-              await db.hmsDao
-                  .quickDischargePatient(admission.id, admission.bedNo);
+              await db.hmsDao.quickDischargePatient(
+                  admission.id, admission.bedNo,
+                  admissionUuid: admission.uuid, summary: admission.diagnosis);
               ref.invalidate(ipdAdmissionDetailProvider(_parsedAdmissionId));
               ref.invalidate(ipdAdmissionsListProvider);
               ref.invalidate(bedsListProvider);
@@ -131,21 +178,24 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
           admissionAsync.maybeWhen(
             data: (adm) {
               if (adm == null) return const SizedBox.shrink();
+              final isNurse =
+                  ref.read(sessionProvider).user?.role.toLowerCase() == 'nurse';
               return Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      final hosp = ref.read(hospitalNameProvider).value ??
-                          'CareSync Hospital';
-                      HmsPdfGenerator.printAdmissionFaceSheet(
-                        hospitalName: hosp,
-                        admission: adm,
-                      );
-                    },
-                    icon: const Icon(Icons.assignment_outlined, size: 18),
-                    label: const Text('Face Sheet & MAR'),
-                  ),
+                  if (!isNurse)
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        final hosp = ref.read(hospitalNameProvider).value ??
+                            'CareSync Hospital';
+                        HmsPdfGenerator.printAdmissionFaceSheet(
+                          hospitalName: hosp,
+                          admission: adm,
+                        );
+                      },
+                      icon: const Icon(Icons.assignment_outlined, size: 18),
+                      label: const Text('Face Sheet & MAR'),
+                    ),
                   const Gap(8),
                   OutlinedButton.icon(
                     onPressed: () {
@@ -167,8 +217,9 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
           const Gap(12),
           admissionAsync.maybeWhen(
             data: (adm) {
-              if (adm == null || adm.status == 'Discharged')
+              if (adm == null || adm.status == 'Discharged') {
                 return const SizedBox.shrink();
+              }
               return FilledButton.icon(
                 onPressed: () => _discharge(adm),
                 style: FilledButton.styleFrom(
@@ -193,6 +244,7 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
 
           final medications = admission.medications;
           final nursingNotes = admission.notes;
+          final dischargeInfo = admission.dischargeInfo;
 
           return SingleChildScrollView(
             padding: const EdgeInsets.all(24),
@@ -258,6 +310,51 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
                   ),
                 ),
                 const Gap(20),
+
+                if (dischargeInfo.isNotEmpty)
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Discharge information',
+                              style: Theme.of(context).textTheme.titleMedium),
+                          for (final entry in const [
+                            ('dischargeDate', 'Discharge date'),
+                            ('disposition', 'Disposition'),
+                            ('followUp', 'Follow-up'),
+                          ])
+                            if (dischargeInfo[entry.$1] != null &&
+                                dischargeInfo[entry.$1].toString().isNotEmpty)
+                              ListTile(
+                                dense: true,
+                                title: Text(entry.$2),
+                                subtitle:
+                                    Text(dischargeInfo[entry.$1].toString()),
+                              ),
+                          if (dischargeInfo['treatments'] is List)
+                            for (final treatment
+                                in (dischargeInfo['treatments'] as List)
+                                    .whereType<Map>()
+                                    .where((item) =>
+                                        item['recordType'] == 'MEDICATION'))
+                              ListTile(
+                                dense: true,
+                                title: Text(
+                                    treatment['recordType']?.toString() ??
+                                        'Medication'),
+                                subtitle: Text(
+                                  treatment['details']?.toString() ??
+                                      treatment['notes']?.toString() ??
+                                      '',
+                                ),
+                              ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (dischargeInfo.isNotEmpty) const Gap(16),
 
                 // Tabs for MAR and Nursing Notes
                 DefaultTabController(

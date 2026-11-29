@@ -90,6 +90,13 @@ public class Hospital {
 
     public void configureTimeZone(String timeZone) { this.timeZone = timeZone; }
 
+    public void updateProfile(String name, String address, String phone, String email) {
+        if (name != null) this.name = name;
+        if (address != null) this.address = address.isBlank() ? null : address;
+        if (phone != null) this.phone = phone.isBlank() ? null : phone;
+        if (email != null) this.email = email.isBlank() ? null : email;
+    }
+
     public void approve(long hospitalId) {
         if (status != HospitalStatus.PENDING) throw new IllegalStateException("Only pending hospitals can be approved");
         if (hospitalId < 100_000_000_000L || hospitalId > 999_999_999_999L) {

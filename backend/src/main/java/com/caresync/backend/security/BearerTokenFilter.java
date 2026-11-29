@@ -42,5 +42,10 @@ public class BearerTokenFilter extends OncePerRequestFilter {
         }
         chain.doFilter(request, response);
     }
-    public record AuthPrincipal(long userId, String username, String fullName, String role, Long hospitalId) {}
+    public record AuthPrincipal(long userId, String username, String fullName, String role, Long hospitalId,
+                                java.util.UUID hospitalUuid, java.util.UUID membershipId) {
+        public AuthPrincipal(long userId, String username, String fullName, String role, Long hospitalId) {
+            this(userId, username, fullName, role, hospitalId, null, null);
+        }
+    }
 }

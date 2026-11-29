@@ -3,10 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/data/remote/hms_sync_service.dart';
 
 class IpdListScreen extends ConsumerStatefulWidget {
   const IpdListScreen({super.key});
@@ -20,7 +23,8 @@ class _IpdListScreenState extends ConsumerState<IpdListScreen> {
 
   Future<void> _dischargePatient(IpdAdmissionModel item) async {
     final db = ref.read(appDatabaseProvider);
-    await db.hmsDao.quickDischargePatient(item.id, item.bedNo);
+    await db.hmsDao.quickDischargePatient(item.id, item.bedNo,
+        admissionUuid: item.uuid, summary: item.diagnosis);
     ref.invalidate(ipdAdmissionsListProvider);
     ref.invalidate(bedsListProvider);
     ref.invalidate(dashboardStatsProvider);
@@ -35,42 +39,88 @@ class _IpdListScreenState extends ConsumerState<IpdListScreen> {
     }
   }
 
-  void _confirmDeleteAdmission(IpdAdmissionModel item) {
-    showDialog(
+  Future<void> _confirmCancelAdmission(IpdAdmissionModel item) async {
+    final user = ref.read(sessionProvider).user;
+    final role = user?.role.toUpperCase() ?? '';
+    if (!{'ADMIN', 'HOSPITAL_SUPER_ADMIN', 'HOSPITAL_ADMIN', 'DOCTOR'}
+        .contains(role)) return;
+    final reason = TextEditingController();
+    final acceptedReason = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Delete Admission for ${item.patientName}?'),
-        content: Text(
-          'Are you sure you want to delete IPD admission record for ${item.patientName} (${item.uhid})?\n\nThis will remove the admission record and immediately release Bed ${item.bedNo} back to Available status.',
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Back')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
-            onPressed: () async {
-              Navigator.pop(ctx);
-              final db = ref.read(appDatabaseProvider);
-              await db.hmsDao
-                  .deleteIpdAdmission(item.id, item.bedNo, item.patientName);
-              ref.invalidate(ipdAdmissionsListProvider);
-              ref.invalidate(bedsListProvider);
-              ref.invalidate(dashboardStatsProvider);
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                        'Admission for ${item.patientName} removed. Bed ${item.bedNo} is now Available.'),
-                    backgroundColor: Colors.red.shade800,
+      builder: (ctx) => StatefulBuilder(
+          builder: (ctx, refresh) => AlertDialog(
+                title: Text('Cancel Admission for ${item.patientName}?'),
+                content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                          'The admission will remain in history with CANCELLED status. Cancellation is unavailable after nursing or treatment records exist.'),
+                      const Gap(12),
+                      TextField(
+                          controller: reason,
+                          maxLength: 4000,
+                          maxLines: 3,
+                          onChanged: (_) => refresh(() {}),
+                          decoration: const InputDecoration(
+                              labelText: 'Cancellation reason',
+                              border: OutlineInputBorder())),
+                    ]),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Back')),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                        backgroundColor: Colors.red.shade700),
+                    onPressed: reason.text.trim().isEmpty
+                        ? null
+                        : () => Navigator.pop(ctx, reason.text.trim()),
+                    child: const Text('Cancel Admission'),
                   ),
-                );
-              }
-            },
-            child: const Text('Delete Admission'),
-          ),
-        ],
-      ),
+                ],
+              )),
     );
+    if (acceptedReason == null || acceptedReason.trim().isEmpty) {
+      reason.dispose();
+      return;
+    }
+    try {
+      await ref.read(appDatabaseProvider).hmsDao.cancelIpdAdmission(
+            admission: item,
+            reason: acceptedReason,
+            actor: role.toLowerCase(),
+            remoteSession: user?.isRemote ?? false,
+          );
+      final syncErrors = (user?.isRemote ?? false)
+          ? await ref.read(hmsSyncServiceProvider).syncPending()
+          : const <String>[];
+      ref.invalidate(ipdAdmissionsListProvider);
+      ref.invalidate(bedsListProvider);
+      ref.invalidate(dashboardStatsProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(syncErrors.isEmpty
+                ? 'Admission for ${item.patientName} cancelled.'
+                : 'Cancellation saved locally; server sync is pending: ${syncErrors.first}'),
+            backgroundColor: syncErrors.isEmpty
+                ? Colors.teal.shade800
+                : Colors.orange.shade800,
+          ),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text(error.toString()),
+              backgroundColor: Colors.red.shade800),
+        );
+      }
+    } finally {
+      reason.dispose();
+    }
   }
 
   @override
@@ -229,7 +279,7 @@ class _IpdListScreenState extends ConsumerState<IpdListScreen> {
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              if (item.status != 'Discharged') ...[
+                              if (item.status.toUpperCase() == 'ADMITTED') ...[
                                 OutlinedButton.icon(
                                   icon: const Icon(Icons.check_circle_outline,
                                       size: 16),
@@ -243,12 +293,23 @@ class _IpdListScreenState extends ConsumerState<IpdListScreen> {
                                 child: const Text('View Stay & MAR'),
                               ),
                               const Gap(4),
-                              IconButton(
-                                icon: const Icon(Icons.delete_outline,
-                                    color: Colors.red, size: 20),
-                                tooltip: 'Delete Admission Record',
-                                onPressed: () => _confirmDeleteAdmission(item),
-                              ),
+                              if (item.status.toUpperCase() == 'ADMITTED' &&
+                                  {
+                                    'ADMIN',
+                                    'HOSPITAL_SUPER_ADMIN',
+                                    'HOSPITAL_ADMIN',
+                                    'DOCTOR'
+                                  }.contains(
+                                      (ref.watch(sessionProvider).user?.role ??
+                                              '')
+                                          .toUpperCase()))
+                                IconButton(
+                                  icon: const Icon(Icons.cancel_outlined,
+                                      color: Colors.red, size: 20),
+                                  tooltip: 'Cancel Admission',
+                                  onPressed: () =>
+                                      _confirmCancelAdmission(item),
+                                ),
                             ],
                           ),
                         );

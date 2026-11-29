@@ -144,6 +144,67 @@ class HmsRemoteRepository {
         .toList();
   }
 
+  Future<SupplierModel> saveSupplier(SupplierModel supplier) async {
+    final body = {
+      'name': supplier.name,
+      'contactPerson': supplier.contactPerson,
+      'phone': supplier.phone,
+      'email': supplier.email.trim().isEmpty ? null : supplier.email.trim(),
+      'address': supplier.address,
+      'gstNo': supplier.gstNo,
+    };
+    final response = supplier.id > 0
+        ? await _api.put('/api/pharmacy/suppliers/${supplier.id}', body: body)
+        : await _api.post('/api/pharmacy/suppliers', body: body);
+    final row = _asObject(response);
+    return SupplierModel.fromMap({
+      'id': row['id'],
+      'uuid': row['uuid'],
+      'name': row['name'],
+      'contact_person': row['contactPerson'],
+      'phone': row['phone'],
+      'email': row['email'],
+      'address': row['address'],
+      'gst_no': row['gstNo'],
+      'created_at': row['createdAt'],
+      'updated_at': row['updatedAt'],
+    });
+  }
+
+  Future<Map<String, dynamic>> receiveStock({
+    required int medicineId,
+    required String batchNo,
+    required String expiryDate,
+    required int quantity,
+    required int purchasePricePaise,
+    required int mrpPaise,
+    int? supplierId,
+  }) async {
+    final value = await _api.post('/api/pharmacy/stock/receive', body: {
+      'medicineId': medicineId,
+      'batchNo': batchNo,
+      'expiryDate': DateTime.parse(expiryDate).toIso8601String().substring(0, 10),
+      'quantity': quantity,
+      'purchasePricePaise': purchasePricePaise,
+      'mrpPaise': mrpPaise,
+      'supplierId': supplierId,
+    });
+    return _asObject(value);
+  }
+
+  Future<Map<String, dynamic>> adjustStock({
+    required int batchId,
+    required int adjustmentQuantity,
+    required String reason,
+  }) async {
+    final value = await _api.post('/api/pharmacy/stock/adjustments', body: {
+      'batchId': batchId,
+      'adjustmentQuantity': adjustmentQuantity,
+      'reason': reason,
+    });
+    return _asObject(value);
+  }
+
   Future<List<InvoiceModel>> invoices() async {
     final rows = _asList(await _api.get('/api/billing/invoices'));
     return rows.map((row) {

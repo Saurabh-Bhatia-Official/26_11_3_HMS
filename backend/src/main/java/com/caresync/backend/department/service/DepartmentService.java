@@ -128,8 +128,7 @@ public class DepartmentService {
 
     private TenantContext requireTenant(BearerTokenFilter.AuthPrincipal actor) {
         TenantContext tenant = tenantContext.get();
-        if (actor == null || tenant == null || actor.hospitalId() == null
-                || tenant.accountId() != actor.userId() || tenant.hospitalId() != actor.hospitalId()) {
+        if (actor == null || tenant == null || !tenant.matches(actor.userId(), actor.hospitalId(), actor.role())) {
             throw new DepartmentApiException(HttpStatus.FORBIDDEN, "Active Hospital membership required");
         }
         return tenant;
@@ -137,6 +136,7 @@ public class DepartmentService {
 
     private static void requireAdmin(TenantContext tenant) {
         if (tenant.membershipRole() != MembershipRole.HOSPITAL_SUPER_ADMIN
+                && tenant.membershipRole() != MembershipRole.HOSPITAL_ADMIN
                 && tenant.membershipRole() != MembershipRole.ADMIN) {
             throw new DepartmentApiException(HttpStatus.FORBIDDEN, "Department management is not permitted");
         }
@@ -144,7 +144,8 @@ public class DepartmentService {
 
     private static void requireRead(TenantContext tenant) {
         MembershipRole role = tenant.membershipRole();
-        if (role != MembershipRole.HOSPITAL_SUPER_ADMIN && role != MembershipRole.ADMIN
+        if (role != MembershipRole.HOSPITAL_SUPER_ADMIN && role != MembershipRole.HOSPITAL_ADMIN
+                && role != MembershipRole.ADMIN
                 && role != MembershipRole.RECEPTIONIST && role != MembershipRole.DOCTOR
                 && role != MembershipRole.NURSE) {
             throw new DepartmentApiException(HttpStatus.FORBIDDEN, "Department access is not permitted");

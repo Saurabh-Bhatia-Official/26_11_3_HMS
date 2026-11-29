@@ -7,13 +7,15 @@ public final class PatientPermissionPolicy {
     private PatientPermissionPolicy() {}
 
     public static boolean canView(MembershipRole role) {
-        return role == MembershipRole.HOSPITAL_SUPER_ADMIN || role == MembershipRole.ADMIN
+        return role == MembershipRole.HOSPITAL_SUPER_ADMIN || role == MembershipRole.HOSPITAL_ADMIN
+                || role == MembershipRole.ADMIN
                 || role == MembershipRole.RECEPTIONIST || role == MembershipRole.DOCTOR
                 || role == MembershipRole.NURSE;
     }
 
     public static boolean canCreate(MembershipRole role) {
-        return role == MembershipRole.HOSPITAL_SUPER_ADMIN || role == MembershipRole.ADMIN
+        return role == MembershipRole.HOSPITAL_SUPER_ADMIN || role == MembershipRole.HOSPITAL_ADMIN
+                || role == MembershipRole.ADMIN
                 || role == MembershipRole.RECEPTIONIST;
     }
 
@@ -22,6 +24,7 @@ public final class PatientPermissionPolicy {
     }
 
     public static boolean canManageStatusOrArchive(MembershipRole role) {
-        return role == MembershipRole.HOSPITAL_SUPER_ADMIN || role == MembershipRole.ADMIN;
+        return role == MembershipRole.HOSPITAL_SUPER_ADMIN || role == MembershipRole.HOSPITAL_ADMIN
+                || role == MembershipRole.ADMIN;
     }
 }

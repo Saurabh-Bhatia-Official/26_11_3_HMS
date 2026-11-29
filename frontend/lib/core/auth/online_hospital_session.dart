@@ -5,26 +5,14 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:hospital_management/data/remote/hospital_api_client.dart';
 
 class OnlineHospitalUser {
-  const OnlineHospitalUser({
-    required this.id,
-    required this.username,
-    required this.fullName,
-    required this.role,
-    required this.hospitalId,
-  });
-
-  final int id;
-  final String username;
-  final String fullName;
-  final String role;
-  final String hospitalId;
 
   factory OnlineHospitalUser.fromJson(Map<String, dynamic> json) {
     final id = int.tryParse(json['id'].toString());
     final hospitalId = json['hospitalId']?.toString();
+    final hospitalUuid = json['hospitalUuid']?.toString();
     if (id == null ||
-        hospitalId == null ||
-        !RegExp(r'^\d{12}$').hasMatch(hospitalId)) {
+        (hospitalUuid == null && hospitalId == null) ||
+        (hospitalUuid != null && !_isUuid(hospitalUuid))) {
       throw const HospitalApiException(
           'The server returned an invalid Hospital account.');
     }
@@ -38,37 +26,38 @@ class OnlineHospitalUser {
       fullName: json['fullName'] as String? ?? '',
       role: role,
       hospitalId: hospitalId,
+      hospitalUuid: hospitalUuid,
     );
   }
+  const OnlineHospitalUser({
+    required this.id,
+    required this.username,
+    required this.fullName,
+    required this.role,
+    this.hospitalId,
+    this.hospitalUuid,
+  });
+
+  final int id;
+  final String username;
+  final String fullName;
+  final String role;
+  final String? hospitalId;
+  final String? hospitalUuid;
 }
 
 class OnlineHospitalProfile {
-  const OnlineHospitalProfile({
-    required this.hospitalId,
-    required this.name,
-    required this.code,
-    required this.type,
-    this.address,
-    this.email,
-    this.phone,
-  });
-
-  final String hospitalId;
-  final String name;
-  final String code;
-  final String type;
-  final String? address;
-  final String? email;
-  final String? phone;
 
   factory OnlineHospitalProfile.fromJson(Map<String, dynamic> json) {
     final id = json['hospitalId']?.toString();
-    if (id == null || !RegExp(r'^\d{12}$').hasMatch(id)) {
+    final uuid = json['hospitalUuid']?.toString();
+    if ((id == null && uuid == null) || (uuid != null && !_isUuid(uuid))) {
       throw const HospitalApiException(
           'The server returned an invalid Hospital profile.');
     }
     return OnlineHospitalProfile(
       hospitalId: id,
+      hospitalUuid: uuid,
       name: json['name'] as String? ?? '',
       code: json['code'] as String? ?? '',
       type: json['type'] as String? ?? '',
@@ -77,6 +66,25 @@ class OnlineHospitalProfile {
       phone: json['phone'] as String?,
     );
   }
+  const OnlineHospitalProfile({
+    this.hospitalId,
+    this.hospitalUuid,
+    required this.name,
+    required this.code,
+    required this.type,
+    this.address,
+    this.email,
+    this.phone,
+  });
+
+  final String? hospitalId;
+  final String? hospitalUuid;
+  final String name;
+  final String code;
+  final String type;
+  final String? address;
+  final String? email;
+  final String? phone;
 }
 
 abstract interface class OnlineTokenStore {
@@ -156,13 +164,12 @@ class OnlineHospitalSessionNotifier
       await _loadSession(access, refresh);
     } catch (_) {
       if (!mounted) return;
-      state = OnlineHospitalSessionState.signedOutWithError(
+      state = const OnlineHospitalSessionState.signedOutWithError(
           'Secure session storage is unavailable. Please try again.');
     }
   }
 
   Future<String?> login({
-    required String hospitalId,
     required String username,
     required String password,
   }) async {
@@ -170,7 +177,6 @@ class OnlineHospitalSessionNotifier
         const OnlineHospitalSessionState(isRestoring: false, isLoading: true);
     try {
       final response = await _api.hospitalLogin(
-        hospitalId: hospitalId,
         username: username,
         password: password,
       );
@@ -184,14 +190,11 @@ class OnlineHospitalSessionNotifier
             'The server returned an invalid login response.');
       }
       final user = OnlineHospitalUser.fromJson(userJson);
-      if (user.hospitalId != hospitalId) {
-        throw const HospitalApiException(
-            'The account does not belong to the selected Hospital.');
-      }
       await _writeTokens(access, refresh);
       await _loadSession(access, refresh);
-      if (!state.isAuthenticated)
+      if (!state.isAuthenticated) {
         throw const HospitalApiException('Hospital access is unavailable.');
+      }
       return null;
     } on HospitalApiException catch (error) {
       await _clearTokens();
@@ -199,7 +202,7 @@ class OnlineHospitalSessionNotifier
       return error.message;
     } catch (_) {
       await _clearTokens();
-      state = OnlineHospitalSessionState.signedOutWithError(
+      state = const OnlineHospitalSessionState.signedOutWithError(
           'Cannot establish a secure server session.');
       return state.error;
     }
@@ -245,8 +248,9 @@ class OnlineHospitalSessionNotifier
       await _writeTokens(access, rotatedRefresh);
       return access;
     } on HospitalApiException catch (error) {
-      if (error.statusCode == 401 || error.statusCode == 403)
+      if (error.statusCode == 401 || error.statusCode == 403) {
         await _expireSession();
+      }
       rethrow;
     }
   }
@@ -291,7 +295,14 @@ class OnlineHospitalSessionNotifier
       }
       final user = OnlineHospitalUser.fromJson(userJson);
       final hospital = OnlineHospitalProfile.fromJson(hospitalJson);
-      if (user.hospitalId != hospital.hospitalId) {
+      if (user.hospitalUuid != null && hospital.hospitalUuid != null &&
+          user.hospitalUuid != hospital.hospitalUuid) {
+        throw const HospitalApiException(
+            'The server returned mismatched Hospital context.');
+      }
+      if (user.hospitalUuid == null && hospital.hospitalUuid == null &&
+          user.hospitalId != null && hospital.hospitalId != null &&
+          user.hospitalId != hospital.hospitalId) {
         throw const HospitalApiException(
             'The server returned mismatched Hospital context.');
       }
@@ -307,7 +318,7 @@ class OnlineHospitalSessionNotifier
           : 'The Hospital server is temporarily unavailable. Retry to restore your session.');
     } catch (_) {
       if (!mounted) return;
-      state = OnlineHospitalSessionState.signedOutWithError(
+      state = const OnlineHospitalSessionState.signedOutWithError(
           'The Hospital server is temporarily unavailable. Retry to restore your session.');
     }
   }
@@ -328,10 +339,14 @@ class OnlineHospitalSessionNotifier
 
   Future<void> _expireSession() async {
     await _clearTokens();
-    state = OnlineHospitalSessionState.signedOutWithError(
+    state = const OnlineHospitalSessionState.signedOutWithError(
         'Your server session has expired. Please sign in again.');
   }
 }
+
+bool _isUuid(String value) => RegExp(
+        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$')
+    .hasMatch(value);
 
 final onlineHospitalSessionProvider = StateNotifierProvider<
     OnlineHospitalSessionNotifier, OnlineHospitalSessionState>((ref) {

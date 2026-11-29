@@ -162,6 +162,8 @@ class PatientRepositoryImpl implements PatientRepository {
         'bloodGroup': patient.bloodGroup,
         'emergencyContactName': patient.emergencyContactName,
         'emergencyContactPhone': patient.emergencyContactPhone,
+        'isVip': patient.isVip,
+        'notes': patient.notes,
       };
 
   bool _isUuid(String value) => RegExp(

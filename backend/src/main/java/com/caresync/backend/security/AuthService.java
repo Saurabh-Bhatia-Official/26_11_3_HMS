@@ -14,9 +14,9 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.caresync.backend.hospital.entity.HospitalStatus;
 import com.caresync.backend.hospital.repository.HospitalRepository;
 import com.caresync.backend.membership.service.MembershipService;
+import com.caresync.backend.tenant.TenantContext;
 
 @Service
 public class AuthService {
@@ -56,16 +56,17 @@ public class AuthService {
 
     @Transactional
     public Optional<AuthDtos.TokenResponse> login(AuthDtos.LoginRequest request) {
-        return authenticateLogin(request.username(), request.password(), null, false);
+        return authenticateLogin(request.username(), request.password(), false);
     }
 
     @Transactional
     public Optional<AuthDtos.TokenResponse> hospitalLogin(AuthDtos.HospitalLoginRequest request) {
-        return authenticateLogin(request.username(), request.password(), Long.parseLong(request.hospitalId()), true);
+        // A legacy hospitalId request property is accepted by the DTO but never selects or authorizes a tenant.
+        return authenticateLogin(request.username(), request.password(), true);
     }
 
     private Optional<AuthDtos.TokenResponse> authenticateLogin(String rawUsername, String rawPassword,
-                                                                Long selectedHospitalId, boolean requireHospitalMatch) {
+                                                                boolean requireHospitalMembership) {
         String username = rawUsername.trim().toLowerCase();
         AuthAccount account = accounts.findByUsernameForUpdate(username).orElse(null);
         Instant now = Instant.now();
@@ -87,24 +88,19 @@ public class AuthService {
             if (account.getFailedLoginAttempts() == 5) audit(ACCOUNT_LOCKED, account.getId(), now);
             return Optional.empty();
         }
+        TenantContext resolvedTenant = null;
         if ("SUPER_ADMIN".equals(account.getRole())) {
-            if (requireHospitalMatch || account.getHospitalId() != null) {
+            if (requireHospitalMembership || account.getHospitalId() != null) {
                 audit(LOGIN_FAILED, account.getId(), now);
                 return Optional.empty();
             }
-        } else if (!requireHospitalMatch) {
-            // Hospital-scoped accounts must use the explicit 12-digit Hospital ID login contract.
-            audit(LOGIN_FAILED, account.getId(), now);
-            return Optional.empty();
-        } else if (account.getHospitalId() == null
-                || !java.util.Objects.equals(account.getHospitalId(), selectedHospitalId)) {
-            account.recordFailure(now);
-            audit(LOGIN_FAILED, account.getId(), now);
-            if (account.getFailedLoginAttempts() == 5) audit(ACCOUNT_LOCKED, account.getId(), now);
-            return Optional.empty();
-        } else if (hospitals.findByHospitalIdAndStatus(account.getHospitalId(), HospitalStatus.APPROVED).isEmpty()) {
-            audit(LOGIN_FAILED, account.getId(), now);
-            return Optional.empty();
+        } else {
+            // Every Hospital role resolves its scope from the sole active membership. No request identifier selects it.
+            resolvedTenant = memberships.resolveActiveContext(account.getId()).orElse(null);
+            if (resolvedTenant == null) {
+                audit(LOGIN_FAILED, account.getId(), now);
+                return Optional.empty();
+            }
         }
         if (!memberships.allowsAuthenticationOrRefresh(account)) {
             audit(LOGIN_FAILED, account.getId(), now);
@@ -112,7 +108,10 @@ public class AuthService {
         }
         account.recordSuccess();
         audit(LOGIN_SUCCESS, account.getId(), now);
-        return Optional.of(issuePair(account, account.getHospitalId(), UUID.randomUUID().toString()));
+        String familyId = UUID.randomUUID().toString();
+        return Optional.of(resolvedTenant == null
+                ? issuePair(account, account.getHospitalId(), familyId)
+                : issuePair(account, resolvedTenant, familyId));
     }
 
     @Transactional
@@ -143,20 +142,12 @@ public class AuthService {
             audit(REFRESH_FAILED, account.getId(), now);
             return Optional.empty();
         }
-        if (!java.util.Objects.equals(account.getHospitalId(), old.getHospitalId())) {
-            old.revoke();
-            revokeFamily(old.getFamilyId());
-            audit(REFRESH_FAILED, account.getId(), now);
-            return Optional.empty();
-        }
-        if (account.getHospitalId() != null
-                && hospitals.findByHospitalIdAndStatus(account.getHospitalId(), HospitalStatus.APPROVED).isEmpty()) {
-            old.revoke();
-            revokeFamily(old.getFamilyId());
-            audit(REFRESH_FAILED, account.getId(), now);
-            return Optional.empty();
-        }
-        if (!memberships.allowsAuthenticationOrRefresh(account)) {
+        TenantContext resolvedTenant = "SUPER_ADMIN".equals(account.getRole())
+                ? null : memberships.resolveActiveContext(account.getId()).orElse(null);
+        if (("SUPER_ADMIN".equals(account.getRole())
+                    && (account.getHospitalId() != null || old.getHospitalId() != null
+                        || !memberships.allowsAuthenticationOrRefresh(account)))
+                || (!"SUPER_ADMIN".equals(account.getRole()) && resolvedTenant == null)) {
             old.revoke();
             revokeFamily(old.getFamilyId());
             audit(REFRESH_FAILED, account.getId(), now);
@@ -166,7 +157,9 @@ public class AuthService {
         String familyId = old.getFamilyId() == null ? UUID.randomUUID().toString() : old.getFamilyId();
         old.setFamilyId(familyId); // Adopt legacy active tokens into a family on first use.
         old.revoke();
-        AuthDtos.TokenResponse response = issuePair(account, old.getHospitalId(), familyId);
+        AuthDtos.TokenResponse response = resolvedTenant == null
+                ? issuePair(account, old.getHospitalId(), familyId)
+                : issuePair(account, resolvedTenant, familyId);
         audit(REFRESH_SUCCESS, account.getId(), now);
         return Optional.of(response);
     }
@@ -193,21 +186,30 @@ public class AuthService {
                 || !SecurityRole.supports(account.getRole()) || account.getTokenVersion() != version
                 || !account.getUsername().equals(jwt.getSubject())) return Optional.empty();
 
-        Object hospitalValue = jwt.getClaims().get("hospitalId");
-        Long claimHospital = hospitalValue instanceof Number number ? number.longValue() : null;
-        if (!java.util.Objects.equals(account.getHospitalId(), claimHospital)) return Optional.empty();
         if (!account.getRole().equals(jwt.getClaimAsString("role"))) return Optional.empty();
+        TenantContext resolvedTenant = "SUPER_ADMIN".equals(account.getRole())
+                ? null : memberships.resolveActiveContext(account.getId()).orElse(null);
+        if ("SUPER_ADMIN".equals(account.getRole())) {
+            Object hospitalValue = jwt.getClaims().get("hospitalId");
+            if (account.getHospitalId() != null || hospitalValue != null
+                    || !memberships.allowsAuthenticationOrRefresh(account)) return Optional.empty();
+        } else {
+            if (resolvedTenant == null) return Optional.empty();
+            String hospitalUuid = jwt.getClaimAsString("hospitalUuid");
+            String membershipId = jwt.getClaimAsString("membershipId");
+            if ((hospitalUuid != null && !resolvedTenant.hospitalUuid().toString().equals(hospitalUuid))
+                    || (membershipId != null && !resolvedTenant.membershipId().toString().equals(membershipId))) {
+                return Optional.empty();
+            }
+        }
         String sessionId = jwt.getClaimAsString("sid");
         if (sessionId != null && !refreshTokens.existsByFamilyIdAndRevokedFalseAndExpiresAtAfter(sessionId, Instant.now())) {
             return Optional.empty();
         }
-        if (account.getHospitalId() != null
-                && hospitals.findByHospitalIdAndStatus(account.getHospitalId(), HospitalStatus.APPROVED).isEmpty()) {
-            return Optional.empty();
-        }
-        if (!memberships.allowsAuthenticationOrRefresh(account)) return Optional.empty();
         return Optional.of(new BearerTokenFilter.AuthPrincipal(account.getId(), account.getUsername(), account.getFullName(),
-                account.getRole(), account.getHospitalId()));
+                account.getRole(), resolvedTenant == null ? null : resolvedTenant.hospitalId(),
+                resolvedTenant == null ? null : resolvedTenant.hospitalUuid(),
+                resolvedTenant == null ? null : resolvedTenant.membershipId()));
     }
 
     @Transactional
@@ -230,8 +232,21 @@ public class AuthService {
         random.nextBytes(bytes);
         String refresh = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         refreshTokens.save(new RefreshToken(account, hash(refresh), Instant.now().plusSeconds(REFRESH_LIFETIME_SECONDS), hospitalId, familyId));
-        return new AuthDtos.TokenResponse(accessTokens.issue(account, hospitalId), refresh, "Bearer", AccessTokenService.LIFETIME_SECONDS,
+        return new AuthDtos.TokenResponse(accessTokens.issue(account, hospitalId, familyId), refresh, "Bearer", AccessTokenService.LIFETIME_SECONDS,
                 new AuthDtos.UserResponse(account.getId(), account.getUsername(), account.getFullName(), account.getRole(), hospitalId));
+    }
+
+    private AuthDtos.TokenResponse issuePair(AuthAccount account, TenantContext tenant, String familyId) {
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        String refresh = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        refreshTokens.save(new RefreshToken(account, hash(refresh), Instant.now().plusSeconds(REFRESH_LIFETIME_SECONDS),
+                tenant.hospitalId(), familyId));
+        return new AuthDtos.TokenResponse(
+                accessTokens.issue(account, tenant.hospitalId(), familyId, tenant.hospitalUuid(), tenant.membershipId()),
+                refresh, "Bearer", AccessTokenService.LIFETIME_SECONDS,
+                new AuthDtos.UserResponse(account.getId(), account.getUsername(), account.getFullName(), account.getRole(),
+                        tenant.hospitalId(), tenant.hospitalUuid()));
     }
 
     private void audit(String eventType, Long accountId, Instant at) {

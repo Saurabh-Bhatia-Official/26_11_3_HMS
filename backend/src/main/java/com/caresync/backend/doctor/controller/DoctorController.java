@@ -6,6 +6,7 @@ import com.caresync.backend.doctor.dto.DoctorProfileCreateRequest;
 import com.caresync.backend.doctor.dto.DoctorProfileResponse;
 import com.caresync.backend.doctor.dto.DoctorProfileStatusRequest;
 import com.caresync.backend.doctor.dto.DoctorProfileUpdateRequest;
+import com.caresync.backend.doctor.dto.DoctorStaffLinkRequest;
 import com.caresync.backend.doctor.dto.DoctorAvailabilitySlotResponse;
 import com.caresync.backend.doctor.dto.DoctorScheduleExceptionRequest;
 import com.caresync.backend.doctor.dto.DoctorScheduleExceptionResponse;
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -81,6 +83,13 @@ public class DoctorController {
                                               @Valid @RequestBody DoctorProfileStatusRequest request,
                                               @AuthenticationPrincipal BearerTokenFilter.AuthPrincipal actor) {
         return doctors.changeStatus(doctorUuid, request, actor);
+    }
+
+    @PutMapping("/{doctorUuid}/staff-link")
+    public DoctorProfileResponse linkStaff(@PathVariable UUID doctorUuid,
+            @Valid @RequestBody DoctorStaffLinkRequest request,
+            @AuthenticationPrincipal BearerTokenFilter.AuthPrincipal actor) {
+        return doctors.linkStaff(doctorUuid, request, actor);
     }
 
     @PostMapping("/{doctorUuid}/schedules")

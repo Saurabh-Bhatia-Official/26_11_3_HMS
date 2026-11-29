@@ -61,8 +61,11 @@ class UserAuthRecord {
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  AppDatabase._([QueryExecutor? executor])
-      : super(executor ?? _openConnection());
+  AppDatabase._({QueryExecutor? executor, int? schemaVersionOverride})
+      : _schemaVersionOverride = schemaVersionOverride,
+        super(executor ?? _openConnection());
+
+  final int? _schemaVersionOverride;
 
   // ── Singleton ─────────────────────────────────────────────────────────────
 
@@ -75,12 +78,20 @@ class AppDatabase extends _$AppDatabase {
 
   /// For testing: inject an in-memory executor.
   static AppDatabase forTesting(QueryExecutor executor) =>
-      AppDatabase._(executor);
+      AppDatabase._(executor: executor);
+
+  /// Opens a test database at a historical Drift version so file-backed
+  /// upgrade tests can exercise the real [MigrationStrategy].
+  static AppDatabase forTestingAtVersion(
+    QueryExecutor executor,
+    int version,
+  ) =>
+      AppDatabase._(executor: executor, schemaVersionOverride: version);
 
   // ── Schema ────────────────────────────────────────────────────────────────
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => _schemaVersionOverride ?? 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -104,6 +115,27 @@ class AppDatabase extends _$AppDatabase {
             await customStatement(
               'ALTER TABLE patients ADD COLUMN hospital_id INTEGER',
             );
+          }
+
+          if (from < 4) {
+            // ipd_admissions is created by HmsDao rather than Drift's table
+            // generator. Upgrade it only when it already exists; HmsDao adds
+            // the column during startup for fresh databases.
+            final tables = await customSelect(
+              "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ipd_admissions'",
+            ).get();
+            if (tables.isNotEmpty) {
+              final columns = await customSelect(
+                'PRAGMA table_info(ipd_admissions)',
+              ).get();
+              if (!columns.any(
+                (column) => column.data['name'] == 'discharge_info_json',
+              )) {
+                await customStatement(
+                  'ALTER TABLE ipd_admissions ADD COLUMN discharge_info_json TEXT',
+                );
+              }
+            }
           }
         },
       );
@@ -421,7 +453,7 @@ class AppDatabase extends _$AppDatabase {
 
   /// Check whether a username is already taken (optionally scoped by hospital).
   Future<bool> isUsernameTaken(String username, {int? hospitalId}) async {
-    return await hmsDao.isUsernameTaken(username, hospitalId: hospitalId);
+    return hmsDao.isUsernameTaken(username, hospitalId: hospitalId);
   }
 
   /// List all registered custom users plus demo users.

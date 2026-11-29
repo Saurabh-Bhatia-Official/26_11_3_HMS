@@ -8,8 +8,11 @@ import com.caresync.backend.doctor.dto.DoctorProfileCreateRequest;
 import com.caresync.backend.doctor.dto.DoctorProfileResponse;
 import com.caresync.backend.doctor.dto.DoctorProfileStatusRequest;
 import com.caresync.backend.doctor.dto.DoctorProfileUpdateRequest;
+import com.caresync.backend.doctor.dto.DoctorStaffLinkRequest;
 import com.caresync.backend.doctor.entity.DoctorProfile;
+import com.caresync.backend.doctor.entity.DoctorStaffLinkAuditEvent;
 import com.caresync.backend.doctor.repository.DoctorProfileRepository;
+import com.caresync.backend.doctor.repository.DoctorStaffLinkAuditEventRepository;
 import com.caresync.backend.hospital.entity.Hospital;
 import com.caresync.backend.hospital.entity.HospitalStatus;
 import com.caresync.backend.hospital.repository.HospitalRepository;
@@ -20,6 +23,8 @@ import com.caresync.backend.membership.repository.HospitalMembershipRepository;
 import com.caresync.backend.security.BearerTokenFilter;
 import com.caresync.backend.security.SecurityAuditEvent;
 import com.caresync.backend.security.SecurityAuditEventRepository;
+import com.caresync.backend.staff.entity.StaffMember;
+import com.caresync.backend.staff.repository.StaffRepository;
 import com.caresync.backend.tenant.TenantContext;
 import com.caresync.backend.tenant.TenantContextHolder;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -42,16 +47,21 @@ public class DoctorProfileService {
     private final HospitalRepository hospitals;
     private final TenantContextHolder tenantContext;
     private final SecurityAuditEventRepository auditEvents;
+    private final StaffRepository staff;
+    private final DoctorStaffLinkAuditEventRepository staffLinkAudits;
 
     public DoctorProfileService(DoctorProfileRepository doctors, HospitalMembershipRepository memberships,
                                 DepartmentRepository departments, HospitalRepository hospitals,
-                                TenantContextHolder tenantContext, SecurityAuditEventRepository auditEvents) {
+                                TenantContextHolder tenantContext, SecurityAuditEventRepository auditEvents,
+                                StaffRepository staff, DoctorStaffLinkAuditEventRepository staffLinkAudits) {
         this.doctors = doctors;
         this.memberships = memberships;
         this.departments = departments;
         this.hospitals = hospitals;
         this.tenantContext = tenantContext;
         this.auditEvents = auditEvents;
+        this.staff = staff;
+        this.staffLinkAudits = staffLinkAudits;
     }
 
     @Transactional
@@ -137,6 +147,42 @@ public class DoctorProfileService {
         return DoctorProfileResponse.from(doctor);
     }
 
+    @Transactional
+    public DoctorProfileResponse linkStaff(UUID doctorUuid, DoctorStaffLinkRequest request,
+                                           BearerTokenFilter.AuthPrincipal actor) {
+        TenantContext tenant = requireTenant(actor);
+        requireAdministrator(tenant);
+        DoctorProfile profile = doctors.findByIdAndHospital_IdForUpdate(doctorUuid, tenant.hospitalUuid())
+                .orElseThrow(this::notFound);
+        StaffMember staffMember = staff.findByIdAndHospitalIdAndDeletedFalse(request.staffId(), tenant.hospitalId())
+                .filter(candidate -> candidate.isActive() && "doctor".equalsIgnoreCase(candidate.getRole()))
+                .orElseThrow(() -> new DoctorApiException(HttpStatus.CONFLICT,
+                        "An active DOCTOR staff record in this Hospital is required"));
+
+        if (profile.getStaffId() != null) {
+            if (profile.getStaffId().equals(staffMember.getId())) return DoctorProfileResponse.from(profile);
+            throw new DoctorApiException(HttpStatus.CONFLICT,
+                    "Doctor profile already has a different staff mapping");
+        }
+        if (doctors.findByHospital_IdAndStaffId(tenant.hospitalUuid(), staffMember.getId()).isPresent()) {
+            throw new DoctorApiException(HttpStatus.CONFLICT,
+                    "Staff record is already mapped to another doctor profile");
+        }
+
+        Instant now = Instant.now();
+        profile.linkStaff(staffMember.getId(), now);
+        try {
+            doctors.saveAndFlush(profile);
+        } catch (DataIntegrityViolationException duplicate) {
+            throw new DoctorApiException(HttpStatus.CONFLICT,
+                    "Staff record is already mapped to another doctor profile");
+        }
+        staffLinkAudits.saveAndFlush(new DoctorStaffLinkAuditEvent(
+                tenant.hospitalUuid(), profile.getId(), staffMember.getId(),
+                tenant.membershipId(), "LINKED", now, request.reason()));
+        return DoctorProfileResponse.from(profile);
+    }
+
     private Department resolveDepartment(UUID id, UUID hospitalId) {
         if (id == null) return null;
         return departments.findByIdAndHospital_IdAndActiveTrue(id, hospitalId)
@@ -150,8 +196,7 @@ public class DoctorProfileService {
 
     private TenantContext requireTenant(BearerTokenFilter.AuthPrincipal actor) {
         TenantContext tenant = tenantContext.get();
-        if (actor == null || tenant == null || actor.hospitalId() == null
-                || tenant.accountId() != actor.userId() || tenant.hospitalId() != actor.hospitalId()) {
+        if (actor == null || tenant == null || !tenant.matches(actor.userId(), actor.hospitalId(), actor.role())) {
             throw new DoctorApiException(HttpStatus.FORBIDDEN, "Active Hospital membership required");
         }
         return tenant;
@@ -159,6 +204,7 @@ public class DoctorProfileService {
 
     private static void requireAdministrator(TenantContext tenant) {
         if (tenant.membershipRole() != MembershipRole.HOSPITAL_SUPER_ADMIN
+                && tenant.membershipRole() != MembershipRole.HOSPITAL_ADMIN
                 && tenant.membershipRole() != MembershipRole.ADMIN) {
             throw new DoctorApiException(HttpStatus.FORBIDDEN, "Doctor profile management is not permitted");
         }
@@ -166,7 +212,8 @@ public class DoctorProfileService {
 
     private static void requireRead(TenantContext tenant) {
         MembershipRole role = tenant.membershipRole();
-        if (role != MembershipRole.HOSPITAL_SUPER_ADMIN && role != MembershipRole.ADMIN
+        if (role != MembershipRole.HOSPITAL_SUPER_ADMIN && role != MembershipRole.HOSPITAL_ADMIN
+                && role != MembershipRole.ADMIN
                 && role != MembershipRole.RECEPTIONIST && role != MembershipRole.DOCTOR
                 && role != MembershipRole.NURSE) {
             throw new DoctorApiException(HttpStatus.FORBIDDEN, "Doctor profile access is not permitted");

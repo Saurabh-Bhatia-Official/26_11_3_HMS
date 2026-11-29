@@ -3,6 +3,7 @@ package com.caresync.backend.security;
 import jakarta.validation.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
+import com.caresync.backend.common.BusinessException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Set;
@@ -33,5 +34,19 @@ class ApiExceptionHandlerTests {
 
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
         assertEquals("Request could not be completed", response.getBody().error());
+    }
+
+    @Test
+    void businessErrorsPreserveTheirIntendedClientStatusAndMessage() {
+        var badRequest = handler.business(BusinessException.invalid("Payment exceeds the invoice balance"));
+        var notFound = handler.business(BusinessException.notFound("Patient"));
+        var conflict = handler.business(BusinessException.conflict("Insufficient unexpired stock"));
+
+        assertEquals(HttpStatus.BAD_REQUEST, badRequest.getStatusCode());
+        assertEquals("Payment exceeds the invoice balance", badRequest.getBody().error());
+        assertEquals(HttpStatus.NOT_FOUND, notFound.getStatusCode());
+        assertEquals("Patient not found", notFound.getBody().error());
+        assertEquals(HttpStatus.CONFLICT, conflict.getStatusCode());
+        assertEquals("Insufficient unexpired stock", conflict.getBody().error());
     }
 }
