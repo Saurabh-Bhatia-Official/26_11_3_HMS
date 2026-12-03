@@ -4,11 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hospital_management/core/auth/online_hospital_session.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
 import 'package:hospital_management/data/remote/hms_sync_service.dart';
 import 'package:uuid/uuid.dart';
 
@@ -28,6 +30,7 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
   String _ward = 'All';
   String _bed = '';
   String _doctor = '';
+  String? _doctorMembershipId;
   String _paymentMode = 'Cash';
 
   Future<void> _admit() async {
@@ -37,23 +40,89 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
     final nameText = _patientController.text.trim();
     String patientName = nameText;
     String uhid = 'WALK-IN';
+
     if (nameText.contains('(') && nameText.contains(')')) {
       patientName = nameText.split('(').first.trim();
       uhid = nameText.split('(').last.replaceAll(')', '').trim();
     }
+
     final remoteSession = ref.read(sessionProvider).user?.isRemote ?? false;
-    final localPatient = await db.patientsDao.findPatientByUhid(uhid);
+
+    // Resolve and validate the active hospital before accessing patient data.
+    final hospitalSession = ref.read(onlineHospitalSessionProvider);
+    final profileHospitalId =
+        int.tryParse(hospitalSession.hospital?.hospitalId ?? '');
+    final userHospitalId = int.tryParse(hospitalSession.user?.hospitalId ?? '');
+
+    if (profileHospitalId != null &&
+        userHospitalId != null &&
+        profileHospitalId != userHospitalId) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Authenticated hospital information does not match.'),
+        ),
+      );
+      return;
+    }
+
+    final hospitalId = profileHospitalId ?? userHospitalId;
+    if (hospitalId == null || hospitalId <= 0) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('A valid hospital ID is required for admission.'),
+        ),
+      );
+      return;
+    }
+
+    final localPatient = await db.patientsDao.findPatientByUhid(
+      uhid,
+      hospitalId: hospitalId,
+    );
+
     if (remoteSession && localPatient == null) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-            content: Text('Select a synced patient before admission.')),
+          content: Text('Select a synced patient before admission.'),
+        ),
+      );
+      return;
+    }
+
+    final selectedBed = remoteSession
+        ? (await db.hmsDao.getAllBeds())
+            .where((b) =>
+                b.bedNo == _bed &&
+                b.status.toLowerCase() == 'available' &&
+                (_ward == 'All' || b.ward == _ward))
+            .firstOrNull
+        : null;
+
+    if (remoteSession && selectedBed == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Select an available bed before admission.'),
+        ),
+      );
+      return;
+    }
+
+    if (remoteSession &&
+        (_doctorMembershipId == null || _doctorMembershipId!.isEmpty)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Select an active hospital doctor before admission.'),
+        ),
       );
       return;
     }
 
     final depositAmount = double.parse(_depositController.text.trim());
-
     final deposit = (depositAmount * 100).round();
     final now = DateTime.now();
     final dateStr = '${now.day}/${now.month}/${now.year}';
@@ -79,10 +148,12 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
     );
 
     await db.hmsDao.insertIpdAdmission(admission);
+
     String? syncError;
-    if (remoteSession && localPatient != null) {
+    if (remoteSession && localPatient != null && selectedBed != null) {
       final serverDate =
           DateTime.now().toUtc().toIso8601String().substring(0, 10);
+
       await db.hmsDao.enqueueSyncOperation(
         operationId: visitUuid,
         resourceType: 'visit',
@@ -96,23 +167,30 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
           'status': 'open',
         }),
       );
+
       await db.hmsDao.enqueueSyncOperation(
         operationId: admissionUuid,
         resourceType: 'admission',
         method: 'POST',
-        path: '/api/admissions',
+        path: '/api/ipd/admissions',
         payloadJson: jsonEncode({
           'uuid': admissionUuid,
           'patientUuid': localPatient.uuid,
           'visitUuid': visitUuid,
-          'admitDate': serverDate,
+          'bedNo': selectedBed.bedNo,
+          'wardName': selectedBed.ward,
+          'doctorName': _doctor.split(' (').first.trim(),
+          'doctorMembershipId': _doctorMembershipId,
+          'admitDate': now.toUtc().toIso8601String(),
           'reason': _reasonController.text.trim(),
-          'status': 'admitted',
+          'depositPaise': deposit,
         }),
       );
+
       final errors = await ref.read(hmsSyncServiceProvider).syncPending();
       if (errors.isNotEmpty) syncError = errors.first;
     }
+
     ref.invalidate(ipdAdmissionsListProvider);
     ref.invalidate(bedsListProvider);
     ref.invalidate(dashboardStatsProvider);
@@ -120,9 +198,11 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(syncError == null
-              ? '$patientName admitted to $_ward Bed $_bed.'
-              : 'Admission saved locally; backend sync failed: $syncError'),
+          content: Text(
+            syncError == null
+                ? '$patientName admitted to $_ward Bed $_bed.'
+                : 'Admission saved locally; backend sync failed: $syncError',
+          ),
           backgroundColor: syncError == null
               ? Colors.green.shade700
               : Colors.orange.shade800,
@@ -146,6 +226,8 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
     final patientsAsync = ref.watch(patientListProvider);
     final bedsAsync = ref.watch(bedsListProvider);
     final staffAsync = ref.watch(staffListProvider);
+    final doctorMembershipsAsync = ref.watch(ipdDoctorMembershipsProvider);
+    final remoteSession = ref.watch(sessionProvider).user?.isRemote ?? false;
 
     final patients = patientsAsync.value ?? [];
     final allBeds = bedsAsync.value ?? [];
@@ -164,16 +246,46 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
       _bed = filteredBeds.first.bedNo;
     }
 
-    final doctors = (staffAsync.value ?? [])
-        .where((s) => s.role.toLowerCase().contains('doctor'))
-        .map((s) => '${s.name} (${s.department})')
-        .toSet()
-        .toList();
+    final doctorMemberships =
+        doctorMembershipsAsync.value ?? const <Map<String, dynamic>>[];
+
+    String remoteDoctorLabel(Map<String, dynamic> doctor) {
+      final membershipId = doctor['membershipId']?.toString() ?? '';
+      final suffix = membershipId.length >= 8
+          ? membershipId.substring(0, 8)
+          : membershipId;
+      final specialization = doctor['specialization']?.toString() ?? '';
+      return '${doctor['displayName'] ?? 'Doctor'} ($specialization) · $suffix';
+    }
+
+    final hasRemoteDoctorChoices =
+        remoteSession && doctorMemberships.isNotEmpty;
+    final doctors = hasRemoteDoctorChoices
+        ? doctorMemberships.map(remoteDoctorLabel).toList()
+        : (staffAsync.value ?? [])
+            .where((s) => s.role.toLowerCase().contains('doctor'))
+            .map((s) => '${s.name} (${s.department})')
+            .toSet()
+            .toList();
 
     if (_doctor.isEmpty && doctors.isNotEmpty) {
       _doctor = doctors.first;
+      if (hasRemoteDoctorChoices) {
+        _doctorMembershipId = doctorMemberships
+            .firstWhere(
+              (doctor) => remoteDoctorLabel(doctor) == _doctor,
+            )['membershipId']
+            ?.toString();
+      }
     } else if (doctors.isNotEmpty && !doctors.contains(_doctor)) {
       _doctor = doctors.first;
+      if (hasRemoteDoctorChoices) {
+        _doctorMembershipId = doctorMemberships
+            .firstWhere(
+              (doctor) => remoteDoctorLabel(doctor) == _doctor,
+            )['membershipId']
+            ?.toString();
+      }
     }
 
     return Scaffold(
@@ -208,7 +320,6 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                             ?.copyWith(fontWeight: FontWeight.bold),
                       ),
                       const Gap(24),
-
                       // Patient Selector
                       if (patients.isNotEmpty) ...[
                         DropdownButtonFormField<String>(
@@ -221,7 +332,8 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                             return DropdownMenuItem<String>(
                               value: '${p.name} (${p.uhid})',
                               child: Text(
-                                  '${p.name} (${p.uhid}) - ${p.phone ?? "-"}'),
+                                '${p.name} (${p.uhid}) - ${p.phone ?? "-"}',
+                              ),
                             );
                           }).toList(),
                           onChanged: (val) {
@@ -243,23 +355,25 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                             v == null || v.isEmpty ? 'Required' : null,
                       ),
                       const Gap(16),
-
                       Row(
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              value:
+                              initialValue:
                                   wards.contains(_ward) ? _ward : wards.first,
                               decoration: const InputDecoration(
                                 labelText: 'Ward *',
                                 prefixIcon: Icon(Icons.apartment),
                               ),
                               items: wards
-                                  .map((w) => DropdownMenuItem(
+                                  .map(
+                                    (w) => DropdownMenuItem(
                                       value: w,
-                                      child: Text(w == 'All'
-                                          ? 'All Wards'
-                                          : '$w Ward')))
+                                      child: Text(
+                                        w == 'All' ? 'All Wards' : '$w Ward',
+                                      ),
+                                    ),
+                                  )
                                   .toList(),
                               onChanged: (v) {
                                 if (v != null) {
@@ -273,30 +387,37 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                           const Gap(16),
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              value: filteredBeds.any((b) => b.bedNo == _bed)
-                                  ? _bed
-                                  : (filteredBeds.isNotEmpty
-                                      ? filteredBeds.first.bedNo
-                                      : null),
+                              initialValue:
+                                  filteredBeds.any((b) => b.bedNo == _bed)
+                                      ? _bed
+                                      : (filteredBeds.isNotEmpty
+                                          ? filteredBeds.first.bedNo
+                                          : null),
                               decoration: const InputDecoration(
                                 labelText: 'Available Bed *',
                                 prefixIcon: Icon(Icons.hotel),
                               ),
                               items: filteredBeds.isNotEmpty
                                   ? filteredBeds
-                                      .map((b) => DropdownMenuItem(
+                                      .map(
+                                        (b) => DropdownMenuItem(
                                           value: b.bedNo,
                                           child: Text(
-                                              '${b.bedNo} (${b.ward}) - ${b.tariffFormatted}/day')))
+                                            '${b.bedNo} (${b.ward}) - ${b.tariffFormatted}/day',
+                                          ),
+                                        ),
+                                      )
                                       .toList()
                                   : const [
                                       DropdownMenuItem(
-                                          value: '',
-                                          child: Text('No available beds'))
+                                        value: '',
+                                        child: Text('No available beds'),
+                                      ),
                                     ],
                               onChanged: (v) {
-                                if (v != null && v.isNotEmpty)
+                                if (v != null && v.isNotEmpty) {
                                   setState(() => _bed = v);
+                                }
                               },
                               validator: (v) => v == null || v.isEmpty
                                   ? 'Bed required'
@@ -306,9 +427,8 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                         ],
                       ),
                       const Gap(16),
-
                       DropdownButtonFormField<String>(
-                        value: doctors.contains(_doctor)
+                        initialValue: doctors.contains(_doctor)
                             ? _doctor
                             : (doctors.isNotEmpty ? doctors.first : null),
                         decoration: const InputDecoration(
@@ -317,23 +437,38 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                         ),
                         items: doctors.isNotEmpty
                             ? doctors
-                                .map((d) =>
-                                    DropdownMenuItem(value: d, child: Text(d)))
+                                .map(
+                                  (d) => DropdownMenuItem(
+                                    value: d,
+                                    child: Text(d),
+                                  ),
+                                )
                                 .toList()
                             : const [
                                 DropdownMenuItem(
-                                    value: '',
-                                    child: Text('No doctors registered'))
+                                  value: '',
+                                  child: Text('No doctors registered'),
+                                ),
                               ],
                         onChanged: (v) {
-                          if (v != null && v.isNotEmpty)
-                            setState(() => _doctor = v);
+                          if (v != null && v.isNotEmpty) {
+                            setState(() {
+                              _doctor = v;
+                              if (hasRemoteDoctorChoices) {
+                                _doctorMembershipId = doctorMemberships
+                                    .firstWhere(
+                                      (doctor) =>
+                                          remoteDoctorLabel(doctor) == v,
+                                    )['membershipId']
+                                    ?.toString();
+                              }
+                            });
+                          }
                         },
                         validator: (v) =>
                             v == null || v.isEmpty ? 'Doctor required' : null,
                       ),
                       const Gap(16),
-
                       TextFormField(
                         controller: _reasonController,
                         maxLines: 2,
@@ -358,7 +493,6 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                         },
                       ),
                       const Gap(24),
-
                       Text(
                         'Financial Deposit & Advance',
                         style: Theme.of(context)
@@ -367,7 +501,6 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                             ?.copyWith(fontWeight: FontWeight.bold),
                       ),
                       const Gap(16),
-
                       Row(
                         children: [
                           Expanded(
@@ -375,7 +508,8 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                               controller: _depositController,
                               keyboardType:
                                   const TextInputType.numberWithOptions(
-                                      decimal: true),
+                                decimal: true,
+                              ),
                               decoration: const InputDecoration(
                                 hintText: 'e.g. 5000 or 5000.50',
                                 helperText: 'Enter amount in Indian Rupees',
@@ -406,11 +540,11 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                           const Gap(16),
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              value: const [
+                              initialValue: const [
                                 'Cash',
                                 'UPI / QR',
                                 'Card (POS)',
-                                'Bank Transfer (NEFT)'
+                                'Bank Transfer (NEFT)',
                               ].contains(_paymentMode)
                                   ? _paymentMode
                                   : 'Cash',
@@ -420,25 +554,32 @@ class _AdmitPatientScreenState extends ConsumerState<AdmitPatientScreen> {
                               ),
                               items: const [
                                 DropdownMenuItem(
-                                    value: 'Cash', child: Text('Cash')),
+                                  value: 'Cash',
+                                  child: Text('Cash'),
+                                ),
                                 DropdownMenuItem(
-                                    value: 'UPI / QR', child: Text('UPI / QR')),
+                                  value: 'UPI / QR',
+                                  child: Text('UPI / QR'),
+                                ),
                                 DropdownMenuItem(
-                                    value: 'Card (POS)',
-                                    child: Text('Card (POS)')),
+                                  value: 'Card (POS)',
+                                  child: Text('Card (POS)'),
+                                ),
                                 DropdownMenuItem(
-                                    value: 'Bank Transfer (NEFT)',
-                                    child: Text('NEFT / RTGS')),
+                                  value: 'Bank Transfer (NEFT)',
+                                  child: Text('NEFT / RTGS'),
+                                ),
                               ],
                               onChanged: (v) {
-                                if (v != null) setState(() => _paymentMode = v);
+                                if (v != null) {
+                                  setState(() => _paymentMode = v);
+                                }
                               },
                             ),
                           ),
                         ],
                       ),
                       const Gap(32),
-
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [

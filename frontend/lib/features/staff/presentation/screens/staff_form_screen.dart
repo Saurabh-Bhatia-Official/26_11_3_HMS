@@ -326,7 +326,7 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                           else
                             Expanded(
                               child: DropdownButtonFormField<String>(
-                                value: _roles.contains(_role)
+                                initialValue: _roles.contains(_role)
                                     ? _role
                                     : _roles.first,
                                 decoration: const InputDecoration(
@@ -345,7 +345,7 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                           const Gap(16),
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              value: _departments.contains(_department)
+                              initialValue: _departments.contains(_department)
                                   ? _department
                                   : _departments.first,
                               decoration: const InputDecoration(
@@ -455,7 +455,7 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                           const Gap(16),
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              value: _statuses.contains(_status)
+                              initialValue: _statuses.contains(_status)
                                   ? _status
                                   : _statuses.first,
                               decoration: const InputDecoration(

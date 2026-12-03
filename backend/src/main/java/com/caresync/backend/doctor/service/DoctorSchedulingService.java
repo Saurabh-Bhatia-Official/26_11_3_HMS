@@ -279,8 +279,7 @@ public class DoctorSchedulingService {
 
     private TenantContext requireTenant(BearerTokenFilter.AuthPrincipal actor) {
         TenantContext tenant = tenantContext.get();
-        if (actor == null || tenant == null || actor.hospitalId() == null
-                || tenant.accountId() != actor.userId() || tenant.hospitalId() != actor.hospitalId()) {
+        if (actor == null || tenant == null || !tenant.matches(actor.userId(), actor.hospitalId(), actor.role())) {
             throw new DoctorApiException(HttpStatus.FORBIDDEN, "Active Hospital membership required");
         }
         return tenant;
@@ -288,6 +287,7 @@ public class DoctorSchedulingService {
 
     private static void requireAdministrator(TenantContext tenant) {
         if (tenant.membershipRole() != MembershipRole.HOSPITAL_SUPER_ADMIN
+                && tenant.membershipRole() != MembershipRole.HOSPITAL_ADMIN
                 && tenant.membershipRole() != MembershipRole.ADMIN) {
             throw new DoctorApiException(HttpStatus.FORBIDDEN, "Schedule management is not permitted");
         }
@@ -299,6 +299,7 @@ public class DoctorSchedulingService {
             throw new DoctorApiException(HttpStatus.NOT_FOUND, "Doctor profile not found");
         }
         if (role != MembershipRole.DOCTOR && role != MembershipRole.HOSPITAL_SUPER_ADMIN
+                && role != MembershipRole.HOSPITAL_ADMIN
                 && role != MembershipRole.ADMIN && role != MembershipRole.RECEPTIONIST
                 && role != MembershipRole.NURSE) {
             throw new DoctorApiException(HttpStatus.FORBIDDEN, "Schedule access is not permitted");

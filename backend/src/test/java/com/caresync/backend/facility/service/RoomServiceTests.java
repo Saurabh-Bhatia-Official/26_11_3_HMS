@@ -39,6 +39,9 @@ class RoomServiceTests {
     @Mock
     private WardRepository wardRepository;
 
+    @Mock
+    private FacilityTenantAccess tenantAccess;
+
     @InjectMocks
     private RoomService roomService;
 
@@ -319,7 +322,7 @@ class RoomServiceTests {
     @Test
     void rejectRequestWhenHospitalIdIsNull() {
         assertThrows(
-                IllegalStateException.class,
+                org.springframework.web.server.ResponseStatusException.class,
                 () -> roomService.getAllRooms(null, null)
         );
 

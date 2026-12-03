@@ -27,7 +27,9 @@ public record PatientCreateRequest(
         @Size(max = 32) String pincode,
         @Pattern(regexp = "^(A\\+|A-|B\\+|B-|O\\+|O-|AB\\+|AB-)$") String bloodGroup,
         @Size(max = 160) String emergencyContactName,
-        @Pattern(regexp = "^\\+?[0-9][0-9 ()-]{5,19}$") String emergencyContactPhone) {
+        @Pattern(regexp = "^\\+?[0-9][0-9 ()-]{5,19}$") String emergencyContactPhone,
+        Boolean isVip,
+        @Size(max = 2000) String notes) {
 
     public PatientCreateRequest {
         name = name == null ? null : name.trim();
@@ -42,6 +44,7 @@ public record PatientCreateRequest(
         bloodGroup = blankToNull(bloodGroup);
         emergencyContactName = blankToNull(emergencyContactName);
         emergencyContactPhone = blankToNull(emergencyContactPhone);
+        isVip = Boolean.TRUE.equals(isVip);
     }
 
     private static String blankToNull(String value) {

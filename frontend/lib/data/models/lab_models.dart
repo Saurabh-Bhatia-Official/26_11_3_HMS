@@ -269,10 +269,12 @@ class LabTestParameterModel {
   final String? referenceText;
 
   String get referenceRangeDisplay {
-    if (referenceText != null && referenceText!.isNotEmpty)
+    if (referenceText != null && referenceText!.isNotEmpty) {
       return referenceText!;
-    if (rangeLow != null && rangeHigh != null)
+    }
+    if (rangeLow != null && rangeHigh != null) {
       return '$rangeLow - $rangeHigh $unit';
+    }
     if (rangeLow != null) return '> $rangeLow $unit';
     if (rangeHigh != null) return '< $rangeHigh $unit';
     return '-';

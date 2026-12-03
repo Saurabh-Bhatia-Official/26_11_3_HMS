@@ -6,6 +6,7 @@ import com.caresync.backend.patient.entity.Patient;
 import com.caresync.backend.opd.entity.OpdVisit;
 import com.caresync.backend.opd.repository.OpdVisitRepository;
 import com.caresync.backend.patient.repository.PatientRepository;
+import com.caresync.backend.membership.entity.MembershipRole;
 import com.caresync.backend.staff.entity.StaffMember;
 import com.caresync.backend.staff.repository.StaffRepository;
 import org.springframework.stereotype.Service;
@@ -60,6 +61,9 @@ public class ReferenceService {
     }
 
     public ReferenceDtos.AdmissionResponse createAdmission(ReferenceDtos.AdmissionRequest request) {
+        access.requireAnyRole(MembershipRole.ADMIN, MembershipRole.HOSPITAL_SUPER_ADMIN,
+                MembershipRole.HOSPITAL_ADMIN, MembershipRole.DOCTOR, MembershipRole.NURSE,
+                MembershipRole.RECEPTIONIST);
         long hospitalId = access.hospitalId();
         Patient patient = patient(request.patientUuid(), hospitalId);
         VisitRecord visit = visit(request.visitUuid(), hospitalId);

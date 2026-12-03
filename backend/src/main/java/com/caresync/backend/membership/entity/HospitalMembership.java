@@ -13,13 +13,18 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import org.hibernate.annotations.Check;
 
 import java.time.Instant;
 import java.util.UUID;
 
 @Entity
+@Check(name = "ck_membership_role", constraints = "membership_role IN ('HOSPITAL_SUPER_ADMIN', 'HOSPITAL_ADMIN', 'ADMIN', 'DOCTOR', 'NURSE', 'RECEPTIONIST', 'PHARMACIST', 'LAB_TECHNICIAN', 'ACCOUNTS', 'STAFF')")
 @Table(name = "hospital_memberships",
-        uniqueConstraints = @UniqueConstraint(name = "uk_membership_account_single_hospital", columnNames = "account_id"),
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_membership_account_single_hospital", columnNames = "account_id"),
+                @UniqueConstraint(name = "uk_membership_id_hospital", columnNames = {"membership_id", "hospital_uuid"})
+        },
         indexes = @Index(name = "ix_membership_hospital_status", columnList = "hospital_uuid, status"))
 public class HospitalMembership {
     @Id

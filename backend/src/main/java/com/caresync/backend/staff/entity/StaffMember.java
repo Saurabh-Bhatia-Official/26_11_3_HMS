@@ -9,6 +9,7 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 
 import java.time.LocalDate;
+import java.util.UUID;
 
 @Entity
 @Table(name = "staff")
@@ -72,7 +73,17 @@ public class StaffMember extends HospitalScopedEntity {
                        String registrationNumber, String photoPath, String specialisation,
                        long consultationFeePaise, long followupFeePaise, int followupDays,
                        int maxSlotsPerDay, boolean active) {
-        super(hospitalId);
+        this(hospitalId, null, name, gender, dob, phone, email, address, role, department, qualification,
+                registrationNumber, photoPath, specialisation, consultationFeePaise, followupFeePaise,
+                followupDays, maxSlotsPerDay, active);
+    }
+
+    public StaffMember(long hospitalId, String uuid, String name, String gender, LocalDate dob, String phone,
+                       String email, String address, String role, Department department, String qualification,
+                       String registrationNumber, String photoPath, String specialisation,
+                       long consultationFeePaise, long followupFeePaise, int followupDays,
+                       int maxSlotsPerDay, boolean active) {
+        super(hospitalId, uuid == null ? null : UUID.fromString(uuid).toString());
         update(name, gender, dob, phone, email, address, role, department, qualification, registrationNumber,
                 photoPath, specialisation, consultationFeePaise, followupFeePaise, followupDays, maxSlotsPerDay, active);
     }

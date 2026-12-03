@@ -9,11 +9,14 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 import java.time.Instant;
+import java.util.UUID;
 
 @Entity
-@Table(name = "invoice_payments")
+@Table(name = "invoice_payments", uniqueConstraints = @UniqueConstraint(
+        name = "uk_payment_invoice_idempotency", columnNames = {"invoice_id", "idempotency_key"}))
 public class Payment {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -38,13 +41,22 @@ public class Payment {
     @Column(name = "paid_at", nullable = false)
     private Instant paidAt = Instant.now();
 
+    @Column(name = "idempotency_key", length = 36)
+    private UUID idempotencyKey;
+
     protected Payment() {}
 
     public Payment(String paymentMode, long amountPaise, String referenceNo, long receivedBy) {
+        this(paymentMode, amountPaise, referenceNo, receivedBy, null);
+    }
+
+    public Payment(String paymentMode, long amountPaise, String referenceNo, long receivedBy,
+                   UUID idempotencyKey) {
         this.paymentMode = paymentMode;
         this.amountPaise = amountPaise;
         this.referenceNo = referenceNo;
         this.receivedBy = receivedBy;
+        this.idempotencyKey = idempotencyKey;
     }
 
     void setInvoice(Invoice invoice) { this.invoice = invoice; }
@@ -54,4 +66,5 @@ public class Payment {
     public String getReferenceNo() { return referenceNo; }
     public long getReceivedBy() { return receivedBy; }
     public Instant getPaidAt() { return paidAt; }
+    public UUID getIdempotencyKey() { return idempotencyKey; }
 }

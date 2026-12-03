@@ -5,8 +5,11 @@ import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/widgets/kpi_card.dart';
 import 'package:hospital_management/core/widgets/section_header.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
+import 'package:hospital_management/data/remote/hms_remote_repository.dart';
 
 /// Professional Hospital Pharmacy & Medical Stock Inventory Management Screen.
 /// Provides enterprise-level Formulary master, FEFO batch tracking, Stock Inward (GRN),
@@ -261,7 +264,7 @@ class _PharmacyDashboardScreenState
                       children: [
                         Expanded(
                           child: DropdownButtonFormField<String>(
-                            value: categories.contains(category)
+                            initialValue: categories.contains(category)
                                 ? category
                                 : categories.first,
                             isExpanded: true,
@@ -371,8 +374,9 @@ class _PharmacyDashboardScreenState
                               prefixIcon: Icon(Icons.inventory_outlined),
                             ),
                             validator: (v) {
-                              if (v == null || v.trim().isEmpty)
+                              if (v == null || v.trim().isEmpty) {
                                 return 'Required';
+                              }
                               final value = int.tryParse(v.trim());
                               if (value == null) return 'Must be integer';
                               if (value < 0) return 'Must be zero or greater';
@@ -390,8 +394,9 @@ class _PharmacyDashboardScreenState
                               prefixIcon: Icon(Icons.warning_amber_outlined),
                             ),
                             validator: (v) {
-                              if (v == null || v.trim().isEmpty)
+                              if (v == null || v.trim().isEmpty) {
                                 return 'Required';
+                              }
                               final value = int.tryParse(v.trim());
                               if (value == null) return 'Must be integer';
                               if (value < 0) return 'Must be zero or greater';
@@ -410,8 +415,9 @@ class _PharmacyDashboardScreenState
                               prefixIcon: Icon(Icons.currency_rupee),
                             ),
                             validator: (v) {
-                              if (v == null || v.trim().isEmpty)
+                              if (v == null || v.trim().isEmpty) {
                                 return 'Required';
+                              }
                               final value = double.tryParse(v.trim());
                               if (value == null || !value.isFinite) {
                                 return 'Valid price';
@@ -795,8 +801,10 @@ class _PharmacyDashboardScreenState
       return;
     }
 
-    String selectedSupplier =
-        suppliers.isNotEmpty ? suppliers.first.name : 'General Supplier';
+    int selectedSupplierId = suppliers.isNotEmpty ? suppliers.first.id : 0;
+    String selectedSupplierName = suppliers.isNotEmpty
+        ? suppliers.first.name
+        : 'General Supplier';
     int selectedMedId = medicines.first.id;
     final invoiceCtrl = TextEditingController();
     final batchCtrl = TextEditingController();
@@ -833,30 +841,34 @@ class _PharmacyDashboardScreenState
                       children: [
                         Expanded(
                           flex: 3,
-                          child: DropdownButtonFormField<String>(
-                            initialValue:
-                                suppliers.any((s) => s.name == selectedSupplier)
-                                    ? selectedSupplier
-                                    : (suppliers.isNotEmpty
-                                        ? suppliers.first.name
-                                        : selectedSupplier),
+                          child: DropdownButtonFormField<int>(
+                            initialValue: selectedSupplierId,
                             isExpanded: true,
                             decoration: const InputDecoration(
                               labelText: 'Distributor / Supplier *',
                               prefixIcon: Icon(Icons.local_shipping_outlined),
                             ),
-                            items: (suppliers.isNotEmpty
-                                    ? suppliers
-                                        .map((s) => s.name)
-                                        .toSet()
-                                        .toList()
-                                    : [selectedSupplier])
-                                .map((s) =>
-                                    DropdownMenuItem(value: s, child: Text(s)))
-                                .toList(),
+                            items: [
+                              if (suppliers.isEmpty)
+                                const DropdownMenuItem(
+                                  value: 0,
+                                  child: Text('General Supplier'),
+                                ),
+                              ...suppliers.map((s) => DropdownMenuItem(
+                                    value: s.id,
+                                    child: Text(s.name),
+                                  )),
+                            ],
                             onChanged: (v) {
-                              if (v != null)
-                                setModalState(() => selectedSupplier = v);
+                              if (v != null) {
+                                setModalState(() {
+                                  selectedSupplierId = v;
+                                  selectedSupplierName = suppliers
+                                      .where((s) => s.id == v)
+                                      .map((s) => s.name)
+                                      .firstOrNull ?? 'General Supplier';
+                                });
+                              }
                             },
                           ),
                         ),
@@ -898,9 +910,10 @@ class _PharmacyDashboardScreenState
                             selectedMedId = id;
                             final m =
                                 medicines.firstWhere((item) => item.id == id);
-                            if (m.mrpPaise > 0)
+                            if (m.mrpPaise > 0) {
                               mrpCtrl.text =
                                   (m.mrpPaise / 100).toStringAsFixed(2);
+                            }
                           });
                         }
                       },
@@ -986,8 +999,10 @@ class _PharmacyDashboardScreenState
 
                   if (invNo.isEmpty ||
                       batchNo.isEmpty ||
-                      exp.isEmpty ||
-                      qty <= 0) {
+                      DateTime.tryParse(exp) == null ||
+                      qty <= 0 ||
+                      cost < 0 ||
+                      mrp < 0) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
                           content: Text('Please fill all inward fields.')),
@@ -1011,8 +1026,8 @@ class _PharmacyDashboardScreenState
                   final po = PurchaseOrderModel(
                     id: 0,
                     uuid: 'grn-${DateTime.now().millisecondsSinceEpoch}',
-                    supplierId: 1,
-                    supplierName: selectedSupplier,
+                    supplierId: selectedSupplierId,
+                    supplierName: selectedSupplierName,
                     invoiceNo: invNo,
                     invoiceDate:
                         DateTime.now().toIso8601String().substring(0, 10),
@@ -1021,7 +1036,32 @@ class _PharmacyDashboardScreenState
                     items: [item],
                   );
 
-                  await db.hmsDao.recordStockInward(po);
+                  try {
+                    if (ref.read(sessionProvider).user?.isRemote ?? false) {
+                      await HmsRemoteRepository(
+                        ref.read(backendApiClientProvider),
+                      ).receiveStock(
+                        medicineId: med.id,
+                        batchNo: batchNo,
+                        expiryDate: exp,
+                        quantity: qty,
+                        purchasePricePaise: cost,
+                        mrpPaise: mrp,
+                        supplierId: selectedSupplierId > 0
+                            ? selectedSupplierId
+                            : null,
+                      );
+                    } else {
+                      await db.hmsDao.recordStockInward(po);
+                    }
+                  } catch (error) {
+                    if (ctx.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Stock inward failed: $error')),
+                      );
+                    }
+                    return;
+                  }
                   _invalidateAll();
                   if (ctx.mounted) Navigator.pop(ctx);
                   if (mounted) {
@@ -1186,13 +1226,45 @@ class _PharmacyDashboardScreenState
                       : reason;
 
                   final db = ref.read(appDatabaseProvider);
-                  await db.hmsDao.recordStockAdjustment(
-                    medicineId: med.id,
-                    medicineName: med.name,
-                    batchNo: batchCtrl.text.trim(),
-                    adjustmentQty: finalQty,
-                    reason: fullReason,
-                  );
+                  try {
+                    if (ref.read(sessionProvider).user?.isRemote ?? false) {
+                      final repository = HmsRemoteRepository(
+                        ref.read(backendApiClientProvider),
+                      );
+                      final batchNo = batchCtrl.text.trim();
+                      if (batchNo.isEmpty) {
+                        throw StateError(
+                            'Select a batch before adjusting online stock.');
+                      }
+                      final batches = await repository.batches();
+                      final batch = batches.where((item) =>
+                          item.medicineId == med.id && item.batchNo == batchNo)
+                          .firstOrNull;
+                      if (batch == null) {
+                        throw StateError('The selected batch was not found.');
+                      }
+                      await repository.adjustStock(
+                        batchId: batch.id,
+                        adjustmentQuantity: finalQty,
+                        reason: fullReason,
+                      );
+                    } else {
+                      await db.hmsDao.recordStockAdjustment(
+                        medicineId: med.id,
+                        medicineName: med.name,
+                        batchNo: batchCtrl.text.trim(),
+                        adjustmentQty: finalQty,
+                        reason: fullReason,
+                      );
+                    }
+                  } catch (error) {
+                    if (ctx.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Adjustment failed: $error')),
+                      );
+                    }
+                    return;
+                  }
                   _invalidateAll();
                   if (ctx.mounted) Navigator.pop(ctx);
                   if (mounted) {
@@ -1215,22 +1287,30 @@ class _PharmacyDashboardScreenState
 
   // ── Add Supplier Dialog ───────────────────────────────────────────────────
 
-  void _showAddSupplierDialog() {
-    final nameCtrl = TextEditingController();
-    final contactCtrl = TextEditingController();
-    final phoneCtrl = TextEditingController();
-    final emailCtrl = TextEditingController();
-    final gstCtrl = TextEditingController();
-    final addrCtrl = TextEditingController();
+  void _showAddSupplierDialog() => _showSupplierDialog();
+
+  void _showEditSupplierDialog(SupplierModel supplier) =>
+      _showSupplierDialog(supplier: supplier);
+
+  void _showSupplierDialog({SupplierModel? supplier}) {
+    final isEditing = supplier != null;
+    final nameCtrl = TextEditingController(text: supplier?.name ?? '');
+    final contactCtrl = TextEditingController(text: supplier?.contactPerson ?? '');
+    final phoneCtrl = TextEditingController(text: supplier?.phone ?? '');
+    final emailCtrl = TextEditingController(text: supplier?.email ?? '');
+    final gstCtrl = TextEditingController(text: supplier?.gstNo ?? '');
+    final addrCtrl = TextEditingController(text: supplier?.address ?? '');
 
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Row(
+        title: Row(
           children: [
             Icon(Icons.local_shipping_outlined, color: Colors.teal),
             Gap(8),
-            Text('Add Pharmaceutical Distributor / Supplier'),
+            Text(isEditing
+                ? 'Edit Pharmaceutical Distributor / Supplier'
+                : 'Add Pharmaceutical Distributor / Supplier'),
           ],
         ),
         content: SizedBox(
@@ -1314,10 +1394,9 @@ class _PharmacyDashboardScreenState
                     content: Text('Name and phone are required.')));
                 return;
               }
-              final db = ref.read(appDatabaseProvider);
               final sup = SupplierModel(
-                id: 0,
-                uuid: 'sup-${DateTime.now().millisecondsSinceEpoch}',
+                id: supplier?.id ?? 0,
+                uuid: supplier?.uuid ?? 'sup-${DateTime.now().millisecondsSinceEpoch}',
                 name: name,
                 contactPerson: contactCtrl.text.trim(),
                 phone: phone,
@@ -1325,19 +1404,38 @@ class _PharmacyDashboardScreenState
                 address: addrCtrl.text.trim(),
                 gstNo: gstCtrl.text.trim(),
               );
-              await db.hmsDao.insertSupplier(sup);
+              try {
+                final isRemote = ref.read(sessionProvider).user?.isRemote ?? false;
+                if (isRemote) {
+                  await HmsRemoteRepository(ref.read(backendApiClientProvider))
+                      .saveSupplier(sup);
+                } else if (isEditing) {
+                  await ref.read(appDatabaseProvider).hmsDao.updateSupplier(sup);
+                } else {
+                  await ref.read(appDatabaseProvider).hmsDao.insertSupplier(sup);
+                }
+              } catch (error) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Could not save supplier: $error')),
+                  );
+                }
+                return;
+              }
               _invalidateAll();
               if (ctx.mounted) Navigator.pop(ctx);
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                      content: Text('Registered distributor $name'),
+                      content: Text(isEditing
+                          ? 'Updated distributor $name'
+                          : 'Registered distributor $name'),
                       backgroundColor: Colors.teal.shade800),
                 );
               }
             },
             icon: const Icon(Icons.check, size: 16),
-            label: const Text('Save Supplier'),
+            label: Text(isEditing ? 'Save Changes' : 'Save Supplier'),
           ),
         ],
       ),
@@ -1882,8 +1980,9 @@ class _PharmacyDashboardScreenState
                             label: Text(cat),
                             selected: isSel,
                             onSelected: (val) {
-                              if (val)
+                              if (val) {
                                 setState(() => _selectedCategoryFilter = cat);
+                              }
                             },
                           ),
                         );
@@ -2177,8 +2276,9 @@ class _PharmacyDashboardScreenState
 
                 if (!matchQuery) return false;
                 if (_batchFilter == 'Near Expiry') return b.isNearExpiry;
-                if (_batchFilter == 'Active')
+                if (_batchFilter == 'Active') {
                   return !b.isExpired && !b.isNearExpiry;
+                }
                 return true;
               }).toList();
 
@@ -2777,6 +2877,11 @@ class _PharmacyDashboardScreenState
                                                   fontSize: 12)),
                                       ],
                                     ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Edit supplier',
+                                    onPressed: () => _showEditSupplierDialog(s),
+                                    icon: const Icon(Icons.edit_outlined),
                                   ),
                                 ],
                               ),

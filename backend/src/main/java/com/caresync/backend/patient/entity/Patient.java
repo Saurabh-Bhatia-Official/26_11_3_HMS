@@ -100,6 +100,12 @@ public class Patient {
     @Column(name = "emergency_contact_phone", length = 32)
     private String emergencyContactPhone;
 
+    @Column(name = "is_vip", nullable = false)
+    private boolean isVip;
+
+    @Column(name = "notes", columnDefinition = "TEXT")
+    private String notes;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 16)
     private PatientStatus status;
@@ -133,6 +139,15 @@ public class Patient {
                    Integer ageYears, String phone, String alternatePhone, String email, String address,
                    String city, String state, String pincode, String bloodGroup, String emergencyContactName,
                    String emergencyContactPhone, long actorAccountId, Instant now) {
+        this(uuid, hospital, uhid, name, gender, dateOfBirth, ageYears, phone, alternatePhone, email,
+                address, city, state, pincode, bloodGroup, emergencyContactName, emergencyContactPhone,
+                false, null, actorAccountId, now);
+    }
+
+    public Patient(UUID uuid, Hospital hospital, String uhid, String name, String gender, LocalDate dateOfBirth,
+                   Integer ageYears, String phone, String alternatePhone, String email, String address,
+                   String city, String state, String pincode, String bloodGroup, String emergencyContactName,
+                   String emergencyContactPhone, boolean isVip, String notes, long actorAccountId, Instant now) {
 
         this.uuid = uuid;
         this.legacyUuid = uuid.toString();
@@ -153,6 +168,8 @@ public class Patient {
         this.bloodGroup = bloodGroup;
         this.emergencyContactName = emergencyContactName;
         this.emergencyContactPhone = emergencyContactPhone;
+        this.isVip = isVip;
+        this.notes = notes;
         this.status = PatientStatus.ACTIVE;
         this.isDeleted = false;
         this.createdAt = now;
@@ -164,7 +181,8 @@ public class Patient {
     public void update(String name, String gender, LocalDate dateOfBirth, Integer ageYears, String phone,
                        String alternatePhone, String email, String address, String city, String state,
                        String pincode, String bloodGroup, String emergencyContactName,
-                       String emergencyContactPhone, long actorAccountId, Instant now) {
+                       String emergencyContactPhone, Boolean isVip, String notes,
+                       long actorAccountId, Instant now) {
 
         this.name = name;
         this.gender = gender;
@@ -180,6 +198,8 @@ public class Patient {
         this.bloodGroup = bloodGroup;
         this.emergencyContactName = emergencyContactName;
         this.emergencyContactPhone = emergencyContactPhone;
+        if (isVip != null) this.isVip = isVip;
+        if (notes != null) this.notes = notes;
         this.updatedByAccountId = actorAccountId;
         this.updatedAt = now;
     }
@@ -226,6 +246,8 @@ public class Patient {
     public String getBloodGroup() { return bloodGroup; }
     public String getEmergencyContactName() { return emergencyContactName; }
     public String getEmergencyContactPhone() { return emergencyContactPhone; }
+    public boolean isVip() { return isVip; }
+    public String getNotes() { return notes; }
     public PatientStatus getStatus() { return status; }
     public Instant getArchivedAt() { return archivedAt; }
     public boolean isDeleted() { return isDeleted; }

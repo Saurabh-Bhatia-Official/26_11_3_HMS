@@ -26,7 +26,9 @@ public record PatientUpdateRequest(
         @Size(max = 32) String pincode,
         @Pattern(regexp = "^(A\\+|A-|B\\+|B-|O\\+|O-|AB\\+|AB-)$") String bloodGroup,
         @Size(max = 160) String emergencyContactName,
-        @Pattern(regexp = "^\\+?[0-9][0-9 ()-]{5,19}$") String emergencyContactPhone) {
+        @Pattern(regexp = "^\\+?[0-9][0-9 ()-]{5,19}$") String emergencyContactPhone,
+        Boolean isVip,
+        @Size(max = 2000) String notes) {
 
     public PatientUpdateRequest {
         name = name == null ? null : name.trim();

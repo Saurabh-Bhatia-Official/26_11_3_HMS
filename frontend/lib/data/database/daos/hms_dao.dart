@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:drift/drift.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
@@ -175,6 +177,13 @@ class HmsDao {
     ''');
     final admissionColumns =
         await db.customSelect('PRAGMA table_info(ipd_admissions)').get();
+    if (db.schemaVersion >= 4 &&
+        !admissionColumns
+            .any((column) => column.data['name'] == 'discharge_info_json')) {
+      await db.customStatement(
+        'ALTER TABLE ipd_admissions ADD COLUMN discharge_info_json TEXT;',
+      );
+    }
     if (!admissionColumns.any((column) => column.data['name'] == 'uuid')) {
       await db
           .customStatement('ALTER TABLE ipd_admissions ADD COLUMN uuid TEXT;');
@@ -214,9 +223,42 @@ class HmsDao {
         status TEXT NOT NULL,
         ordered_at TEXT,
         params_json TEXT,
+        sample_collected_at TEXT,
+        result_date TEXT,
+        technician_notes TEXT,
+        patient_id INTEGER DEFAULT 0,
+        test_id INTEGER DEFAULT 0,
+        updated_at TEXT,
         created_at TEXT
       );
     ''');
+
+    final labColumns =
+        await db.customSelect('PRAGMA table_info(lab_orders)').get();
+    if (!labColumns.any((col) => col.data['name'] == 'result_date')) {
+      await db.customStatement(
+          'ALTER TABLE lab_orders ADD COLUMN result_date TEXT;');
+    }
+    if (!labColumns.any((col) => col.data['name'] == 'sample_collected_at')) {
+      await db.customStatement(
+          'ALTER TABLE lab_orders ADD COLUMN sample_collected_at TEXT;');
+    }
+    if (!labColumns.any((col) => col.data['name'] == 'technician_notes')) {
+      await db.customStatement(
+          'ALTER TABLE lab_orders ADD COLUMN technician_notes TEXT;');
+    }
+    if (!labColumns.any((col) => col.data['name'] == 'patient_id')) {
+      await db.customStatement(
+          'ALTER TABLE lab_orders ADD COLUMN patient_id INTEGER DEFAULT 0;');
+    }
+    if (!labColumns.any((col) => col.data['name'] == 'test_id')) {
+      await db.customStatement(
+          'ALTER TABLE lab_orders ADD COLUMN test_id INTEGER DEFAULT 0;');
+    }
+    if (!labColumns.any((col) => col.data['name'] == 'updated_at')) {
+      await db.customStatement(
+          'ALTER TABLE lab_orders ADD COLUMN updated_at TEXT;');
+    }
 
     // 7. Medicines Table
     await db.customStatement('''
@@ -402,6 +444,15 @@ class HmsDao {
         completed_at TEXT
       );
     ''');
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS opd_sync_mappings (
+        local_visit_uuid TEXT PRIMARY KEY,
+        local_visit_id INTEGER NOT NULL,
+        server_visit_id INTEGER NOT NULL,
+        server_visit_uuid TEXT NOT NULL,
+        acknowledged_at TEXT NOT NULL
+      );
+    ''');
 
     // 15. App Users Table (Authentication with per-hospital scoping)
     await db.customStatement('''
@@ -430,6 +481,8 @@ class HmsDao {
     await _seedIfEmpty();
   }
 
+  void Function()? onSyncEnqueued;
+
   Future<void> enqueueSyncOperation({
     required String operationId,
     required String resourceType,
@@ -449,6 +502,10 @@ class HmsDao {
         '${DateTime.now().toUtc().toIso8601String()}'
       )
     ''');
+    final hook = onSyncEnqueued;
+    if (hook != null) {
+      unawaited(Future.microtask(hook));
+    }
   }
 
   Future<List<Map<String, dynamic>>> getPendingSyncOperations() async {
@@ -462,6 +519,13 @@ class HmsDao {
     return rows.map((row) => row.data).toList();
   }
 
+  Future<String?> getSyncOperationStatus(String operationId) async {
+    final rows = await db.customSelect('''
+      SELECT status FROM sync_outbox WHERE operation_id = '${_esc(operationId)}' LIMIT 1
+    ''').get();
+    return rows.isEmpty ? null : rows.first.data['status'] as String?;
+  }
+
   Future<void> markSyncOperationComplete(String operationId) async {
     await db.customStatement('''
       UPDATE sync_outbox
@@ -471,12 +535,54 @@ class HmsDao {
     ''');
   }
 
+  Future<void> saveOpdServerMapping(
+      {required String localVisitUuid,
+      required int localVisitId,
+      required int serverVisitId,
+      required String serverVisitUuid}) async {
+    await db.customStatement('''
+      INSERT INTO opd_sync_mappings(local_visit_uuid,local_visit_id,server_visit_id,server_visit_uuid,acknowledged_at)
+      VALUES('${_esc(localVisitUuid)}',$localVisitId,$serverVisitId,'${_esc(serverVisitUuid)}','${DateTime.now().toUtc().toIso8601String()}')
+      ON CONFLICT(local_visit_uuid) DO UPDATE SET server_visit_id=excluded.server_visit_id,
+        server_visit_uuid=excluded.server_visit_uuid, acknowledged_at=excluded.acknowledged_at
+    ''');
+  }
+
+  Future<Map<String, dynamic>?> getOpdServerMapping(
+      String localVisitUuid) async {
+    final rows = await db.customSelect('''
+      SELECT * FROM opd_sync_mappings WHERE local_visit_uuid='${_esc(localVisitUuid)}'
+    ''').get();
+    return rows.isEmpty ? null : rows.first.data;
+  }
+
   Future<void> markSyncOperationFailed(String operationId, String error) async {
     await db.customStatement('''
       UPDATE sync_outbox
       SET status = 'failed', attempts = attempts + 1, last_error = '${_esc(error)}'
       WHERE operation_id = '${_esc(operationId)}'
     ''');
+  }
+
+  Future<int> getPendingSyncCount() async {
+    final row = await db
+        .customSelect(
+            "SELECT count(*) as count FROM sync_outbox WHERE status = 'pending'")
+        .getSingle();
+    return (row.data['count'] as int?) ?? 0;
+  }
+
+  Future<int> getFailedSyncCount() async {
+    final row = await db
+        .customSelect(
+            "SELECT count(*) as count FROM sync_outbox WHERE status = 'failed'")
+        .getSingle();
+    return (row.data['count'] as int?) ?? 0;
+  }
+
+  Future<void> retryAllFailedSyncOperations() async {
+    await db.customStatement(
+        "UPDATE sync_outbox SET status = 'pending' WHERE status = 'failed'");
   }
 
   Future<void> _seedIfEmpty() async {
@@ -768,45 +874,77 @@ class HmsDao {
 
   // ── App Users (Authentication with per-hospital scoping) ──────────────────
 
-  Future<List<Map<String, dynamic>>> getAllUsers({int? hospitalId}) async {
+  Future<List<Map<String, dynamic>>> getAllUsers({
+    int? hospitalId,
+  }) async {
+    // Hospital-scoped accounts plus global Super Admin accounts (hospital_id IS NULL).
     final filter = hospitalId != null
-        ? ' WHERE (hospital_id = $hospitalId OR hospital_id IS NULL)'
-        : '';
+        ? " WHERE (hospital_id = $hospitalId OR (hospital_id IS NULL AND LOWER(role) LIKE '%super%')) AND is_deleted = 0"
+        : ' WHERE is_deleted = 0';
+
     final rows = await db
-        .customSelect('SELECT * FROM app_users$filter ORDER BY id ASC')
+        .customSelect(
+          'SELECT * FROM app_users$filter ORDER BY CASE WHEN hospital_id IS NULL THEN 0 ELSE 1 END, id ASC',
+        )
         .get();
+
     return rows.map((r) {
       final row = Map<String, dynamic>.from(r.data);
+
       row['passwordHash'] = row['password_hash'] ?? row['passwordHash'];
       row['password_hash'] = row['passwordHash'];
+
       row['fullName'] = row['full_name'] ?? row['fullName'];
       row['full_name'] = row['fullName'];
+
       row['hospitalId'] = row['hospital_id'] ?? row['hospitalId'];
       row['hospital_id'] = row['hospitalId'];
+
       row['hospitalName'] = row['hospital_name'] ?? row['hospitalName'];
       row['hospital_name'] = row['hospitalName'];
+
       return row;
     }).toList();
   }
 
-  Future<Map<String, dynamic>?> getUserByUsernameAndHospital(String username,
-      {int? hospitalId}) async {
-    final lower = username.trim().toLowerCase();
+  Future<Map<String, dynamic>?> getUserByUsernameAndHospital(
+    String username, {
+    int? hospitalId,
+  }) async {
+    final lower = _esc(username.trim().toLowerCase());
+
     final filter = hospitalId != null
-        ? " WHERE LOWER(TRIM(username)) = LOWER(TRIM('$lower')) AND (hospital_id = $hospitalId OR hospital_id IS NULL OR role = 'Super Admin') AND is_deleted = 0"
-        : " WHERE LOWER(TRIM(username)) = LOWER(TRIM('$lower')) AND is_deleted = 0";
+        ? '''
+        WHERE LOWER(TRIM(username)) = '$lower'
+        AND (hospital_id = $hospitalId OR (hospital_id IS NULL AND LOWER(role) LIKE '%super%'))
+        AND is_deleted = 0
+        ORDER BY CASE WHEN hospital_id = $hospitalId THEN 0 ELSE 1 END, id ASC
+      '''
+        : '''
+        WHERE LOWER(TRIM(username)) = '$lower'
+        AND is_deleted = 0
+        ORDER BY CASE WHEN hospital_id IS NULL THEN 0 ELSE 1 END, id ASC
+      ''';
+
     final rows =
-        await db.customSelect('SELECT * FROM app_users$filter LIMIT 1').get();
+        await db.customSelect('SELECT * FROM app_users $filter LIMIT 1').get();
+
     if (rows.isEmpty) return null;
+
     final row = Map<String, dynamic>.from(rows.first.data);
+
     row['passwordHash'] = row['password_hash'] ?? row['passwordHash'];
     row['password_hash'] = row['passwordHash'];
+
     row['fullName'] = row['full_name'] ?? row['fullName'];
     row['full_name'] = row['fullName'];
+
     row['hospitalId'] = row['hospital_id'] ?? row['hospitalId'];
     row['hospital_id'] = row['hospitalId'];
+
     row['hospitalName'] = row['hospital_name'] ?? row['hospitalName'];
     row['hospital_name'] = row['hospitalName'];
+
     return row;
   }
 
@@ -906,6 +1044,20 @@ class HmsDao {
     ''');
     await insertAuditLog(
         'admin', 'UPDATE', 'Bed #$bedNo', 'Changed bed status to $status');
+    try {
+      await enqueueSyncOperation(
+        operationId: 'bed_${bedNo}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'bed',
+        method: 'PUT',
+        path: '/api/admissions/beds/$bedNo',
+        payloadJson: jsonEncode({
+          'bedNo': bedNo,
+          'status': status,
+          'patientName': patientName,
+          'uhid': uhid,
+        }),
+      );
+    } catch (_) {}
   }
 
   // Appointments
@@ -965,6 +1117,27 @@ class HmsDao {
         'BOOK',
         'Appointment #${appointment.patientName}',
         'Booked appointment for ${appointment.patientName} with ${appointment.doctorName}');
+    try {
+      await enqueueSyncOperation(
+        operationId:
+            'apt_${appointment.tokenNo}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'appointment',
+        method: 'POST',
+        path: '/api/appointments',
+        payloadJson: jsonEncode({
+          'tokenNo': appointment.tokenNo,
+          'patientName': appointment.patientName,
+          'uhid': appointment.uhid,
+          'doctorName': appointment.doctorName,
+          'department': appointment.department,
+          'date': appointment.date,
+          'timeSlot': appointment.timeSlot,
+          'status': appointment.status,
+          'visitType': appointment.visitType,
+          'notes': appointment.notes,
+        }),
+      );
+    } catch (_) {}
   }
 
   Future<void> updateAppointmentStatus(int id, String status) async {
@@ -973,6 +1146,16 @@ class HmsDao {
     ''');
     await insertAuditLog('reception', 'UPDATE', 'Appointment #$id',
         'Changed appointment status to $status');
+    try {
+      await enqueueSyncOperation(
+        operationId:
+            'apt_status_${id}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'appointment',
+        method: 'PUT',
+        path: '/api/appointments/$id/status',
+        payloadJson: jsonEncode({'status': status}),
+      );
+    } catch (_) {}
   }
 
   Future<int> startOpdForAppointment(AppointmentModel appointment) async {
@@ -1151,13 +1334,167 @@ class HmsDao {
     return IpdAdmissionModel.fromMap(rows.first.data);
   }
 
+  /// Mirrors acknowledged server admissions into the existing local-first table.
+  /// INSERT OR IGNORE leaves locally-created or pending rows untouched.
+  Future<void> insertRemoteIpdAdmission(
+    Map<String, dynamic> remote, {
+    bool nurse = false,
+  }) async {
+    final uuid = remote['uuid']?.toString() ?? '';
+    if (uuid.isEmpty) return;
+    final bed = remote['bed'] is Map
+        ? Map<String, dynamic>.from(remote['bed'] as Map)
+        : <String, dynamic>{};
+    final admitRaw = remote['admitDate']?.toString() ?? '';
+    final parsedDate = DateTime.tryParse(admitRaw);
+    final admitDate = parsedDate == null
+        ? admitRaw
+        : '${parsedDate.day.toString().padLeft(2, '0')}/${parsedDate.month.toString().padLeft(2, '0')}/${parsedDate.year}';
+    final notes = (remote['nursingNotes'] is List
+            ? remote['nursingNotes'] as List
+            : const [])
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
+    final medications =
+        (remote['treatments'] is List ? remote['treatments'] as List : const [])
+            .whereType<Map>()
+            .map((row) => Map<String, dynamic>.from(row))
+            .where((row) => row['recordType'] == 'MEDICATION')
+            .toList();
+    final status =
+        switch ((remote['status']?.toString() ?? 'ADMITTED').toUpperCase()) {
+      'DISCHARGED' => 'Discharged',
+      'CANCELLED' => 'CANCELLED',
+      _ => 'Admitted',
+    };
+    await db.customStatement('''
+      INSERT OR IGNORE INTO ipd_admissions (
+        uuid, visit_uuid, patient_name, uhid, ward, bed_no, doctor_name,
+        admit_date, days, diagnosis, status, deposit_paise, notes_json,
+        medications_json, created_at
+      ) VALUES (
+        '${_esc(uuid)}', '${_esc(remote['visitUuid']?.toString() ?? '')}',
+        '${_esc(remote['patientName']?.toString() ?? '')}', '${_esc(remote['uhid']?.toString() ?? '')}',
+        '${_esc(bed['wardName']?.toString() ?? '')}', '${_esc(bed['bedNo']?.toString() ?? '')}',
+        '${_esc(remote['doctorName']?.toString() ?? '')}', '${_esc(admitDate)}', 1,
+        '${_esc(remote['reason']?.toString() ?? '')}', '${_esc(status)}',
+        ${remote['depositPaise'] is num ? (remote['depositPaise'] as num).toInt() : 0},
+        '${_esc(jsonEncode(notes))}', '${_esc(jsonEncode(medications))}',
+        '${_esc(remote['createdAt']?.toString() ?? DateTime.now().toIso8601String())}'
+      )
+    ''');
+    if (status == 'CANCELLED') {
+      // A server cancellation is terminal. Update only the state on an existing
+      // local row, retaining its UUID and all local history/payload fields.
+      await db.customStatement(
+          "UPDATE ipd_admissions SET status='CANCELLED' WHERE uuid='${_esc(uuid)}'");
+      await db.customStatement(
+          "UPDATE sync_outbox SET status='completed', completed_at='${DateTime.now().toUtc().toIso8601String()}' WHERE operation_id='${_esc(uuid)}' AND status IN ('pending','failed')");
+      await db.customStatement(
+          "UPDATE sync_outbox SET status='completed', completed_at='${DateTime.now().toUtc().toIso8601String()}' WHERE operation_id='ipd-cancel-${_esc(uuid)}' AND status IN ('pending','failed')");
+      await db.customStatement('''
+        UPDATE sync_outbox SET status='cancelled'
+        WHERE status IN ('pending','failed')
+          AND resource_type IN ('ipd-nursing-note','ipd-treatment','ipd-discharge')
+          AND path LIKE '/api/ipd/admissions/${_esc(uuid)}/%'
+      ''');
+      final bedNo = bed['bedNo']?.toString() ?? '';
+      final patientName = remote['patientName']?.toString() ?? '';
+      final uhid = remote['uhid']?.toString() ?? '';
+      if (bedNo.isNotEmpty) {
+        await db.customStatement('''
+          UPDATE beds SET status='Available', patient_name=NULL, uhid=NULL
+          WHERE bed_no='${_esc(bedNo)}' AND LOWER(status)='occupied'
+            AND COALESCE(patient_name,'')='${_esc(patientName)}'
+            AND COALESCE(uhid,'')='${_esc(uhid)}'
+        ''');
+      }
+    }
+    if (remote['discharge'] is Map) {
+      await mergeRemoteIpdDischarge(
+        uuid,
+        Map<String, dynamic>.from(remote['discharge'] as Map),
+        treatments: remote['treatments'] is List
+            ? (remote['treatments'] as List)
+                .whereType<Map>()
+                .map((row) => Map<String, dynamic>.from(row))
+                .toList()
+            : const [],
+        nurse: nurse,
+      );
+    }
+  }
+
+  /// Merge an authorized server response into the existing local admission.
+  /// Core admission fields and pending sync operations are left untouched.
+  Future<void> mergeRemoteIpdDischarge(
+    String admissionUuid,
+    Map<String, dynamic> discharge, {
+    List<Map<String, dynamic>> treatments = const [],
+    bool nurse = false,
+  }) async {
+    final rows = await db.customSelect(
+      'SELECT id, discharge_info_json FROM ipd_admissions WHERE uuid = ?',
+      variables: [Variable.withString(admissionUuid)],
+    ).get();
+    if (rows.isEmpty) return;
+    final rawExisting = rows.first.data['discharge_info_json'] as String?;
+    Map<String, dynamic> existing = {};
+    if (rawExisting != null && rawExisting.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawExisting);
+        if (decoded is Map) existing = Map<String, dynamic>.from(decoded);
+      } catch (_) {
+        // Keep usable remote fields if an older/corrupt optional cache exists.
+      }
+    }
+    final merged = <String, dynamic>{...existing};
+    final permittedDischarge = nurse
+        ? <String, dynamic>{
+            for (final key in const [
+              'dischargeDate',
+              'disposition',
+              'followUp'
+            ])
+              if (discharge.containsKey(key)) key: discharge[key],
+          }
+        : discharge;
+    for (final entry in permittedDischarge.entries) {
+      if (entry.value != null) merged[entry.key] = entry.value;
+    }
+    if (treatments.isNotEmpty) {
+      if (nurse) {
+        final existingTreatments = merged['treatments'] is List
+            ? (merged['treatments'] as List).whereType<Map>()
+            : const <Map>[];
+        // Retain any previously cached doctor/admin data, and merge only the
+        // medication records allowed in the nurse response. The nurse-facing
+        // mapper filters the cached list before it can be returned or printed.
+        merged['treatments'] = [
+          ...existingTreatments,
+          ...treatments.where(
+            (item) => item['recordType']?.toString() == 'MEDICATION',
+          ),
+        ];
+      } else {
+        merged['treatments'] = treatments;
+      }
+    }
+    await db.customStatement('''
+      UPDATE ipd_admissions
+      SET discharge_info_json = '${_esc(jsonEncode(merged))}'
+      WHERE id = ${rows.first.data['id'] as int}
+    ''');
+  }
+
   Future<void> insertIpdAdmission(IpdAdmissionModel admission) async {
     final uhid = admission.uhid.trim();
     final patientName = admission.patientName.trim();
 
     // 1. Check whether this patient already has an active admission.
     final patientCondition = uhid.isEmpty || uhid.toUpperCase() == 'WALK-IN'
-        ? "LOWER(TRIM(patient_name)) = "
+        ? 'LOWER(TRIM(patient_name)) = '
             "LOWER(TRIM('${_esc(patientName)}'))"
         : "LOWER(TRIM(uhid)) = LOWER(TRIM('${_esc(uhid)}'))";
 
@@ -1211,11 +1548,13 @@ class HmsDao {
 
     await db.customStatement('''
     INSERT INTO ipd_admissions (
-      patient_name, uhid, ward, bed_no, doctor_name,
+      uuid, visit_uuid, patient_name, uhid, ward, bed_no, doctor_name,
       admit_date, days, diagnosis, status, deposit_paise,
       notes_json, medications_json, created_at
     )
     VALUES (
+      '${_esc(admissionUuid)}',
+      '${_esc(visitUuid)}',
       '${_esc(admission.patientName)}',
       '${_esc(admission.uhid)}',
       '${_esc(admission.ward)}',
@@ -1313,6 +1652,22 @@ class HmsDao {
     ''');
     await insertAuditLog('lab', 'UPDATE', 'Lab Order #$orderNo',
         'Results recorded, status set to $status');
+    try {
+      await enqueueSyncOperation(
+        operationId:
+            'lab_res_${orderNo}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'lab_order',
+        method: 'POST',
+        path: '/api/lab/orders/$orderNo/results',
+        payloadJson: jsonEncode({
+          'orderNo': orderNo,
+          'status': status,
+          'parameters': parameters,
+          'notes': notes,
+          'resultDate': effectiveResultDate,
+        }),
+      );
+    } catch (_) {}
   }
 
   Future<void> insertLabOrder(LabOrderModel order) async {
@@ -1324,6 +1679,27 @@ class HmsDao {
     ''');
     await insertAuditLog('lab', 'CREATE', 'Lab Order #${order.orderNo}',
         'Ordered investigation ${order.testName} for ${order.patientName}');
+    try {
+      await enqueueSyncOperation(
+        operationId:
+            'lab_new_${order.orderNo}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'lab_order',
+        method: 'POST',
+        path: '/api/lab/orders',
+        payloadJson: jsonEncode({
+          'orderNo': order.orderNo,
+          'patientName': order.patientName,
+          'uhid': order.uhid,
+          'testName': order.testName,
+          'doctorName': order.doctorName,
+          'sampleType': order.sampleType,
+          'priority': order.priority,
+          'status': order.status,
+          'orderedAt': order.orderedAt,
+          'parameters': order.parameters,
+        }),
+      );
+    } catch (_) {}
   }
 
   Future<void> deleteLabOrder(String orderNo, String testName) async {
@@ -1566,6 +1942,24 @@ class HmsDao {
         'Added pharmaceutical vendor ${supplier.name}');
   }
 
+  Future<void> updateSupplier(SupplierModel supplier) async {
+    if (supplier.id <= 0 || supplier.name.trim().isEmpty || supplier.phone.trim().isEmpty) {
+      throw ArgumentError('Supplier ID, name, and phone are required.');
+    }
+    final now = DateTime.now().toIso8601String();
+    await db.customStatement('''
+      UPDATE suppliers SET name = '${_esc(supplier.name.trim())}',
+        contact_person = '${_esc(supplier.contactPerson.trim())}',
+        phone = '${_esc(supplier.phone.trim())}',
+        email = '${_esc(supplier.email.trim())}',
+        address = '${_esc(supplier.address.trim())}',
+        gst_no = '${_esc(supplier.gstNo.trim())}', updated_at = '$now'
+      WHERE id = ${supplier.id}
+    ''');
+    await insertAuditLog('pharmacy', 'SUPPLIER_UPDATE', 'Supplier #${supplier.name}',
+        'Updated pharmaceutical vendor ${supplier.name}');
+  }
+
   // Purchases / Stock Inward (GRN)
   Future<List<PurchaseOrderModel>> getAllPurchases() async {
     final rows =
@@ -1582,15 +1976,34 @@ class HmsDao {
   }
 
   Future<void> recordStockInward(PurchaseOrderModel po) async {
+    if (po.invoiceNo.trim().isEmpty || po.items.isEmpty || po.totalAmountPaise < 0) {
+      throw ArgumentError('A GRN number, at least one item, and a valid total are required.');
+    }
+    for (final item in po.items) {
+      if (item.qty <= 0 || item.unitPricePaise < 0 || item.mrpPaise < 0 ||
+          item.batchNo.trim().isEmpty || item.expiryDate.trim().isEmpty || item.medicineId <= 0) {
+        throw ArgumentError('Each stock-inward line must have a medicine, batch, expiry, positive quantity, and valid prices.');
+      }
+    }
     final now = DateTime.now().toIso8601String();
     final itemsJson = jsonEncode(po.items.map((i) => i.toMap()).toList());
-
-    await db.customStatement('''
+    await db.transaction(() async {
+      final duplicate = await db.customSelect(
+        "SELECT id FROM purchases WHERE lower(invoice_no) = lower('${_esc(po.invoiceNo.trim())}') LIMIT 1",
+      ).get();
+      if (duplicate.isNotEmpty) {
+        throw StateError('A stock inward record already exists for this invoice number.');
+      }
+      await db.customStatement('''
       INSERT INTO purchases (invoice_no, supplier_id, supplier_name, invoice_date, total_amount_paise, status, items_json, created_at)
       VALUES ('${_esc(po.invoiceNo)}', ${po.supplierId}, '${_esc(po.supplierName)}', '${_esc(po.invoiceDate)}', ${po.totalAmountPaise}, '${_esc(po.status)}', '${_esc(itemsJson)}', '$now')
     ''');
 
-    for (final item in po.items) {
+      for (final item in po.items) {
+      final medicine = await db.customSelect(
+        'SELECT id FROM medicines WHERE id = ${item.medicineId} LIMIT 1',
+      ).get();
+      if (medicine.isEmpty) throw StateError('The selected medicine no longer exists.');
       // 1. Update medicine total stock
       await db.customStatement('''
         UPDATE medicines SET stock_qty = stock_qty + ${item.qty}, mrp_paise = ${item.mrpPaise}, updated_at = '$now' WHERE id = ${item.medicineId}
@@ -1612,10 +2025,11 @@ class HmsDao {
           VALUES (${item.medicineId}, '${_esc(item.medicineName)}', '${_esc(item.batchNo)}', '${_esc(item.expiryDate)}', ${item.qty}, ${item.mrpPaise}, ${item.unitPricePaise}, '$now')
         ''');
       }
-    }
+      }
 
-    await insertAuditLog('pharmacy', 'STOCK_INWARD', 'Inward #${po.invoiceNo}',
-        'Stock inward recorded from ${po.supplierName} (${po.items.length} lines, ${po.totalFormatted})');
+      await insertAuditLog('pharmacy', 'STOCK_INWARD', 'Inward #${po.invoiceNo}',
+          'Stock inward recorded from ${po.supplierName} (${po.items.length} lines, ${po.totalFormatted})');
+    });
   }
 
   // Stock Adjustments (Wastage / Breakage / Physical Count Audit)
@@ -1634,7 +2048,37 @@ class HmsDao {
     required String reason,
     String adjustedBy = 'Pharmacist',
   }) async {
+    if (adjustmentQty == 0 || reason.trim().isEmpty) {
+      throw ArgumentError('A non-zero adjustment and reason are required.');
+    }
     final now = DateTime.now().toIso8601String();
+    await db.transaction(() async {
+    final medicineRows = await db.customSelect(
+      'SELECT stock_qty FROM medicines WHERE id = $medicineId LIMIT 1',
+    ).get();
+    if (medicineRows.isEmpty) throw StateError('The selected medicine no longer exists.');
+    final medicineQty = medicineRows.first.data['stock_qty'] as int? ?? 0;
+    if (adjustmentQty < 0 && adjustmentQty.abs() > medicineQty) {
+      throw StateError('Adjustment exceeds the recorded medicine stock.');
+    }
+    if (batchNo.isNotEmpty && batchNo != 'All Batches') {
+      final allMedBatches = await db.customSelect(
+        'SELECT batch_no, stock_qty FROM medicine_batches WHERE medicine_id = $medicineId',
+      ).get();
+      if (allMedBatches.isNotEmpty) {
+        final batchRows = allMedBatches
+            .where((row) =>
+                (row.data['batch_no']?.toString() ?? '') == batchNo)
+            .toList();
+        if (batchRows.isEmpty) {
+          throw StateError('The selected stock batch was not found.');
+        }
+        final batchQty = batchRows.first.data['stock_qty'] as int? ?? 0;
+        if (adjustmentQty < 0 && adjustmentQty.abs() > batchQty) {
+          throw StateError('Adjustment exceeds the recorded batch stock.');
+        }
+      }
+    }
     await db.customStatement('''
       INSERT INTO stock_adjustments (medicine_id, medicine_name, batch_no, adjustment_qty, reason, adjusted_by, adjusted_at)
       VALUES ($medicineId, '${_esc(medicineName)}', '${_esc(batchNo)}', $adjustmentQty, '${_esc(reason)}', '${_esc(adjustedBy)}', '$now')
@@ -1669,6 +2113,7 @@ class HmsDao {
         'ADJUSTMENT',
         'Stock Adjustment #$medicineName',
         'Adjusted $adjustmentQty units of $medicineName (Batch: $batchNo). Reason: $reason');
+    });
   }
 
   // Billing
@@ -1687,7 +2132,8 @@ class HmsDao {
     return InvoiceModel.fromMap(rows.first.data);
   }
 
-  Future<void> quickDischargePatient(int admissionId, String bedNo) async {
+  Future<void> quickDischargePatient(int admissionId, String bedNo,
+      {String admissionUuid = '', String summary = ''}) async {
     await db.customStatement('''
       UPDATE ipd_admissions SET status = 'Discharged' WHERE id = $admissionId
     ''');
@@ -1696,6 +2142,22 @@ class HmsDao {
     }
     await insertAuditLog('ipd', 'DISCHARGE', 'Admission #$admissionId',
         'Patient discharged from bed $bedNo. Bed marked for cleaning.');
+    if (admissionUuid.isNotEmpty) {
+      final stableOperationId = 'ipd_discharge_$admissionUuid';
+      await enqueueSyncOperation(
+        operationId: stableOperationId,
+        resourceType: 'ipd-discharge',
+        method: 'POST',
+        path: '/api/ipd/admissions/$admissionUuid/discharge',
+        payloadJson: jsonEncode({
+          'uuid': admissionUuid,
+          'disposition': 'HOME',
+          'summary': summary.isEmpty
+              ? 'Discharge processed from CareSync IPD.'
+              : summary,
+        }),
+      );
+    }
   }
 
   Future<void> updateIpdAdmission(IpdAdmissionModel admission) async {
@@ -1721,14 +2183,161 @@ class HmsDao {
         'Updated IPD admission record for ${admission.patientName}');
   }
 
+  Future<void> cancelIpdAdmission({
+    required IpdAdmissionModel admission,
+    required String reason,
+    required String actor,
+    required bool remoteSession,
+  }) async {
+    final trimmedReason = reason.trim();
+    if (trimmedReason.isEmpty)
+      throw ArgumentError('Cancellation reason is required');
+    await db.transaction(() async {
+      final rows = await db
+          .customSelect(
+            'SELECT * FROM ipd_admissions WHERE id = ${admission.id} LIMIT 1',
+          )
+          .get();
+      if (rows.isEmpty) throw StateError('Admission not found');
+      final local = rows.first.data;
+      final status = (local['status']?.toString() ?? '').toUpperCase();
+      if (status == 'DISCHARGED')
+        throw StateError('Discharged admissions cannot be cancelled');
+      if (status == 'CANCELLED') return;
+      final noteData = IpdAdmissionModel.fromMap(local);
+      if (noteData.notes.isNotEmpty || noteData.medications.isNotEmpty) {
+        throw StateError(
+            'Admissions with nursing or treatment records cannot be cancelled');
+      }
+
+      final uuid = local['uuid']?.toString() ?? '';
+      final careSyncRows =
+          uuid.isEmpty ? <QueryRow>[] : await db.customSelect('''
+              SELECT status, attempts FROM sync_outbox
+              WHERE resource_type IN ('ipd-nursing-note','ipd-treatment','ipd-discharge')
+                AND path LIKE '/api/ipd/admissions/${_esc(uuid)}/%'
+            ''').get();
+      if (careSyncRows.any((row) =>
+          row.data['status'] == 'completed' ||
+          (row.data['attempts'] as int? ?? 0) > 0)) {
+        throw StateError(
+            'A care operation may already have reached the server; synchronize before cancelling.');
+      }
+      final createRows = uuid.isEmpty ? <QueryRow>[] : await db.customSelect('''
+              SELECT status, attempts FROM sync_outbox WHERE operation_id = '${_esc(uuid)}' LIMIT 1
+            ''').get();
+      final createPending =
+          createRows.isNotEmpty && createRows.first.data['status'] == 'pending';
+      final attempts = createRows.isEmpty
+          ? 0
+          : (createRows.first.data['attempts'] as int? ?? 0);
+      final definitelyUnsent = (createPending && attempts == 0) ||
+          (!remoteSession && createRows.isEmpty);
+
+      await db.customStatement('''
+        UPDATE ipd_admissions SET status = 'CANCELLED' WHERE id = ${admission.id}
+      ''');
+      if (uuid.isNotEmpty) {
+        // Pending dependent care operations must never be sent after cancellation.
+        await db.customStatement('''
+          UPDATE sync_outbox SET status = 'cancelled'
+          WHERE status = 'pending' AND attempts = 0
+            AND resource_type IN ('ipd-nursing-note','ipd-treatment','ipd-discharge')
+            AND path LIKE '/api/ipd/admissions/${_esc(uuid)}/%'
+        ''');
+        if (definitelyUnsent) {
+          await db.customStatement('''
+            UPDATE sync_outbox SET status = 'cancelled'
+            WHERE operation_id = '${_esc(uuid)}' AND status = 'pending' AND attempts = 0
+          ''');
+          if (createRows.isNotEmpty &&
+              createRows.first.data['status'] == 'failed' &&
+              attempts == 0) {
+            await db.customStatement(
+                "UPDATE sync_outbox SET status='cancelled' WHERE operation_id='${_esc(uuid)}'");
+          }
+        } else {
+          // Delivery may have reached the server. Retain/retry the idempotent create
+          // before sending cancellation with the same stable admission UUID.
+          await db.customStatement(
+              "UPDATE sync_outbox SET status='pending' WHERE operation_id='${_esc(uuid)}' AND status='failed'");
+          final cancelId = 'ipd-cancel-$uuid';
+          final payload = jsonEncode({'reason': trimmedReason});
+          await db.customStatement('''
+            INSERT OR IGNORE INTO sync_outbox
+              (operation_id, resource_type, method, path, payload_json, created_at)
+            VALUES ('${_esc(cancelId)}','ipd-cancel','POST',
+              '/api/ipd/admissions/${_esc(uuid)}/cancel','${_esc(payload)}',
+              '${DateTime.now().toUtc().toIso8601String()}')
+          ''');
+          await db.customStatement(
+              "UPDATE sync_outbox SET status='pending', last_error=NULL WHERE operation_id='${_esc(cancelId)}' AND status='failed'");
+        }
+      }
+
+      final bedNo = local['bed_no']?.toString() ?? '';
+      final patientName = local['patient_name']?.toString() ?? '';
+      final uhid = local['uhid']?.toString() ?? '';
+      if (bedNo.isNotEmpty) {
+        await db.customStatement('''
+          UPDATE beds SET status='Available', patient_name=NULL, uhid=NULL
+          WHERE bed_no='${_esc(bedNo)}' AND LOWER(status)='occupied'
+            AND COALESCE(patient_name,'')='${_esc(patientName)}'
+            AND COALESCE(uhid,'')='${_esc(uhid)}'
+        ''');
+      }
+      await insertAuditLog(actor, 'CANCEL', 'Admission #${admission.id}',
+          'Cancelled IPD admission for $patientName; reason: $trimmedReason');
+    });
+  }
+
   Future<void> deleteIpdAdmission(
-      int id, String bedNo, String patientName) async {
-    await db.customStatement('DELETE FROM ipd_admissions WHERE id = $id');
-    if (bedNo.isNotEmpty) {
-      await updateBedStatus(bedNo, 'Available');
-    }
-    await insertAuditLog('ipd', 'DELETE', 'Admission #$id',
-        'Cancelled/Deleted admission for $patientName; released bed $bedNo');
+    int id,
+    String bedNo,
+    String patientName,
+  ) async {
+    await db.transaction(() async {
+      final rows = await db
+          .customSelect(
+            'SELECT * FROM ipd_admissions WHERE id = $id LIMIT 1',
+          )
+          .get();
+
+      if (rows.isEmpty) {
+        throw StateError('IPD admission not found: $id');
+      }
+
+      final admission = rows.first.data;
+      final actualBedNo = admission['bed_no']?.toString() ?? '';
+      final actualPatientName = admission['patient_name']?.toString() ?? '';
+      final uhid = admission['uhid']?.toString() ?? '';
+
+      if (actualBedNo != bedNo || actualPatientName != patientName) {
+        throw StateError('IPD admission details do not match');
+      }
+
+      if (actualBedNo.isNotEmpty) {
+        await db.customStatement('''
+          UPDATE beds
+          SET status = 'Available', patient_name = NULL, uhid = NULL
+          WHERE bed_no = '${_esc(actualBedNo)}'
+            AND LOWER(status) = 'occupied'
+            AND COALESCE(patient_name, '') = '${_esc(actualPatientName)}'
+            AND COALESCE(uhid, '') = '${_esc(uhid)}'
+        ''');
+      }
+
+      await db.customStatement(
+        'DELETE FROM ipd_admissions WHERE id = $id',
+      );
+
+      await insertAuditLog(
+        'admin',
+        'DELETE',
+        'IPD Admission #$id',
+        'Deleted admission for $actualPatientName and released bed $actualBedNo',
+      );
+    });
   }
 
   Future<void> insertInvoice(InvoiceModel invoice) async {
@@ -1740,6 +2349,30 @@ class HmsDao {
     ''');
     await insertAuditLog('accounts', 'INVOICE', 'Invoice #${invoice.invoiceNo}',
         'Generated invoice ${invoice.invoiceNo} for ${invoice.patientName} total ₹${(invoice.totalPaise / 100).toStringAsFixed(2)}');
+    try {
+      await enqueueSyncOperation(
+        operationId:
+            'inv_${invoice.invoiceNo}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'invoice',
+        method: 'POST',
+        path: '/api/billing/invoices',
+        payloadJson: jsonEncode({
+          'invoiceNo': invoice.invoiceNo,
+          'patientName': invoice.patientName,
+          'uhid': invoice.uhid,
+          'billType': invoice.billType,
+          'subtotalPaise': invoice.subtotalPaise,
+          'taxPaise': invoice.taxPaise,
+          'totalPaise': invoice.totalPaise,
+          'paidPaise': invoice.paidPaise,
+          'duePaise': invoice.duePaise,
+          'paymentMode': invoice.paymentMode,
+          'status': invoice.status,
+          'dateTime': invoice.dateTime,
+          'items': invoice.items,
+        }),
+      );
+    } catch (_) {}
   }
 
   Future<void> updateInvoiceStatus(
@@ -1750,6 +2383,20 @@ class HmsDao {
     ''');
     await insertAuditLog('accounts', 'UPDATE', 'Invoice #$invoiceNo',
         'Updated payment status to $status (Paid ₹${(paidPaise / 100).toStringAsFixed(2)})');
+    try {
+      await enqueueSyncOperation(
+        operationId:
+            'inv_pay_${invoiceNo}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'payment',
+        method: 'POST',
+        path: '/api/billing/invoices/$invoiceNo/payments',
+        payloadJson: jsonEncode({
+          'invoiceNo': invoiceNo,
+          'status': status,
+          'paidPaise': paidPaise,
+        }),
+      );
+    } catch (_) {}
   }
 
   Future<void> deleteInvoice(int id, String invoiceNo) async {
@@ -1779,42 +2426,101 @@ class HmsDao {
   }
 
   // Dashboard Aggregates
-  Future<Map<String, dynamic>> getDashboardStats() async {
-    final opdVisitsRow = await db
-        .customSelect('SELECT count(*) as count FROM opd_visits')
-        .getSingle();
-    final appointmentsRow = await db
-        .customSelect('SELECT count(*) as count FROM appointments')
-        .getSingle();
+  Future<Map<String, dynamic>> getDashboardStats({String? targetDate}) async {
+    final today =
+        targetDate ?? DateTime.now().toIso8601String().substring(0, 10);
+
+    // 1. Today's OPD Visits & Distinct Patients
+    final opdVisitsTodayRow = await db.customSelect('''
+      SELECT 
+        COUNT(*) as total_visits,
+        COUNT(DISTINCT uhid) as distinct_patients
+      FROM opd_visits 
+      WHERE (substr(COALESCE(NULLIF(created_at, ''), ''), 1, 10) = '$today')
+        AND LOWER(status) != 'cancelled'
+    ''').getSingle();
+
+    final appointmentsRow = await db.customSelect('''
+      SELECT count(*) as count FROM appointments
+      WHERE (substr(COALESCE(NULLIF(date, ''), ''), 1, 10) = '$today')
+        AND LOWER(status) != 'cancelled'
+    ''').getSingle();
+
     final admissionsRow = await db
         .customSelect(
-            "SELECT count(*) as count FROM ipd_admissions WHERE status = 'Admitted'")
+            "SELECT count(*) as count FROM ipd_admissions WHERE LOWER(status) = 'admitted'")
         .getSingle();
-    final revenueRow = await db
-        .customSelect("SELECT sum(paid_paise) as sum_paid FROM invoices")
+
+    // 2. Today's Revenue (completed payments for invoices created/paid today, excluding cancelled)
+    final revenueTodayRow = await db.customSelect('''
+      SELECT coalesce(sum(paid_paise), 0) as sum_paid FROM invoices 
+      WHERE (substr(COALESCE(NULLIF(created_at, ''), date_time), 1, 10) = '$today')
+        AND LOWER(status) != 'cancelled'
+    ''').getSingle();
+
+    final int todayRevenuePaise =
+        (revenueTodayRow.data['sum_paid'] as int?) ?? 0;
+
+    final pharmacySalesRow = await db.customSelect('''
+      SELECT COALESCE(SUM(paid_paise), 0) AS sales
+      FROM invoices
+      WHERE substr(COALESCE(NULLIF(created_at, ''), date_time), 1, 10) = '$today'
+        AND LOWER(bill_type) LIKE '%pharmacy%'
+        AND LOWER(status) IN ('paid', 'completed')
+    ''').getSingle();
+    final pharmacySalesPaise =
+        (pharmacySalesRow.data['sales'] as int?) ?? 0;
+
+    // 3. Bed Occupancy
+    final totalBedsRow =
+        await db.customSelect('SELECT count(*) as count FROM beds').getSingle();
+    final occupiedBedsRow = await db
+        .customSelect(
+            "SELECT count(*) as count FROM beds WHERE LOWER(status) = 'occupied'")
         .getSingle();
     final availableBedsRow = await db
         .customSelect(
-            "SELECT count(*) as count FROM beds WHERE status = 'Available'")
+            "SELECT count(*) as count FROM beds WHERE LOWER(status) = 'available'")
         .getSingle();
-    final totalBedsRow =
-        await db.customSelect('SELECT count(*) as count FROM beds').getSingle();
-    final pendingLabRow = await db
-        .customSelect(
-            "SELECT count(*) as count FROM lab_orders WHERE status != 'Completed'")
-        .getSingle();
+
+    final totalBeds = totalBedsRow.data['count'] as int;
+    final occupiedBeds = occupiedBedsRow.data['count'] as int;
+    int availableBeds = availableBedsRow.data['count'] as int;
+    if (availableBeds == 0 && occupiedBeds < totalBeds) {
+      availableBeds = totalBeds - occupiedBeds;
+    }
+    final occupancyPercentage =
+        totalBeds > 0 ? ((occupiedBeds / totalBeds) * 100.0) : 0.0;
+
+    // 4. Pending Lab Orders (Pending, Pending Collection, Collected, Processing; excludes Completed, Resulted, Verified, Cancelled, Rejected)
+    final pendingLabRow = await db.customSelect('''
+      SELECT count(*) as count FROM lab_orders 
+      WHERE LOWER(status) IN ('pending', 'pending collection', 'collected', 'processing')
+        AND LOWER(status) NOT IN ('completed', 'cancelled', 'rejected', 'resulted', 'verified')
+    ''').getSingle();
+
     final lowStockRow = await db
         .customSelect(
             'SELECT count(*) as count FROM medicines WHERE stock_qty <= reorder_level')
         .getSingle();
 
+    final int distinctOpd = opdVisitsTodayRow.data['distinct_patients'] as int;
+    final int todayVisits = opdVisitsTodayRow.data['total_visits'] as int;
+
     return {
-      'todayOpdVisits': opdVisitsRow.data['count'] as int,
+      'todayOpdPatients': distinctOpd,
+      'todayOpdVisits': todayVisits,
       'todayAppointments': appointmentsRow.data['count'] as int,
       'currentAdmissions': admissionsRow.data['count'] as int,
-      'todayRevenuePaise': (revenueRow.data['sum_paid'] as int?) ?? 0,
-      'availableBeds': availableBedsRow.data['count'] as int,
-      'totalBeds': totalBedsRow.data['count'] as int,
+      'todayRevenuePaise': todayRevenuePaise,
+      'todayRevenue': todayRevenuePaise / 100.0,
+      'pharmacySalesPaise': pharmacySalesPaise,
+      'pharmacy_sales_formatted':
+          '₹${(pharmacySalesPaise / 100).toStringAsFixed(2)}',
+      'availableBeds': availableBeds,
+      'totalBeds': totalBeds,
+      'occupiedBeds': occupiedBeds,
+      'occupancyPercentage': occupancyPercentage,
       'pendingLabOrders': pendingLabRow.data['count'] as int,
       'lowStockMedicines': lowStockRow.data['count'] as int,
     };
@@ -1828,18 +2534,19 @@ class HmsDao {
     String? to,
   }) async {
     // Build an optional invoice date filter.
+    final reportDate = "date(COALESCE(NULLIF(created_at, ''), date_time))";
     final dateFilter = from != null && to != null
-        ? " WHERE date(date_time) BETWEEN date('${_esc(from)}') AND date('${_esc(to)}')"
+        ? " WHERE $reportDate BETWEEN date('${_esc(from)}') AND date('${_esc(to)}')"
         : from != null
-            ? " WHERE date(date_time) >= date('${_esc(from)}')"
+            ? " WHERE $reportDate >= date('${_esc(from)}')"
             : to != null
-                ? " WHERE date(date_time) <= date('${_esc(to)}')"
+                ? " WHERE $reportDate <= date('${_esc(to)}')"
                 : '';
 
     final revenueRow = await db.customSelect('''
       SELECT
-        COALESCE(SUM(total_paise), 0) AS total,
-        COALESCE(SUM(due_paise), 0) AS due
+        COALESCE(SUM(CASE WHEN LOWER(status) NOT IN ('cancelled', 'canceled', 'void', 'voided') THEN paid_paise ELSE 0 END), 0) AS total,
+        COALESCE(SUM(CASE WHEN LOWER(status) NOT IN ('cancelled', 'canceled', 'void', 'voided') THEN due_paise ELSE 0 END), 0) AS due
       FROM invoices$dateFilter
     ''').getSingle();
 
@@ -1855,7 +2562,8 @@ class HmsDao {
       SELECT
         bill_type,
         COUNT(*) AS tx_count,
-        SUM(paid_paise) AS dept_total
+        SUM(paid_paise) AS dept_total,
+        MAX(date(COALESCE(NULLIF(created_at, ''), date_time))) AS latest_date
       FROM invoices$dateFilter
       GROUP BY bill_type
     ''').get();
@@ -1865,6 +2573,7 @@ class HmsDao {
               'name': r.data['bill_type'] as String,
               'count': (r.data['tx_count'] as int).toString(),
               'totalPaise': (r.data['dept_total'] as int?) ?? 0,
+              'transactionDate': r.data['latest_date']?.toString(),
             })
         .toList();
 

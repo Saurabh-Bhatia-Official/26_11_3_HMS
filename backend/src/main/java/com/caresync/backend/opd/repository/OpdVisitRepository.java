@@ -61,6 +61,7 @@ public interface OpdVisitRepository extends JpaRepository<OpdVisit, Long> {
             UUID hospitalUuid
     );
 
+
     Optional<OpdVisit> findByUuidAndHospitalId(
             UUID uuid,
             Long hospitalId
@@ -75,6 +76,14 @@ public interface OpdVisitRepository extends JpaRepository<OpdVisit, Long> {
             UUID hospitalUuid,
             LocalDate visitDate
     );
+
+    @Query("select count(v), count(distinct v.patientId) from OpdVisit v, Patient p " +
+            "where p.id = v.patientId and p.hospital.id = :hospitalUuid " +
+            "and p.archivedAt is null and p.isDeleted = false and v.visitDate = :visitDate and " +
+            "(v.hospitalUuid = :hospitalUuid or (v.hospitalUuid is null and v.hospitalId = :hospitalId))")
+    List<Object[]> countDashboardVisitsAndPatients(@Param("hospitalUuid") UUID hospitalUuid,
+                                                   @Param("hospitalId") Long hospitalId,
+                                                   @Param("visitDate") LocalDate visitDate);
 
     List<OpdVisit> findAllByHospitalUuidAndVisitDateAndDoctorUuidOrderByTokenNoAsc(
             UUID hospitalUuid,

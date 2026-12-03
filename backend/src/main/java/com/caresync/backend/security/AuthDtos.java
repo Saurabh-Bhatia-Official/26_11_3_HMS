@@ -15,13 +15,13 @@ public final class AuthDtos {
     }
     public record HospitalLoginRequest(@NotBlank @Size(max = 64) String username,
                                        @NotBlank @Size(max = 256) String password,
-                                       @NotBlank @jakarta.validation.constraints.Pattern(regexp = "[0-9]{12}") String hospitalId) {
+                                       // Legacy clients may still send this field. It is deliberately ignored.
+                                       @Size(max = 32) String hospitalId) {
         public boolean isValid() {
             return username != null && !username.isBlank() && username.length() <= 64
-                    && password != null && !password.isBlank() && password.length() <= 256
-                    && hospitalId != null && hospitalId.matches("[0-9]{12}");
+                    && password != null && !password.isBlank() && password.length() <= 256;
         }
-        @Override public String toString() { return "HospitalLoginRequest[credentials=<redacted>, hospitalId=<redacted>]"; }
+        @Override public String toString() { return "HospitalLoginRequest[credentials=<redacted>]"; }
     }
     public record RefreshRequest(@NotBlank @Size(max = 128) String refreshToken) {
         public boolean isValid() { return refreshToken != null && !refreshToken.isBlank() && refreshToken.length() <= 128; }
@@ -38,7 +38,11 @@ public final class AuthDtos {
                     + ", expiresIn=" + expiresIn + ", user=" + user + "]";
         }
     }
-    public record UserResponse(long id, String username, String fullName, String role, Long hospitalId) {
+    public record UserResponse(long id, String username, String fullName, String role, Long hospitalId,
+                               java.util.UUID hospitalUuid) {
+        public UserResponse(long id, String username, String fullName, String role, Long hospitalId) {
+            this(id, username, fullName, role, hospitalId, null);
+        }
         @Override public String toString() { return "UserResponse[identity=<redacted>]"; }
     }
     public record ErrorResponse(String error) {}

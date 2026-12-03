@@ -22,13 +22,16 @@ public class RoomService {
 
     private final RoomRepository roomRepository;
     private final WardRepository wardRepository;
+    private final FacilityTenantAccess tenantAccess;
 
     public RoomService(
             RoomRepository roomRepository,
-            WardRepository wardRepository
+            WardRepository wardRepository,
+            FacilityTenantAccess tenantAccess
     ) {
         this.roomRepository = roomRepository;
         this.wardRepository = wardRepository;
+        this.tenantAccess = tenantAccess;
     }
 
     public RoomResponse createRoom(Long hospitalId, RoomRequest request) {
@@ -167,11 +170,9 @@ public class RoomService {
     }
 
     private void validateHospitalId(Long hospitalId) {
-        if (hospitalId == null) {
-            throw new IllegalStateException(
-                    "No hospital is associated with the authenticated user"
-            );
-        }
+        if (hospitalId == null) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.FORBIDDEN, "Active Hospital membership required");
+        tenantAccess.requireAdministrator(hospitalId);
     }
 
     private String normalizeRoomNumber(String roomNumber) {

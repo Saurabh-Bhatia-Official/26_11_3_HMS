@@ -4,9 +4,13 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
 import java.util.UUID;
+import java.util.Objects;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 
 import com.caresync.backend.billing.dto.BillingDtos;
 import com.caresync.backend.billing.entity.BillableService;
@@ -15,8 +19,12 @@ import com.caresync.backend.billing.entity.InvoiceItem;
 import com.caresync.backend.billing.entity.Payment;
 import com.caresync.backend.billing.repository.BillableServiceRepository;
 import com.caresync.backend.billing.repository.InvoiceRepository;
+import com.caresync.backend.billing.repository.PaymentRepository;
 import com.caresync.backend.common.AccessContext;
 import com.caresync.backend.common.BusinessException;
+import com.caresync.backend.common.dto.PaginationRequest;
+import com.caresync.backend.common.dto.PaginationResponse;
+import com.caresync.backend.membership.entity.MembershipRole;
 import com.caresync.backend.patient.entity.Patient;
 import com.caresync.backend.patient.repository.PatientRepository;
 import com.caresync.backend.reference.ReferenceService;
@@ -27,31 +35,38 @@ public class BillingService {
     private final AccessContext access;
     private final BillableServiceRepository services;
     private final InvoiceRepository invoices;
+    private final PaymentRepository payments;
     private final PatientRepository patients;
     private final ReferenceService references;
 
     public BillingService(AccessContext access, BillableServiceRepository services, InvoiceRepository invoices,
-                          PatientRepository patients, ReferenceService references) {
+                          PaymentRepository payments, PatientRepository patients, ReferenceService references) {
         this.access = access;
         this.services = services;
         this.invoices = invoices;
+        this.payments = payments;
         this.patients = patients;
         this.references = references;
     }
 
     @Transactional(readOnly = true)
     public List<BillingDtos.ServiceResponse> services() {
+        requireBillingRole();
         return services.findAllByHospitalIdAndDeletedFalseOrderByNameAsc(access.hospitalId())
                 .stream().map(BillingService::serviceResponse).toList();
     }
 
     public BillingDtos.ServiceResponse createService(BillingDtos.ServiceRequest request) {
+        requireBillingRole();
+        validateCatalogAmounts(request.pricePaise(), request.taxRatePct());
         BillableService service = new BillableService(access.hospitalId(), request.name().trim(),
                 request.category(), request.pricePaise(), request.taxRatePct(), !Boolean.FALSE.equals(request.active()));
         return serviceResponse(services.save(service));
     }
 
     public BillingDtos.ServiceResponse updateService(long id, BillingDtos.ServiceRequest request) {
+        requireBillingRole();
+        validateCatalogAmounts(request.pricePaise(), request.taxRatePct());
         BillableService service = services.findByIdAndHospitalIdAndDeletedFalse(id, access.hospitalId())
                 .orElseThrow(() -> BusinessException.notFound("Service"));
         service.update(request.name().trim(), request.category(), request.pricePaise(), request.taxRatePct(),
@@ -61,16 +76,52 @@ public class BillingService {
 
     @Transactional(readOnly = true)
     public List<BillingDtos.InvoiceResponse> invoices() {
+        requireBillingRole();
         return invoices.findAllByHospitalIdAndDeletedFalseOrderByCreatedAtDesc(access.hospitalId())
                 .stream().map(BillingService::invoiceResponse).toList();
     }
 
     @Transactional(readOnly = true)
     public BillingDtos.InvoiceResponse invoice(long id) {
+        requireBillingRole();
         return invoiceResponse(findInvoice(id));
     }
 
+    @Transactional(readOnly = true)
+    public PaginationResponse<BillingDtos.InvoiceResponse> pageInvoices(
+            String query, String status, String invoiceType, PaginationRequest page) {
+        requireBillingRole();
+        String normalizedQuery = query == null || query.isBlank() ? null : query.trim();
+        String normalizedStatus = status == null || status.isBlank() ? null : status.trim();
+        String normalizedType = invoiceType == null || invoiceType.isBlank() ? null : invoiceType.trim();
+        Page<Invoice> result = invoices.searchHospitalInvoices(access.hospitalId(), normalizedQuery,
+                normalizedStatus, normalizedType,
+                PageRequest.of(page.page(), page.size(), Sort.by(Sort.Order.desc("createdAt"),
+                        Sort.Order.desc("id"))));
+        return PaginationResponse.of(result.getContent().stream().map(BillingService::invoiceResponse).toList(),
+                page, result.getTotalElements());
+    }
+
+    @Transactional(readOnly = true)
+    public List<BillingDtos.PaymentResponse> payments(long invoiceId) {
+        requireBillingRole();
+        Invoice invoice = findInvoice(invoiceId);
+        return payments.findAllByInvoice_IdAndInvoice_HospitalIdAndInvoice_DeletedFalseOrderByPaidAtDesc(
+                        invoice.getId(), access.hospitalId()).stream()
+                .map(BillingService::paymentResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public BillingDtos.PaymentResponse payment(long paymentId) {
+        requireBillingRole();
+        Payment payment = payments.findByIdAndInvoice_HospitalIdAndInvoice_DeletedFalse(paymentId,
+                        access.hospitalId())
+                .orElseThrow(() -> BusinessException.notFound("Payment"));
+        return paymentResponse(payment);
+    }
+
     public BillingDtos.InvoiceResponse createInvoice(BillingDtos.InvoiceRequest request) {
+        requireBillingRole();
         long hospitalId = access.hospitalId();
         Patient patient = patients.findByIdAndHospital_HospitalIdAndArchivedAtIsNull(request.patientId(), hospitalId)
                 .orElseThrow(() -> BusinessException.notFound("Patient"));
@@ -89,6 +140,7 @@ public class BillingService {
         try {
             for (BillingDtos.InvoiceItemRequest item : request.items()) {
                 if (item.qty() <= 0 || item.unitPricePaise() < 0 || item.discountPaise() < 0
+                        || !Double.isFinite(item.taxRatePct())
                         || item.taxRatePct() < 0 || item.taxRatePct() > 100) {
                     throw BusinessException.invalid("Invoice item values are invalid");
                 }
@@ -124,22 +176,42 @@ public class BillingService {
     }
 
     public BillingDtos.InvoiceResponse addPayment(long invoiceId, BillingDtos.PaymentRequest request) {
-        if (request.amountPaise() <= 0) {
+        requireBillingRole();
+        String paymentMode = request.paymentMode();
+        if (request.amountPaise() <= 0 && request.idempotencyKey() == null) {
             throw BusinessException.invalid("Payment amount must be greater than zero");
         }
         Invoice invoice = invoices.findForUpdate(invoiceId, access.hospitalId())
                 .orElseThrow(() -> BusinessException.notFound("Invoice"));
+        UUID idempotencyKey = request.idempotencyKey() == null
+                ? null : UUID.fromString(request.idempotencyKey());
+        if (idempotencyKey != null) {
+            Payment existing = payments.findByInvoice_IdAndIdempotencyKey(invoice.getId(), idempotencyKey)
+                    .orElse(null);
+            if (existing != null) {
+                if (!existing.getPaymentMode().equals(paymentMode)
+                        || existing.getAmountPaise() != request.amountPaise()
+                        || !Objects.equals(existing.getReferenceNo(), request.referenceNo())) {
+                    throw BusinessException.conflict("Idempotency key was already used for a different payment request");
+                }
+                return invoiceResponse(invoice);
+            }
+        }
+        if (request.amountPaise() <= 0) {
+            throw BusinessException.invalid("Payment amount must be greater than zero");
+        }
         if (invoice.getStatus().equals("cancelled")) throw BusinessException.conflict("Cancelled invoices cannot be paid");
         if (request.amountPaise() > invoice.getDuePaise()) {
             throw BusinessException.invalid("Payment exceeds the invoice balance");
         }
-        invoice.addPayment(new Payment(request.paymentMode(), request.amountPaise(), request.referenceNo(),
-                access.userId()));
+        invoice.addPayment(new Payment(paymentMode, request.amountPaise(), request.referenceNo(),
+                access.userId(), idempotencyKey));
         invoices.flush();
         return invoiceResponse(invoice);
     }
 
     public void cancelInvoice(long invoiceId) {
+        requireBillingRole();
         Invoice invoice = invoices.findForUpdate(invoiceId, access.hospitalId())
                 .orElseThrow(() -> BusinessException.notFound("Invoice"));
         try {
@@ -152,6 +224,17 @@ public class BillingService {
     private Invoice findInvoice(long id) {
         return invoices.findByIdAndHospitalIdAndDeletedFalse(id, access.hospitalId())
                 .orElseThrow(() -> BusinessException.notFound("Invoice"));
+    }
+
+    private void requireBillingRole() {
+        access.requireAnyRole(MembershipRole.ADMIN, MembershipRole.HOSPITAL_SUPER_ADMIN,
+                MembershipRole.HOSPITAL_ADMIN, MembershipRole.ACCOUNTS);
+    }
+
+    private static void validateCatalogAmounts(long pricePaise, double taxRatePct) {
+        if (pricePaise < 0 || !Double.isFinite(taxRatePct) || taxRatePct < 0 || taxRatePct > 100) {
+            throw BusinessException.invalid("Billable service price or tax rate is invalid");
+        }
     }
 
     private static long percent(long amount, double percentage) {
@@ -171,14 +254,17 @@ public class BillingService {
                         item.getDescription(), item.getQty(), item.getUnitPricePaise(), item.getDiscountPaise(),
                         item.getTaxRatePct(), item.getTotalPaise())).toList();
         List<BillingDtos.PaymentResponse> payments = invoice.getPayments().stream()
-                .map(payment -> new BillingDtos.PaymentResponse(payment.getId(), payment.getPaymentMode(),
-                        payment.getAmountPaise(), payment.getReferenceNo(), payment.getReceivedBy(),
-                        payment.getPaidAt())).toList();
+                .map(BillingService::paymentResponse).toList();
         return new BillingDtos.InvoiceResponse(invoice.getId(), invoice.getUuid(), invoice.getInvoiceNo(),
                 invoice.getPatientId(), invoice.getPatientName(), invoice.getUhid(), invoice.getVisitId(),
                 invoice.getAdmissionId(), invoice.getInvoiceType(), invoice.getSubtotalPaise(),
                 invoice.getDiscountPaise(), invoice.getDiscountReason(), invoice.getTaxPaise(),
                 invoice.getTotalPaise(), invoice.getPaidPaise(), invoice.getDuePaise(), invoice.getStatus(),
                 invoice.getNotes(), invoice.getCreatedAt(), invoice.getUpdatedAt(), items, payments);
+    }
+
+    private static BillingDtos.PaymentResponse paymentResponse(Payment payment) {
+        return new BillingDtos.PaymentResponse(payment.getId(), payment.getPaymentMode(), payment.getAmountPaise(),
+                payment.getReferenceNo(), payment.getReceivedBy(), payment.getPaidAt());
     }
 }

@@ -81,12 +81,19 @@ public class OpdVisitService {
             BearerTokenFilter.AuthPrincipal actor
     ) {
         TenantContext tenant = requireTenant(actor);
+        requireVisitCreationRole(tenant);
 
         if (request == null) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "Visit request is required"
             );
+        }
+
+        if (request.uuid() != null) {
+            OpdVisit replay = opdVisitRepository
+                    .findByUuidAndHospitalUuid(request.uuid(), tenant.hospitalUuid()).orElse(null);
+            if (replay != null) return toResponse(replay);
         }
 
         Patient patient;
@@ -153,7 +160,7 @@ public class OpdVisitService {
                 );
             }
 
-            if (request.patientId() != null
+            if (request.patientId() != null || request.patientUuid() != null
                     || request.doctorUuid() != null
                     || request.departmentUuid() != null) {
                 throw new ResponseStatusException(
@@ -202,8 +209,8 @@ public class OpdVisitService {
             // WALK-IN PATIENT
             // -------------------------------------------------
 
-            if (request.patientId() == null
-                    || request.patientId() <= 0
+            if ((request.patientId() == null && request.patientUuid() == null)
+                    || (request.patientId() != null && request.patientId() <= 0)
                     || request.doctorUuid() == null) {
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST,
@@ -211,11 +218,11 @@ public class OpdVisitService {
                 );
             }
 
-            patient = patientRepository
-                    .findByIdAndHospital_HospitalIdAndArchivedAtIsNull(
-                            request.patientId(),
-                            tenant.hospitalId()
-                    )
+            patient = (request.patientUuid() != null
+                    ? patientRepository.findByUuidAndHospital_IdAndArchivedAtIsNull(
+                            request.patientUuid(), tenant.hospitalUuid())
+                    : patientRepository.findByIdAndHospital_HospitalIdAndArchivedAtIsNull(
+                            request.patientId(), tenant.hospitalId()))
                     .filter(p -> p.getStatus() == PatientStatus.ACTIVE)
                     .orElseThrow(() -> new ResponseStatusException(
                             HttpStatus.NOT_FOUND,
@@ -338,7 +345,8 @@ public class OpdVisitService {
                 appointmentUuid,
                 "OPD",
                 tokenNo,
-                visitDate
+                visitDate,
+                request.uuid()
         );
 
         return toResponse(opdVisitRepository.saveAndFlush(visit));
@@ -377,6 +385,36 @@ public class OpdVisitService {
             UUID doctorUuid,
             LocalDate visitDate
     ) {
+        String databaseProduct = entityManager.unwrap(org.hibernate.Session.class)
+                .doReturningWork(connection -> connection.getMetaData().getDatabaseProductName());
+        if ("H2".equalsIgnoreCase(databaseProduct)) {
+            // H2 test profile does not parse PostgreSQL's ON CONFLICT ... RETURNING.
+            // Serialize this test-only path; production PostgreSQL retains the atomic upsert below.
+            synchronized (OpdVisitService.class) {
+                List<?> rows = entityManager.createNativeQuery("""
+                        SELECT last_token FROM opd_token_counters
+                        WHERE hospital_uuid=:hospitalUuid AND doctor_uuid=:doctorUuid AND visit_date=:visitDate
+                        """).setParameter("hospitalUuid", hospitalUuid)
+                        .setParameter("doctorUuid", doctorUuid)
+                        .setParameter("visitDate", visitDate).getResultList();
+                if (rows.isEmpty()) {
+                    entityManager.createNativeQuery("""
+                            INSERT INTO opd_token_counters(hospital_uuid,doctor_uuid,visit_date,last_token,updated_at)
+                            VALUES(:hospitalUuid,:doctorUuid,:visitDate,1,CURRENT_TIMESTAMP)
+                            """).setParameter("hospitalUuid", hospitalUuid)
+                            .setParameter("doctorUuid", doctorUuid)
+                            .setParameter("visitDate", visitDate).executeUpdate();
+                    return 1;
+                }
+                int next=((Number)rows.getFirst()).intValue()+1;
+                entityManager.createNativeQuery("""
+                        UPDATE opd_token_counters SET last_token=:next, updated_at=CURRENT_TIMESTAMP
+                        WHERE hospital_uuid=:hospitalUuid AND doctor_uuid=:doctorUuid AND visit_date=:visitDate
+                        """).setParameter("next",next).setParameter("hospitalUuid",hospitalUuid)
+                        .setParameter("doctorUuid",doctorUuid).setParameter("visitDate",visitDate).executeUpdate();
+                return next;
+            }
+        }
         Object result = entityManager.createNativeQuery("""
                 INSERT INTO opd_token_counters (
                     hospital_uuid,
@@ -417,9 +455,7 @@ public class OpdVisitService {
 
         if (actor == null
                 || tenant == null
-                || actor.hospitalId() == null
-                || tenant.accountId() != actor.userId()
-                || tenant.hospitalId() != actor.hospitalId()) {
+                || !tenant.matches(actor.userId(), actor.hospitalId(), actor.role())) {
 
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN,
@@ -428,6 +464,20 @@ public class OpdVisitService {
         }
 
         return tenant;
+    }
+
+    /** OPD creation follows the established queue roles; membership alone is not enough. */
+    private void requireVisitCreationRole(TenantContext tenant) {
+        MembershipRole role = tenant.membershipRole();
+        if (role != MembershipRole.HOSPITAL_SUPER_ADMIN
+                && role != MembershipRole.HOSPITAL_ADMIN
+                && role != MembershipRole.ADMIN
+                && role != MembershipRole.DOCTOR
+                && role != MembershipRole.NURSE
+                && role != MembershipRole.RECEPTIONIST) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Your Hospital role cannot create OPD visits");
+        }
     }
 
     // ---------------------------------------------------------
@@ -572,6 +622,7 @@ public OpdVisitResponse updateVisitStatus(
 
     boolean admin =
             role == MembershipRole.HOSPITAL_SUPER_ADMIN
+            || role == MembershipRole.HOSPITAL_ADMIN
             || role == MembershipRole.ADMIN;
 
     boolean assignedDoctor = false;
@@ -601,6 +652,8 @@ public OpdVisitResponse updateVisitStatus(
 
     OpdVisitStatus currentStatus = visit.getStatus();
 
+    if (currentStatus == newStatus) return toResponse(visit);
+
     boolean validTransition =
             (currentStatus == OpdVisitStatus.WAITING_FOR_VITALS
                     && newStatus == OpdVisitStatus.IN_CONSULTATION)
@@ -619,16 +672,29 @@ public OpdVisitResponse updateVisitStatus(
 
     return toResponse(opdVisitRepository.saveAndFlush(visit));
 }
+
+public OpdVisitResponse updateVisitStatusByUuid(UUID visitUuid, OpdVisitStatus status,
+        BearerTokenFilter.AuthPrincipal actor) {
+    TenantContext tenant=requireTenant(actor);
+    OpdVisit visit=opdVisitRepository.findByUuidAndHospitalUuid(visitUuid,tenant.hospitalUuid())
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"OPD visit not found"));
+    return updateVisitStatus(visit.getId(),status,actor);
+}
     // ---------------------------------------------------------
     // VALIDATE HOSPITAL ID
     // ---------------------------------------------------------
 
     private void validateHospitalId(Long hospitalId) {
-        if (hospitalId == null || hospitalId <= 0) {
-            throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN,
-                    "No hospital is associated with the authenticated user"
-            );
+        TenantContext tenant = tenantContextHolder.get();
+        if (hospitalId == null || hospitalId <= 0 || tenant == null
+                || !tenant.belongsToHospital(hospitalId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Active Hospital membership required");
+        }
+        MembershipRole role = tenant.membershipRole();
+        if (role != MembershipRole.HOSPITAL_SUPER_ADMIN && role != MembershipRole.HOSPITAL_ADMIN
+                && role != MembershipRole.ADMIN && role != MembershipRole.DOCTOR
+                && role != MembershipRole.NURSE && role != MembershipRole.RECEPTIONIST) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Your Hospital role cannot access OPD");
         }
     }
 
@@ -665,7 +731,7 @@ public List<OpdVisitResponse> getDoctorQueueByUuid(
 
     TenantContext tenant = tenantContextHolder.get();
 
-    if (tenant == null || tenant.hospitalId() != hospitalId) {
+    if (tenant == null || !tenant.belongsToHospital(hospitalId)) {
         throw new ResponseStatusException(
                 HttpStatus.FORBIDDEN,
                 "Active hospital membership required"
@@ -677,6 +743,13 @@ public List<OpdVisitResponse> getDoctorQueueByUuid(
                 HttpStatus.BAD_REQUEST,
                 "Doctor UUID is required"
         );
+    }
+
+    if (tenant.membershipRole() == MembershipRole.DOCTOR
+            && !doctorRepository.findByIdAndHospital_Id(doctorUuid, tenant.hospitalUuid())
+                .map(doctor -> doctor.getMembership().getAccount().getId() == tenant.accountId())
+                .orElse(false)) {
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You are not assigned to this doctor queue");
     }
 
     LocalDate date = visitDate != null

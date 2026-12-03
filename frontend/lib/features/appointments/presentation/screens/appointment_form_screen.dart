@@ -8,12 +8,12 @@ import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
 
 class AppointmentFormScreen extends ConsumerStatefulWidget {
-  final AppointmentModel? appointment;
 
   const AppointmentFormScreen({
     super.key,
     this.appointment,
   });
+  final AppointmentModel? appointment;
 
   @override
   ConsumerState<AppointmentFormScreen> createState() =>
@@ -163,14 +163,6 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
       (member) => member.id == _selectedDoctorId,
       orElse: () => doctors.first,
     );
-
-    if (doctor == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('Select an active doctor before booking.')),
-      );
-      return;
-    }
 
     final db = ref.read(appDatabaseProvider);
     final existing = widget.appointment;
@@ -340,7 +332,7 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
                       // Doctor Selection
                       // Doctor Selection
                       DropdownButtonFormField<int>(
-                        value: selectedDoctorId,
+                        initialValue: selectedDoctorId,
                         isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Consulting Doctor *',

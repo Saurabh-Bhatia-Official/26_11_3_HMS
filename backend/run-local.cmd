@@ -3,6 +3,14 @@ setlocal
 cd /d "%~dp0"
 set "SERVER_PORT=12223"
 set "SPRING_PROFILES_ACTIVE=local"
+REM Enable initial Super Admin account creation
+set "SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/YOUR_DATABASE"
+set "SPRING_DATASOURCE_USERNAME=caresync_app"
+set "SPRING_DATASOURCE_PASSWORD=123456789"
+set "CARESYNC_BOOTSTRAP_ENABLED=true"
+set "CARESYNC_BOOTSTRAP_USERNAME=superadmin"
+set "CARESYNC_BOOTSTRAP_PASSWORD=superadmin@1234"
+set "CARESYNC_BOOTSTRAP_FULL_NAME=Platform Administrator"
 
 if not defined CARESYNC_CORS_ALLOWED_ORIGINS set "CARESYNC_CORS_ALLOWED_ORIGINS=http://localhost:12221"
 

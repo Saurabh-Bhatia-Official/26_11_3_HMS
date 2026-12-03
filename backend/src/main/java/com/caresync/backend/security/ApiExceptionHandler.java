@@ -18,6 +18,7 @@ import com.caresync.backend.facility.exception.RoomAlreadyExistsException;
 import com.caresync.backend.facility.exception.RoomNotFoundException;
 import com.caresync.backend.facility.exception.WardAlreadyExistsException;
 import com.caresync.backend.facility.exception.WardNotFoundException;
+import com.caresync.backend.common.BusinessException;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
@@ -94,6 +95,13 @@ public ResponseEntity<AuthDtos.ErrorResponse> roomAlreadyExists(
                                 ? exception.getReason()
                                 : "Request could not be completed"
                 ));
+    }
+
+    /** Business services carry the intended client status; preserve it at the HTTP boundary. */
+    @ExceptionHandler(BusinessException.class)
+    public ResponseEntity<AuthDtos.ErrorResponse> business(BusinessException exception) {
+        return ResponseEntity.status(exception.getStatus())
+                .body(new AuthDtos.ErrorResponse(exception.getMessage()));
     }
 
     @ExceptionHandler(Exception.class)

@@ -18,9 +18,11 @@ import java.util.List;
 public class WardService {
 
     private final WardRepository wardRepository;
+    private final FacilityTenantAccess tenantAccess;
 
-    public WardService(WardRepository wardRepository) {
+    public WardService(WardRepository wardRepository, FacilityTenantAccess tenantAccess) {
         this.wardRepository = wardRepository;
+        this.tenantAccess = tenantAccess;
     }
 
     public WardResponse createWard(Long hospitalId, WardRequest request) {
@@ -127,11 +129,9 @@ public class WardService {
     }
 
     private void validateHospitalId(Long hospitalId) {
-        if (hospitalId == null) {
-            throw new IllegalStateException(
-                    "No hospital is associated with the authenticated user"
-            );
-        }
+        if (hospitalId == null) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.FORBIDDEN, "Active Hospital membership required");
+        tenantAccess.requireAdministrator(hospitalId);
     }
 
     private String normalizeWardCode(String wardCode) {

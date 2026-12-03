@@ -6,7 +6,9 @@ import com.caresync.backend.hospital.dto.HospitalRegistrationRequest;
 import com.caresync.backend.hospital.dto.HospitalRegistrationReviewResponse;
 import com.caresync.backend.hospital.dto.HospitalRegistrationSubmitted;
 import com.caresync.backend.hospital.dto.HospitalProfileResponse;
+import com.caresync.backend.hospital.dto.HospitalProfileUpdateRequest;
 import com.caresync.backend.hospital.dto.HospitalTimeZoneRequest;
+import com.caresync.backend.hospital.dto.PlatformHospitalResponse;
 import com.caresync.backend.hospital.entity.Hospital;
 import com.caresync.backend.hospital.entity.HospitalRegistration;
 import com.caresync.backend.hospital.entity.HospitalStatus;
@@ -21,6 +23,10 @@ import com.caresync.backend.security.SecurityAuditEvent;
 import com.caresync.backend.security.SecurityAuditEventRepository;
 import com.caresync.backend.tenant.TenantContext;
 import com.caresync.backend.tenant.TenantContextHolder;
+import com.caresync.backend.common.dto.PaginationRequest;
+import com.caresync.backend.common.dto.PaginationResponse;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -167,6 +173,40 @@ public class HospitalManagementService {
     }
 
     @Transactional(readOnly = true)
+    public PaginationResponse<PlatformHospitalResponse> platformHospitals(String status, int page, int size,
+                                                                           BearerTokenFilter.AuthPrincipal actor) {
+        requirePlatformAdministrator(actor);
+        PaginationRequest pagination = new PaginationRequest(page, size);
+        if (page < 0 || size < 1 || size > PaginationRequest.MAX_PAGE_SIZE) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST, "Invalid pagination request");
+        }
+        HospitalStatus statusFilter = parseHospitalStatus(status);
+        PageRequest pageable = PageRequest.of(page, size);
+        Page<Hospital> result = statusFilter == null
+                ? hospitals.findAllByOrderByNameAscIdAsc(pageable)
+                : hospitals.findAllByStatusOrderByNameAscIdAsc(statusFilter, pageable);
+        return PaginationResponse.of(result.getContent().stream().map(PlatformHospitalResponse::from).toList(),
+                pagination, result.getTotalElements());
+    }
+
+    @Transactional(readOnly = true)
+    public PlatformHospitalResponse platformHospital(UUID hospitalUuid, BearerTokenFilter.AuthPrincipal actor) {
+        requirePlatformAdministrator(actor);
+        Hospital hospital = hospitals.findById(hospitalUuid)
+                .orElseThrow(() -> new HospitalApiException(HttpStatus.NOT_FOUND, "Hospital not found"));
+        return PlatformHospitalResponse.from(hospital);
+    }
+
+    private HospitalStatus parseHospitalStatus(String status) {
+        if (status == null || status.isBlank()) return null;
+        try {
+            return HospitalStatus.valueOf(status.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException invalidStatus) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST, "Invalid hospital status");
+        }
+    }
+
+    @Transactional(readOnly = true)
     public HospitalLoginOption findApprovedHospital(long hospitalId) {
         if (!isTwelveDigitHospitalId(hospitalId)) {
             throw new HospitalApiException(HttpStatus.NOT_FOUND, "Hospital not found");
@@ -178,22 +218,25 @@ public class HospitalManagementService {
 
     @Transactional(readOnly = true)
     public HospitalProfileResponse currentHospital(BearerTokenFilter.AuthPrincipal actor) {
-        if (actor == null || actor.hospitalId() == null || "SUPER_ADMIN".equals(actor.role())) {
-            throw new HospitalApiException(HttpStatus.FORBIDDEN, "Forbidden");
+        TenantContext verifiedTenant = requireCurrentHospital(actor);
+        Hospital hospital = hospitalForTenant(verifiedTenant, false);
+        return toProfileResponse(hospital);
+    }
+
+    @Transactional
+    public HospitalProfileResponse updateCurrentHospitalProfile(HospitalProfileUpdateRequest request,
+                                                                  BearerTokenFilter.AuthPrincipal actor) {
+        TenantContext verifiedTenant = requireHospitalAdministrator(actor);
+        if (request.name() == null && request.address() == null && request.phone() == null && request.email() == null) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST, "At least one profile field is required");
         }
-        TenantContext verifiedTenant = tenantContext.get();
-        if (verifiedTenant == null) {
-            throw new HospitalApiException(HttpStatus.FORBIDDEN, "Hospital access is unavailable");
+        if (request.name() != null && request.name().isBlank()) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST, "Hospital name must not be blank");
         }
-        if (verifiedTenant.accountId() != actor.userId()
-                || verifiedTenant.hospitalId() != actor.hospitalId()) {
-            throw new HospitalApiException(HttpStatus.FORBIDDEN, "Hospital access is unavailable");
-        }
-        Hospital hospital = hospitals.findByHospitalIdAndStatus(actor.hospitalId(), HospitalStatus.APPROVED)
-                .orElseThrow(() -> new HospitalApiException(HttpStatus.FORBIDDEN, "Hospital access is unavailable"));
-        return new HospitalProfileResponse(Long.toString(hospital.getHospitalId()), hospital.getName(),
-                hospital.getCode(), hospital.getType(), hospital.getAddress(), hospital.getPhone(), hospital.getEmail(),
-                hospital.getTimeZone());
+        Hospital hospital = hospitalForTenant(verifiedTenant, true);
+        hospital.updateProfile(request.name(), request.address(), request.phone(), request.email());
+        hospitals.save(hospital);
+        return toProfileResponse(hospital);
     }
 
     @Transactional
@@ -209,29 +252,49 @@ public class HospitalManagementService {
         if (!"UTC".equals(zone) && !ZoneId.getAvailableZoneIds().contains(zone)) {
             throw new HospitalApiException(HttpStatus.BAD_REQUEST, "A valid IANA time zone is required");
         }
-        Hospital hospital = hospitals.findById(verifiedTenant.hospitalUuid())
-                .filter(value -> value.getStatus() == HospitalStatus.APPROVED)
-                .orElseThrow(() -> new HospitalApiException(HttpStatus.FORBIDDEN, "Hospital access is unavailable"));
+        Hospital hospital = hospitalForTenant(verifiedTenant, true);
         hospital.configureTimeZone(zone);
         hospitals.save(hospital);
         auditEvents.save(new SecurityAuditEvent("HOSPITAL_TIMEZONE_UPDATED", verifiedTenant.accountId(), Instant.now()));
-        return new HospitalProfileResponse(Long.toString(hospital.getHospitalId()), hospital.getName(),
-                hospital.getCode(), hospital.getType(), hospital.getAddress(), hospital.getPhone(), hospital.getEmail(),
-                hospital.getTimeZone());
+        return toProfileResponse(hospital);
     }
 
     private TenantContext requireHospitalAdministrator(BearerTokenFilter.AuthPrincipal actor) {
-        if (actor == null || actor.hospitalId() == null || "SUPER_ADMIN".equals(actor.role())) {
-            throw new HospitalApiException(HttpStatus.FORBIDDEN, "Forbidden");
-        }
-        TenantContext verifiedTenant = tenantContext.get();
-        if (verifiedTenant == null || verifiedTenant.accountId() != actor.userId()
-                || verifiedTenant.hospitalId() != actor.hospitalId()
-                || (verifiedTenant.membershipRole() != MembershipRole.HOSPITAL_SUPER_ADMIN
+        TenantContext verifiedTenant = requireCurrentHospital(actor);
+        if ((verifiedTenant.membershipRole() != MembershipRole.HOSPITAL_SUPER_ADMIN
+                    && verifiedTenant.membershipRole() != MembershipRole.HOSPITAL_ADMIN
                     && verifiedTenant.membershipRole() != MembershipRole.ADMIN)) {
             throw new HospitalApiException(HttpStatus.FORBIDDEN, "Hospital administrator membership required");
         }
         return verifiedTenant;
+    }
+
+    private TenantContext requireCurrentHospital(BearerTokenFilter.AuthPrincipal actor) {
+        if (actor == null || actor.hospitalId() == null || "SUPER_ADMIN".equals(actor.role())) {
+            throw new HospitalApiException(HttpStatus.FORBIDDEN, "Forbidden");
+        }
+        TenantContext verifiedTenant = tenantContext.get();
+        if (verifiedTenant == null
+                || !verifiedTenant.matches(actor.userId(), actor.hospitalId(), actor.role())) {
+            throw new HospitalApiException(HttpStatus.FORBIDDEN, "Hospital access is unavailable");
+        }
+        return verifiedTenant;
+    }
+
+    private Hospital hospitalForTenant(TenantContext tenant, boolean lockForUpdate) {
+        java.util.Optional<Hospital> result = lockForUpdate
+                ? hospitals.findByIdForUpdate(tenant.hospitalUuid())
+                : hospitals.findById(tenant.hospitalUuid());
+        Hospital hospital = result.filter(value -> value.getStatus() == HospitalStatus.APPROVED
+                        && value.getHospitalId() != null && value.getHospitalId() == tenant.hospitalId())
+                .orElseThrow(() -> new HospitalApiException(HttpStatus.FORBIDDEN, "Hospital access is unavailable"));
+        return hospital;
+    }
+
+    private HospitalProfileResponse toProfileResponse(Hospital hospital) {
+        return new HospitalProfileResponse(Long.toString(hospital.getHospitalId()), hospital.getName(),
+                hospital.getCode(), hospital.getType(), hospital.getAddress(), hospital.getPhone(), hospital.getEmail(),
+                hospital.getTimeZone(), hospital.getId());
     }
 
     private long nextUniqueHospitalId() {

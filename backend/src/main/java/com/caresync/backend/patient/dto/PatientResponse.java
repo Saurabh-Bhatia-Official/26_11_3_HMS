@@ -25,6 +25,8 @@ public record PatientResponse(
         String bloodGroup,
         String emergencyContactName,
         String emergencyContactPhone,
+        boolean isVip,
+        String notes,
         PatientStatus status,
         boolean archived,
         Instant createdAt,
@@ -35,7 +37,7 @@ public record PatientResponse(
         return new PatientResponse(p.getId(), p.getUuid(), p.getUhid(), p.getName(), p.getGender(),
                 p.getDateOfBirth(), p.getAgeYears(), p.getPhone(), p.getAlternatePhone(), p.getEmail(),
                 p.getAddress(), p.getCity(), p.getState(), p.getPincode(), p.getBloodGroup(),
-                p.getEmergencyContactName(), p.getEmergencyContactPhone(), p.getStatus(),
+                p.getEmergencyContactName(), p.getEmergencyContactPhone(), p.isVip(), p.getNotes(), p.getStatus(),
                 p.getArchivedAt() != null, p.getCreatedAt(), p.getUpdatedAt(), p.getVersion());
     }
 }

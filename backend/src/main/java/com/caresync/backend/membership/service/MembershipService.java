@@ -1,5 +1,15 @@
 package com.caresync.backend.membership.service;
 
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
 import com.caresync.backend.hospital.entity.Hospital;
 import com.caresync.backend.hospital.entity.HospitalStatus;
 import com.caresync.backend.hospital.repository.HospitalRepository;
@@ -14,15 +24,6 @@ import com.caresync.backend.security.AuthAccountRepository;
 import com.caresync.backend.security.RefreshToken;
 import com.caresync.backend.security.RefreshTokenRepository;
 import com.caresync.backend.tenant.TenantContext;
-import org.springframework.http.HttpStatus;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
-
-import java.time.Instant;
-import java.util.List;
-import java.util.Optional;
-import java.util.UUID;
 
 @Service
 public class MembershipService {
@@ -62,13 +63,17 @@ public class MembershipService {
         return membership;
     }
 
-    /** Hospital Super Admin may grant only staff-level roles inside their own Hospital. */
+    /** Hospital administrators may grant scoped roles; only the Hospital Super Admin may delegate the admin role. */
     @Transactional
     public HospitalMembership grant(long actorAccountId, long targetAccountId, MembershipRole role) {
         if (!MembershipRole.isGrantableByHospitalAdmin(role)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Role cannot be granted by a Hospital administrator");
         }
-        TenantContext actorContext = requireHospitalSuperAdmin(actorAccountId);
+        TenantContext actorContext = requireMembershipAdmin(actorAccountId);
+        if (actorContext.membershipRole() == MembershipRole.HOSPITAL_ADMIN
+                && role == MembershipRole.HOSPITAL_ADMIN) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Hospital Admin cannot grant another Hospital Admin role");
+        }
         AuthAccount target = accounts.findByIdForUpdate(targetAccountId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Account not found"));
         if (!target.isActive() || !java.util.Objects.equals(target.getHospitalId(), actorContext.hospitalId())
@@ -90,13 +95,13 @@ public class MembershipService {
 
     @Transactional(readOnly = true)
     public List<HospitalMembership> listForHospitalSuperAdmin(long actorAccountId) {
-        TenantContext actor = requireHospitalSuperAdmin(actorAccountId);
+        TenantContext actor = requireMembershipAdmin(actorAccountId);
         return memberships.findAllByHospital_IdOrderByCreatedAtDesc(actor.hospitalUuid());
     }
 
     @Transactional(readOnly = true)
     public HospitalMembership getForHospitalSuperAdmin(long actorAccountId, UUID membershipId) {
-        TenantContext actor = requireHospitalSuperAdmin(actorAccountId);
+        TenantContext actor = requireMembershipAdmin(actorAccountId);
         return memberships.findByIdAndHospital_Id(membershipId, actor.hospitalUuid())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Membership not found"));
     }
@@ -106,10 +111,12 @@ public class MembershipService {
         if (!MembershipRole.isGrantableByHospitalAdmin(role)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Role cannot be granted by a Hospital administrator");
         }
-        TenantContext actor = requireHospitalSuperAdmin(actorAccountId);
+        TenantContext actor = requireMembershipAdmin(actorAccountId);
         HospitalMembership membership = memberships.findByIdAndHospitalIdForUpdate(membershipId, actor.hospitalUuid())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Membership not found"));
         if (membership.getRole() == MembershipRole.HOSPITAL_SUPER_ADMIN
+                || (actor.membershipRole() == MembershipRole.HOSPITAL_ADMIN
+                    && membership.getRole() == MembershipRole.HOSPITAL_ADMIN)
                 || membership.getStatus() == MembershipStatus.REVOKED) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Membership role cannot be changed by this actor");
         }
@@ -124,10 +131,12 @@ public class MembershipService {
 
     @Transactional
     public HospitalMembership changeStatus(long actorAccountId, UUID membershipId, MembershipStatus status) {
-        TenantContext actor = requireHospitalSuperAdmin(actorAccountId);
+        TenantContext actor = requireMembershipAdmin(actorAccountId);
         HospitalMembership membership = memberships.findByIdAndHospitalIdForUpdate(membershipId, actor.hospitalUuid())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Membership not found"));
-        if (membership.getRole() == MembershipRole.HOSPITAL_SUPER_ADMIN) {
+        if (membership.getRole() == MembershipRole.HOSPITAL_SUPER_ADMIN
+                || (actor.membershipRole() == MembershipRole.HOSPITAL_ADMIN
+                    && membership.getRole() == MembershipRole.HOSPITAL_ADMIN)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Membership cannot be changed by this actor");
         }
         if (status == MembershipStatus.INACTIVE && membership.getStatus() == MembershipStatus.REVOKED) {
@@ -159,21 +168,38 @@ public class MembershipService {
                         hospitalId, membership.getRole()));
     }
 
-    /** Missing membership means a legacy account; an existing non-active/mismatched row is denied. */
+    /** Resolve the account's sole membership without using a request or token Hospital ID to select a tenant. */
     @Transactional(readOnly = true)
-    public boolean allowsAuthenticationOrRefresh(AuthAccount account) {
-        if (account.getHospitalId() == null) return "SUPER_ADMIN".equals(account.getRole());
-        Optional<HospitalMembership> membership = memberships.findByAccount_Id(account.getId());
-        return membership.isEmpty() || resolveActiveContext(account.getId(), account.getHospitalId()).isPresent();
+    public Optional<TenantContext> resolveActiveContext(long accountId) {
+        return memberships.findByAccount_Id(accountId)
+                .filter(membership -> membership.getStatus() == MembershipStatus.ACTIVE)
+                .filter(membership -> membership.getHospital().getStatus() == HospitalStatus.APPROVED)
+                .filter(membership -> membership.getAccount().isActive())
+                .filter(membership -> membership.getAccount().getRole().equals(membership.getRole().name()))
+                .filter(membership -> membership.getHospital().getHospitalId() != null)
+                .map(membership -> new TenantContext(accountId, membership.getId(), membership.getHospital().getId(),
+                        membership.getHospital().getHospitalId(), membership.getRole()));
     }
 
-    private TenantContext requireHospitalSuperAdmin(long accountId) {
+    /** Hospital sessions require one active, same-hospital membership. Platform accounts are membership-free. */
+    @Transactional(readOnly = true)
+    public boolean allowsAuthenticationOrRefresh(AuthAccount account) {
+        if (account == null || account.getId() == null) return false;
+        if ("SUPER_ADMIN".equals(account.getRole())) {
+            return account.getHospitalId() == null
+                    && memberships.findByAccount_Id(account.getId()).isEmpty();
+        }
+        return resolveActiveContext(account.getId()).isPresent();
+    }
+
+    private TenantContext requireMembershipAdmin(long accountId) {
         Long hospitalId = accounts.findById(accountId).map(AuthAccount::getHospitalId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Unauthorized"));
         if (hospitalId == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Hospital membership required");
         Optional<TenantContext> context = resolveActiveContext(accountId, hospitalId);
-        if (context.isEmpty() || context.get().membershipRole() != MembershipRole.HOSPITAL_SUPER_ADMIN) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Hospital Super Admin membership required");
+        if (context.isEmpty() || (context.get().membershipRole() != MembershipRole.HOSPITAL_SUPER_ADMIN
+                && context.get().membershipRole() != MembershipRole.HOSPITAL_ADMIN)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Hospital administrator membership required");
         }
         return context.get();
     }

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
+import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/core/widgets/kpi_card.dart';
 import 'package:intl/intl.dart';
 
@@ -19,10 +21,14 @@ class ReportsScreen extends ConsumerWidget {
         actions: [
           OutlinedButton.icon(
             onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                    content: Text('Monthly financial report exported to PDF.')),
-              );
+              final hosp = ref.read(hospitalNameProvider).value ?? 'CareSync Hospital';
+              final data = reportsAsync.value;
+              if (data != null) {
+                HmsPdfGenerator.printFinancialReport(
+                  hospitalName: hosp,
+                  data: data,
+                );
+              }
             },
             icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
             label: const Text('Export PDF Report'),
@@ -46,8 +52,6 @@ class ReportsScreen extends ConsumerWidget {
           final ipdCount = data['totalAdmissions'] as int;
           final departments = data['departments'] as List<Map<String, dynamic>>;
 
-          final deptReportDate = DateFormat('EEE, dd MMM yyyy')
-              .format(DateTime.parse(data['reportFrom'] as String));
           final deptGeneratedTime = DateFormat('hh:mm a')
               .format(DateTime.parse(data['generatedAt'] as String).toLocal());
 
@@ -206,6 +210,12 @@ class ReportsScreen extends ConsumerWidget {
                             else
                               ...departments.map((dept) {
                                 final deptTotal = dept['totalPaise'] as int;
+                                final transactionDate = dept['transactionDate'] as String?;
+                                final deptReportDate =
+                                    transactionDate?.isNotEmpty == true
+                                        ? DateFormat('EEE, dd MMM yyyy').format(
+                                            DateTime.parse(transactionDate!))
+                                        : '-';
                                 final pct = revenuePaise > 0
                                     ? ((deptTotal / revenuePaise) * 100)
                                         .toStringAsFixed(1)

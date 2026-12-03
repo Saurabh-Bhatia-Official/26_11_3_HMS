@@ -54,9 +54,6 @@ public class AuthAccount {
         if (!SecurityRole.supports(role)) throw new IllegalArgumentException("Unsupported account role");
         this.role = role;
         this.hospitalId = hospitalId;
-        if (!"SUPER_ADMIN".equals(role) && hospitalId == null) {
-            throw new IllegalArgumentException("Hospital users must belong to a hospital");
-        }
     }
 
     public Long getId() { return id; }
@@ -71,7 +68,7 @@ public class AuthAccount {
     public long getTokenVersion() { return tokenVersion; }
     public boolean hasValidHospitalScope() {
         return ("SUPER_ADMIN".equals(role) && (hospitalId == null || hospitalId > 0))
-                || (SecurityRole.supports(role) && !"SUPER_ADMIN".equals(role) && hospitalId != null && hospitalId > 0);
+                || (SecurityRole.supports(role) && !"SUPER_ADMIN".equals(role));
     }
     public void resetExpiredLockout(Instant now) {
         if (lockedUntil != null && !lockedUntil.isAfter(now)) {

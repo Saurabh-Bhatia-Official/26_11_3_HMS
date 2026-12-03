@@ -226,7 +226,8 @@ public class AppointmentService {
     private void authorizeTransition(Appointment appointment, TenantContext tenant,
                                      AppointmentStatus previous, AppointmentStatus next) {
         MembershipRole role = tenant.membershipRole();
-        boolean admin = role == MembershipRole.HOSPITAL_SUPER_ADMIN || role == MembershipRole.ADMIN;
+        boolean admin = role == MembershipRole.HOSPITAL_SUPER_ADMIN
+                || role == MembershipRole.HOSPITAL_ADMIN || role == MembershipRole.ADMIN;
         boolean receptionist = role == MembershipRole.RECEPTIONIST;
         boolean assignedDoctor = role == MembershipRole.DOCTOR
                 && appointment.getDoctor().getMembership().getAccount().getId() == tenant.accountId();
@@ -247,14 +248,16 @@ public class AppointmentService {
     }
 
     private void requireCreatePermission(MembershipRole role) {
-        if (role != MembershipRole.HOSPITAL_SUPER_ADMIN && role != MembershipRole.ADMIN
+        if (role != MembershipRole.HOSPITAL_SUPER_ADMIN && role != MembershipRole.HOSPITAL_ADMIN
+                && role != MembershipRole.ADMIN
                 && role != MembershipRole.RECEPTIONIST) {
             throw new AppointmentApiException(HttpStatus.FORBIDDEN, "Appointment management is not permitted");
         }
     }
 
     private void requireReadPermission(MembershipRole role) {
-        if (role != MembershipRole.HOSPITAL_SUPER_ADMIN && role != MembershipRole.ADMIN
+        if (role != MembershipRole.HOSPITAL_SUPER_ADMIN && role != MembershipRole.HOSPITAL_ADMIN
+                && role != MembershipRole.ADMIN
                 && role != MembershipRole.RECEPTIONIST && role != MembershipRole.DOCTOR && role != MembershipRole.NURSE) {
             throw new AppointmentApiException(HttpStatus.FORBIDDEN, "Appointment access is not permitted");
         }
@@ -306,8 +309,7 @@ public class AppointmentService {
 
     private TenantContext requireTenant(BearerTokenFilter.AuthPrincipal actor) {
         TenantContext tenant = tenantContext.get();
-        if (actor == null || tenant == null || actor.hospitalId() == null
-                || tenant.accountId() != actor.userId() || tenant.hospitalId() != actor.hospitalId()) {
+        if (actor == null || tenant == null || !tenant.matches(actor.userId(), actor.hospitalId(), actor.role())) {
             throw new AppointmentApiException(HttpStatus.FORBIDDEN, "Active Hospital membership required");
         }
         return tenant;

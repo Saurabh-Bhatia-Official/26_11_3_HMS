@@ -56,7 +56,10 @@ public final class PharmacyDtos {
                                   String prescriptionUuid,
                                   @Pattern(regexp = "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
                                   String visitUuid,
-                                  Boolean counterSale, @NotEmpty List<@NotNull @Valid DispensingItemRequest> items) {}
+                                  Boolean counterSale,
+                                  @Pattern(regexp = "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+                                  String idempotencyKey,
+                                  @NotEmpty List<@NotNull @Valid DispensingItemRequest> items) {}
     public record DispensingItemResponse(long medicineId, String medicineName, long batchId, String batchNo,
                                          int quantity, long unitPricePaise, double taxRatePct, long totalPaise) {}
     public record DispensingResponse(long id, long patientId, Long prescriptionId, Long visitId,

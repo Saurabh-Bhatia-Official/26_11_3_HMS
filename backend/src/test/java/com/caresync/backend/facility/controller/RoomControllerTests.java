@@ -28,6 +28,8 @@ import com.caresync.backend.facility.entity.Room;
 import com.caresync.backend.facility.entity.Ward;
 import com.caresync.backend.facility.repository.RoomRepository;
 import com.caresync.backend.facility.repository.WardRepository;
+import com.caresync.backend.hospital.repository.HospitalRepository;
+import com.caresync.backend.membership.repository.HospitalMembershipRepository;
 import com.caresync.backend.security.AuthAccount;
 import com.caresync.backend.security.AuthAccountRepository;
 
@@ -37,6 +39,8 @@ import com.caresync.backend.security.AuthAccountRepository;
 })
 @AutoConfigureMockMvc
 class RoomControllerTests {
+    private static final long TEST_HOSPITAL_ID = FacilityControllerTestAccounts.HOSPITAL_A;
+    private static final long OTHER_HOSPITAL_ID = FacilityControllerTestAccounts.HOSPITAL_B;
 
     @Autowired
     private MockMvc mvc;
@@ -49,6 +53,12 @@ class RoomControllerTests {
 
     @Autowired
     private AuthAccountRepository accounts;
+
+    @Autowired
+    private HospitalRepository hospitals;
+
+    @Autowired
+    private HospitalMembershipRepository memberships;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -66,30 +76,15 @@ class RoomControllerTests {
     void setUp() {
         roomRepository.deleteAll();
         wardRepository.deleteAll();
+        memberships.deleteAll();
         accounts.deleteAll();
-
-        accounts.save(new AuthAccount(
-                "doctor42",
-                passwordEncoder.encode("TestPassword123!"),
-                "Doctor 42",
-                "DOCTOR",
-                42L
-        ));
-
-        accounts.save(new AuthAccount(
-                "doctor99",
-                passwordEncoder.encode("TestPassword123!"),
-                "Doctor 99",
-                "DOCTOR",
-                99L
-        ));
-
-        hospital42Token = createToken("doctor42", 42L);
-        hospital99Token = createToken("doctor99", 99L);
+        FacilityControllerTestAccounts.provision(accounts, hospitals, memberships, passwordEncoder);
+        hospital42Token = createToken("admin42", TEST_HOSPITAL_ID);
+        hospital99Token = createToken("admin99", OTHER_HOSPITAL_ID);
 
         hospital42Ward = wardRepository.saveAndFlush(
                 new Ward(
-                        42L,
+                        TEST_HOSPITAL_ID,
                         "General Ward",
                         "GEN-01",
                         "Hospital 42 ward"
@@ -98,7 +93,7 @@ class RoomControllerTests {
 
         hospital99Ward = wardRepository.saveAndFlush(
                 new Ward(
-                        99L,
+                        OTHER_HOSPITAL_ID,
                         "Private Ward",
                         "PVT-01",
                         "Hospital 99 ward"
@@ -152,8 +147,8 @@ class RoomControllerTests {
 
     @Test
     void userCanOnlySeeRoomsBelongingToTheirHospital() throws Exception {
-        createRoom(42L, hospital42Ward, "ROOM-101");
-        createRoom(99L, hospital99Ward, "ROOM-201");
+        createRoom(TEST_HOSPITAL_ID, hospital42Ward, "ROOM-101");
+        createRoom(OTHER_HOSPITAL_ID, hospital99Ward, "ROOM-201");
 
         mvc.perform(get("/api/v1/facilities/rooms")
                         .header("Authorization", hospital42Token))
@@ -164,8 +159,8 @@ class RoomControllerTests {
 
     @Test
     void userCanFilterRoomsByWard() throws Exception {
-        createRoom(42L, hospital42Ward, "ROOM-101");
-        createRoom(42L, hospital42Ward, "ROOM-102");
+        createRoom(TEST_HOSPITAL_ID, hospital42Ward, "ROOM-101");
+        createRoom(TEST_HOSPITAL_ID, hospital42Ward, "ROOM-102");
 
         mvc.perform(get("/api/v1/facilities/rooms")
                         .param("wardId", hospital42Ward.getId().toString())
@@ -177,7 +172,7 @@ class RoomControllerTests {
     @Test
     void userCannotAccessAnotherHospitalsRoom() throws Exception {
         Room room = createRoom(
-                99L,
+                OTHER_HOSPITAL_ID,
                 hospital99Ward,
                 "ROOM-201"
         );
@@ -190,7 +185,7 @@ class RoomControllerTests {
     @Test
     void authenticatedUserCanUpdateRoom() throws Exception {
         Room room = createRoom(
-                42L,
+                TEST_HOSPITAL_ID,
                 hospital42Ward,
                 "ROOM-101"
         );
@@ -216,7 +211,7 @@ class RoomControllerTests {
     @Test
     void authenticatedUserCanDeactivateRoom() throws Exception {
         Room room = createRoom(
-                42L,
+                TEST_HOSPITAL_ID,
                 hospital42Ward,
                 "ROOM-101"
         );
@@ -238,7 +233,7 @@ class RoomControllerTests {
     @Test
     void authenticatedUserCanActivateRoom() throws Exception {
         Room room = createRoom(
-                42L,
+                TEST_HOSPITAL_ID,
                 hospital42Ward,
                 "ROOM-101"
         );
@@ -263,7 +258,7 @@ class RoomControllerTests {
 
 @Test
 void userCannotUpdateAnotherHospitalsRoom() throws Exception {
-    Room room = createRoom(99L, hospital99Ward, "ROOM-201");
+    Room room = createRoom(OTHER_HOSPITAL_ID, hospital99Ward, "ROOM-201");
 
     mvc.perform(put("/api/v1/facilities/rooms/" + room.getId())
                     .header("Authorization", hospital42Token)
@@ -285,7 +280,7 @@ void userCannotUpdateAnotherHospitalsRoom() throws Exception {
 
 @Test
 void userCannotChangeStatusOfAnotherHospitalsRoom() throws Exception {
-    Room room = createRoom(99L, hospital99Ward, "ROOM-201");
+    Room room = createRoom(OTHER_HOSPITAL_ID, hospital99Ward, "ROOM-201");
 
     mvc.perform(patch("/api/v1/facilities/rooms/" + room.getId() + "/status")
                     .header("Authorization", hospital42Token)
@@ -321,7 +316,7 @@ void userCannotChangeStatusOfAnotherHospitalsRoom() throws Exception {
 
     @Test
     void duplicateRoomNumberInSameWardReturnsConflict() throws Exception {
-        createRoom(42L, hospital42Ward, "ROOM-101");
+        createRoom(TEST_HOSPITAL_ID, hospital42Ward, "ROOM-101");
 
         mvc.perform(post("/api/v1/facilities/rooms")
                         .header("Authorization", hospital42Token)

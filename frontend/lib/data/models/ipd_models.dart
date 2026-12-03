@@ -2,28 +2,6 @@ import 'dart:convert';
 
 /// Inpatient Admission model representing admitted patients, bed occupancy and care summary.
 class IpdAdmissionModel {
-  final int id;
-  final String uuid;
-  final String visitUuid;
-  final String patientName;
-  final String uhid;
-  final String ward;
-  final String bedNo;
-  final String doctorName;
-  final String admitDate;
-  final int days;
-  final String diagnosis;
-  final String status;
-  final int depositPaise;
-  final List<Map<String, dynamic>> notes;
-  final List<Map<String, dynamic>> medications;
-  final int patientId;
-  final int bedId;
-  final int admittingDoctorId;
-  final String dischargeDate;
-  final String dischargeSummary;
-  final String createdAt;
-  final String updatedAt;
 
   const IpdAdmissionModel({
     required this.id,
@@ -46,6 +24,7 @@ class IpdAdmissionModel {
     this.admittingDoctorId = 0,
     this.dischargeDate = '',
     this.dischargeSummary = '',
+    this.dischargeInfo = const {},
     this.createdAt = '',
     this.updatedAt = '',
   });
@@ -73,6 +52,14 @@ class IpdAdmissionModel {
       } catch (_) {}
     }
 
+    Map<String, dynamic> dischargeInfo = {};
+    final dischargeJson = map['discharge_info_json'] as String?;
+    if (dischargeJson != null && dischargeJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(dischargeJson);
+        if (decoded is Map) dischargeInfo = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
     return IpdAdmissionModel(
       id: map['id'] as int? ?? 0,
       uuid: map['uuid'] as String? ?? '',
@@ -92,8 +79,13 @@ class IpdAdmissionModel {
       patientId: map['patient_id'] as int? ?? 0,
       bedId: map['bed_id'] as int? ?? 0,
       admittingDoctorId: map['admitting_doctor_id'] as int? ?? 0,
-      dischargeDate: map['discharge_date'] as String? ?? '',
-      dischargeSummary: map['discharge_summary'] as String? ?? '',
+      dischargeDate: (dischargeInfo['dischargeDate']?.toString().isNotEmpty ?? false)
+          ? dischargeInfo['dischargeDate'].toString()
+          : map['discharge_date'] as String? ?? '',
+      dischargeSummary: (dischargeInfo['summary']?.toString().isNotEmpty ?? false)
+          ? dischargeInfo['summary'].toString()
+          : map['discharge_summary'] as String? ?? '',
+      dischargeInfo: dischargeInfo,
       createdAt: map['created_at'] as String? ?? '',
       updatedAt: map['updated_at'] as String? ?? '',
     );
@@ -101,6 +93,29 @@ class IpdAdmissionModel {
 
   factory IpdAdmissionModel.fromJson(String source) =>
       IpdAdmissionModel.fromMap(jsonDecode(source) as Map<String, dynamic>);
+  final int id;
+  final String uuid;
+  final String visitUuid;
+  final String patientName;
+  final String uhid;
+  final String ward;
+  final String bedNo;
+  final String doctorName;
+  final String admitDate;
+  final int days;
+  final String diagnosis;
+  final String status;
+  final int depositPaise;
+  final List<Map<String, dynamic>> notes;
+  final List<Map<String, dynamic>> medications;
+  final int patientId;
+  final int bedId;
+  final int admittingDoctorId;
+  final String dischargeDate;
+  final String dischargeSummary;
+  final Map<String, dynamic> dischargeInfo;
+  final String createdAt;
+  final String updatedAt;
 
   String get depositFormatted => '₹${(depositPaise / 100).toStringAsFixed(0)}';
 
@@ -129,6 +144,7 @@ class IpdAdmissionModel {
         'admitting_doctor_id': admittingDoctorId,
         'discharge_date': dischargeDate,
         'discharge_summary': dischargeSummary,
+        'discharge_info_json': jsonEncode(dischargeInfo),
         'created_at': createdAt,
         'updated_at': updatedAt,
       };
@@ -156,6 +172,7 @@ class IpdAdmissionModel {
     int? admittingDoctorId,
     String? dischargeDate,
     String? dischargeSummary,
+    Map<String, dynamic>? dischargeInfo,
     String? createdAt,
     String? updatedAt,
   }) {
@@ -180,9 +197,28 @@ class IpdAdmissionModel {
       admittingDoctorId: admittingDoctorId ?? this.admittingDoctorId,
       dischargeDate: dischargeDate ?? this.dischargeDate,
       dischargeSummary: dischargeSummary ?? this.dischargeSummary,
+      dischargeInfo: dischargeInfo ?? this.dischargeInfo,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
+  }
+
+  /// A read-only nurse-facing projection. Stored doctor/admin data is kept
+  /// intact for authorized users but restricted fields never enter the nurse
+  /// detail or print model.
+  IpdAdmissionModel nurseSafeView() {
+    final safe = <String, dynamic>{
+      for (final key in const ['dischargeDate', 'disposition', 'followUp'])
+        if (dischargeInfo.containsKey(key)) key: dischargeInfo[key],
+    };
+    if (dischargeInfo['treatments'] is List) {
+      safe['treatments'] = (dischargeInfo['treatments'] as List)
+          .whereType<Map>()
+          .where((item) => item['recordType']?.toString() == 'MEDICATION')
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+    }
+    return copyWith(dischargeInfo: safe, dischargeSummary: '');
   }
 
   @override

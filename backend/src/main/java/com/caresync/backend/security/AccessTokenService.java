@@ -77,6 +77,11 @@ public class AccessTokenService {
             Object name = jwt.getClaims().get("name");
             Object role = jwt.getClaims().get("role");
             Object sessionId = jwt.getClaims().get("sid");
+            Object hospitalUuid = jwt.getClaims().get("hospitalUuid");
+            Object membershipId = jwt.getClaims().get("membershipId");
+            boolean validTenantBinding = hospitalUuid == null && membershipId == null
+                    || hospitalUuid instanceof String hospitalValue && isUuid(hospitalValue)
+                    && membershipId instanceof String membershipValue && isUuid(membershipValue);
             boolean valid = jwt.getAudience().contains(AUDIENCE)
                     && subject instanceof String subjectValue && !subjectValue.isBlank()
                     && name instanceof String nameValue && !nameValue.isBlank()
@@ -84,6 +89,7 @@ public class AccessTokenService {
                     && isInteger(userId) && ((Number) userId).longValue() > 0
                     && isInteger(version) && ((Number) version).longValue() >= 0
                     && (hospital == null || isInteger(hospital) && ((Number) hospital).longValue() > 0)
+                    && validTenantBinding
                     && (sessionId == null || sessionId instanceof String id && isUuid(id))
                     && issued != null && expires != null && expires.isAfter(issued)
                     && Duration.between(issued, expires).compareTo(Duration.ofSeconds(LIFETIME_SECONDS)) <= 0
@@ -106,6 +112,11 @@ public class AccessTokenService {
     }
 
     public String issue(AuthAccount account, Long effectiveHospitalId, String sessionId) {
+        return issue(account, effectiveHospitalId, sessionId, null, null);
+    }
+
+    public String issue(AuthAccount account, Long effectiveHospitalId, String sessionId,
+                        java.util.UUID hospitalUuid, java.util.UUID membershipId) {
         Instant now = Instant.now();
         var claimsBuilder = org.springframework.security.oauth2.jwt.JwtClaimsSet.builder()
                 .issuer(ISSUER)
@@ -119,6 +130,8 @@ public class AccessTokenService {
                 .claim("ver", account.getTokenVersion());
         if (sessionId != null) claimsBuilder.claim("sid", sessionId);
         if (effectiveHospitalId != null) claimsBuilder.claim("hospitalId", effectiveHospitalId);
+        if (hospitalUuid != null) claimsBuilder.claim("hospitalUuid", hospitalUuid.toString());
+        if (membershipId != null) claimsBuilder.claim("membershipId", membershipId.toString());
         var claims = claimsBuilder.build();
         return encoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).type("JWT").build(), claims))
                 .getTokenValue();

@@ -31,6 +31,8 @@ import com.caresync.backend.facility.entity.Ward;
 import com.caresync.backend.facility.repository.BedRepository;
 import com.caresync.backend.facility.repository.RoomRepository;
 import com.caresync.backend.facility.repository.WardRepository;
+import com.caresync.backend.hospital.repository.HospitalRepository;
+import com.caresync.backend.membership.repository.HospitalMembershipRepository;
 import com.caresync.backend.security.AuthAccount;
 import com.caresync.backend.security.AuthAccountRepository;
 
@@ -40,6 +42,8 @@ import com.caresync.backend.security.AuthAccountRepository;
 })
 @AutoConfigureMockMvc
 class BedControllerTests {
+    private static final long TEST_HOSPITAL_ID = FacilityControllerTestAccounts.HOSPITAL_A;
+    private static final long OTHER_HOSPITAL_ID = FacilityControllerTestAccounts.HOSPITAL_B;
 
     @Autowired
     private MockMvc mvc;
@@ -55,6 +59,12 @@ class BedControllerTests {
 
     @Autowired
     private AuthAccountRepository accounts;
+
+    @Autowired
+    private HospitalRepository hospitals;
+
+    @Autowired
+    private HospitalMembershipRepository memberships;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -73,30 +83,15 @@ class BedControllerTests {
         bedRepository.deleteAll();
         roomRepository.deleteAll();
         wardRepository.deleteAll();
+        memberships.deleteAll();
         accounts.deleteAll();
-
-        accounts.save(new AuthAccount(
-                "doctor42",
-                passwordEncoder.encode("TestPassword123!"),
-                "Doctor 42",
-                "DOCTOR",
-                42L
-        ));
-
-        accounts.save(new AuthAccount(
-                "doctor99",
-                passwordEncoder.encode("TestPassword123!"),
-                "Doctor 99",
-                "DOCTOR",
-                99L
-        ));
-
-        hospital42Token = createToken("doctor42", 42L);
-        hospital99Token = createToken("doctor99", 99L);
+        FacilityControllerTestAccounts.provision(accounts, hospitals, memberships, passwordEncoder);
+        hospital42Token = createToken("admin42", TEST_HOSPITAL_ID);
+        hospital99Token = createToken("admin99", OTHER_HOSPITAL_ID);
 
         hospital42Ward = wardRepository.saveAndFlush(
                 new Ward(
-                        42L,
+                        TEST_HOSPITAL_ID,
                         "General Ward",
                         "GEN-01",
                         "Hospital 42 ward"
@@ -105,7 +100,7 @@ class BedControllerTests {
 
         hospital99Ward = wardRepository.saveAndFlush(
                 new Ward(
-                        99L,
+                        OTHER_HOSPITAL_ID,
                         "Private Ward",
                         "PVT-01",
                         "Hospital 99 ward"
@@ -157,7 +152,7 @@ class BedControllerTests {
     @Test
     void authenticatedUserCanCreateBed() throws Exception {
         Room room = createRoom(
-                42L,
+                TEST_HOSPITAL_ID,
                 hospital42Ward,
                 "ROOM-101"
         );
@@ -186,19 +181,19 @@ class BedControllerTests {
     @Test
     void userCanOnlySeeBedsBelongingToTheirHospital() throws Exception {
         Room room42 = createRoom(
-                42L,
+                TEST_HOSPITAL_ID,
                 hospital42Ward,
                 "ROOM-101"
         );
 
         Room room99 = createRoom(
-                99L,
+                OTHER_HOSPITAL_ID,
                 hospital99Ward,
                 "ROOM-201"
         );
 
-        createBed(42L, room42, "BED-01", BedStatus.AVAILABLE);
-        createBed(99L, room99, "BED-02", BedStatus.AVAILABLE);
+        createBed(TEST_HOSPITAL_ID, room42, "BED-01", BedStatus.AVAILABLE);
+        createBed(OTHER_HOSPITAL_ID, room99, "BED-02", BedStatus.AVAILABLE);
 
         mvc.perform(get("/api/v1/facilities/beds")
                         .header("Authorization", hospital42Token))
@@ -210,13 +205,13 @@ class BedControllerTests {
     @Test
     void userCanFilterBedsByWardRoomAndStatus() throws Exception {
         Room room = createRoom(
-                42L,
+                TEST_HOSPITAL_ID,
                 hospital42Ward,
                 "ROOM-101"
         );
 
-        createBed(42L, room, "BED-01", BedStatus.AVAILABLE);
-        createBed(42L, room, "BED-02", BedStatus.CLEANING);
+        createBed(TEST_HOSPITAL_ID, room, "BED-01", BedStatus.AVAILABLE);
+        createBed(TEST_HOSPITAL_ID, room, "BED-02", BedStatus.CLEANING);
 
         mvc.perform(get("/api/v1/facilities/beds")
                         .param("wardId", hospital42Ward.getId().toString())
@@ -232,13 +227,13 @@ class BedControllerTests {
     @Test
     void authenticatedUserCanGetBedById() throws Exception {
         Room room = createRoom(
-                42L,
+                TEST_HOSPITAL_ID,
                 hospital42Ward,
                 "ROOM-101"
         );
 
         Bed bed = createBed(
-                42L,
+                TEST_HOSPITAL_ID,
                 room,
                 "BED-01",
                 BedStatus.AVAILABLE
@@ -254,13 +249,13 @@ class BedControllerTests {
     @Test
     void userCannotAccessAnotherHospitalsBed() throws Exception {
         Room room = createRoom(
-                99L,
+                OTHER_HOSPITAL_ID,
                 hospital99Ward,
                 "ROOM-201"
         );
 
         Bed bed = createBed(
-                99L,
+                OTHER_HOSPITAL_ID,
                 room,
                 "BED-99",
                 BedStatus.AVAILABLE
@@ -274,13 +269,13 @@ class BedControllerTests {
     @Test
     void authenticatedUserCanUpdateBed() throws Exception {
         Room room = createRoom(
-                42L,
+                TEST_HOSPITAL_ID,
                 hospital42Ward,
                 "ROOM-101"
         );
 
         Bed bed = createBed(
-                42L,
+                TEST_HOSPITAL_ID,
                 room,
                 "BED-01",
                 BedStatus.AVAILABLE
@@ -306,13 +301,13 @@ class BedControllerTests {
     @Test
     void authenticatedUserCanUpdateBedStatus() throws Exception {
         Room room = createRoom(
-                42L,
+                TEST_HOSPITAL_ID,
                 hospital42Ward,
                 "ROOM-101"
         );
 
         Bed bed = createBed(
-                42L,
+                TEST_HOSPITAL_ID,
                 room,
                 "BED-01",
                 BedStatus.AVAILABLE
@@ -335,13 +330,13 @@ class BedControllerTests {
 
 @Test
 void userCannotUpdateAnotherHospitalsBed() throws Exception {
-    Room room99 = createRoom(99L, hospital99Ward, "ROOM-201");
+    Room room99 = createRoom(OTHER_HOSPITAL_ID, hospital99Ward, "ROOM-201");
 
     Bed bed = createBed(
-            99L, room99, "BED-99", BedStatus.AVAILABLE
+            OTHER_HOSPITAL_ID, room99, "BED-99", BedStatus.AVAILABLE
     );
 
-    Room room42 = createRoom(42L, hospital42Ward, "ROOM-101");
+    Room room42 = createRoom(TEST_HOSPITAL_ID, hospital42Ward, "ROOM-101");
 
     mvc.perform(put("/api/v1/facilities/beds/" + bed.getId())
                     .header("Authorization", hospital42Token)
@@ -365,10 +360,10 @@ void userCannotUpdateAnotherHospitalsBed() throws Exception {
 
 @Test
 void userCannotChangeStatusOfAnotherHospitalsBed() throws Exception {
-    Room room99 = createRoom(99L, hospital99Ward, "ROOM-201");
+    Room room99 = createRoom(OTHER_HOSPITAL_ID, hospital99Ward, "ROOM-201");
 
     Bed bed = createBed(
-            99L, room99, "BED-99", BedStatus.AVAILABLE
+            OTHER_HOSPITAL_ID, room99, "BED-99", BedStatus.AVAILABLE
     );
 
     mvc.perform(patch("/api/v1/facilities/beds/" + bed.getId() + "/status")
@@ -408,13 +403,13 @@ void userCannotChangeStatusOfAnotherHospitalsBed() throws Exception {
     @Test
     void duplicateBedNumberInSameRoomReturnsConflict() throws Exception {
         Room room = createRoom(
-                42L,
+                TEST_HOSPITAL_ID,
                 hospital42Ward,
                 "ROOM-101"
         );
 
         createBed(
-                42L,
+                TEST_HOSPITAL_ID,
                 room,
                 "BED-01",
                 BedStatus.AVAILABLE
@@ -453,7 +448,7 @@ void userCannotChangeStatusOfAnotherHospitalsBed() throws Exception {
     @Test
     void userCannotCreateBedInAnotherHospitalsRoom() throws Exception {
         Room room = createRoom(
-                99L,
+                OTHER_HOSPITAL_ID,
                 hospital99Ward,
                 "ROOM-201"
         );

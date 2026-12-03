@@ -6,6 +6,7 @@ class Patients extends Table {
   @override
   String get tableName => 'patients';
 
+  IntColumn get hospitalId => integer().nullable()();
   IntColumn get id => integer().autoIncrement()();
   TextColumn get uuid => text().withLength(min: 36, max: 36)();
   TextColumn get uhid => text().withLength(min: 1, max: 30)();
@@ -55,7 +56,6 @@ class Patients extends Table {
 
   BoolColumn get isDeleted => boolean().withDefault(const Constant(false))();
 
-  @override
   List<Index> get indexes => [
         Index('idx_patients_uhid', 'uhid'),
         Index('idx_patients_phone', 'phone'),

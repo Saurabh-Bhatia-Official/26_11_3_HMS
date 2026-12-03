@@ -82,16 +82,41 @@ public class VitalsService {
         return toResponse(vitalsRepository.saveAndFlush(vitals));
     }
 
+    @Transactional(readOnly = true)
+    public VitalsResponse getByUuid(UUID visitUuid, BearerTokenFilter.AuthPrincipal actor) {
+        TenantContext tenant=requireClinicalAccess(actor);
+        OpdVisit visit=opdVisitRepository.findByUuidAndHospitalUuid(visitUuid,tenant.hospitalUuid())
+                .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"OPD visit not found"));
+        return get(visit.getId(),actor);
+    }
+
+    @Transactional
+    public VitalsResponse putByUuid(UUID visitUuid, VitalsRequest request,
+            BearerTokenFilter.AuthPrincipal actor) {
+        TenantContext tenant=requireClinicalAccess(actor);
+        OpdVisit visit=opdVisitRepository.findByUuidAndHospitalUuid(visitUuid,tenant.hospitalUuid())
+                .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"OPD visit not found"));
+        validateRequest(request);
+        authorizeAssignedDoctor(visit,tenant);
+        Vitals vitals=vitalsRepository.findByVisitIdAndHospitalUuidAndDeletedFalse(visit.getId(),tenant.hospitalUuid())
+                .orElseGet(()->new Vitals(visit.getId(),tenant.hospitalUuid(),actor.userId(),
+                        request.bpSystolic(),request.bpDiastolic(),request.pulse(),request.temperatureC(),
+                        request.spo2(),request.weightKg(),request.heightCm(),request.notes()));
+        if(vitals.getId()!=null) vitals.update(request.bpSystolic(),request.bpDiastolic(),request.pulse(),
+                request.temperatureC(),request.spo2(),request.weightKg(),request.heightCm(),request.notes());
+        return toResponse(vitalsRepository.saveAndFlush(vitals));
+    }
+
     private TenantContext requireClinicalAccess(BearerTokenFilter.AuthPrincipal actor) {
         TenantContext tenant = tenantContextHolder.get();
-        if (actor == null || tenant == null || actor.hospitalId() == null
-                || tenant.accountId() != actor.userId()
-                || tenant.hospitalId() != actor.hospitalId()) {
+        if (actor == null || tenant == null
+                || !tenant.matches(actor.userId(), actor.hospitalId(), actor.role())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                     "Active Hospital membership required");
         }
         MembershipRole role = tenant.membershipRole();
         if (role != MembershipRole.HOSPITAL_SUPER_ADMIN
+                && role != MembershipRole.HOSPITAL_ADMIN
                 && role != MembershipRole.ADMIN
                 && role != MembershipRole.DOCTOR
                 && role != MembershipRole.NURSE) {

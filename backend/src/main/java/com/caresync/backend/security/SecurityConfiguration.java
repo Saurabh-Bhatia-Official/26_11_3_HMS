@@ -161,10 +161,10 @@ public class SecurityConfiguration {
                         ).permitAll()
 
                         // ==========================================
-                        // 3. AUTHENTICATED USER PROFILE
+                        // 3. AUTHENTICATED USER PROFILE & SYNC STATUS
                         // ==========================================
 
-                        .requestMatchers("/api/auth/me")
+                        .requestMatchers("/api/auth/me", "/api/sync/status")
                         .hasAnyAuthority(SecurityRole.allAuthorities())
 
                         // ==========================================
@@ -190,8 +190,11 @@ public class SecurityConfiguration {
                         .requestMatchers("/api/patients/**")
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN",
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN",
                                 "DOCTOR",
+                                "NURSE",
+                                "RECEPTIONIST",
                                 "LAB_TECHNICIAN",
                                 "PHARMACIST",
                                 "ACCOUNTS"
@@ -204,7 +207,8 @@ public class SecurityConfiguration {
                         .requestMatchers("/api/visits/**")
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN",
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN",
                                 "DOCTOR",
                                 "NURSE",
                                 "RECEPTIONIST",
@@ -218,12 +222,40 @@ public class SecurityConfiguration {
                         .requestMatchers("/api/admissions/**")
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN",
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN",
                                 "DOCTOR",
                                 "NURSE",
-                                "RECEPTIONIST",
-                                "ACCOUNTS"
+                                "RECEPTIONIST"
                         )
+
+                        // IPD authorization is operation-specific. The list/detail endpoints
+                        // return clinical data (including notes, treatments and discharge
+                        // summaries), so reception, accounts and platform roles are excluded.
+                        .requestMatchers(HttpMethod.POST, "/api/ipd/admissions")
+                        .hasAnyRole("ADMIN", "HOSPITAL_SUPER_ADMIN", "HOSPITAL_ADMIN", "DOCTOR")
+
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/ipd/admissions", "/api/ipd/admissions/*")
+                        .hasAnyRole("ADMIN", "HOSPITAL_SUPER_ADMIN", "HOSPITAL_ADMIN", "DOCTOR", "NURSE")
+
+                        .requestMatchers(HttpMethod.POST, "/api/ipd/admissions/*/transfers")
+                        .hasAnyRole("ADMIN", "HOSPITAL_SUPER_ADMIN", "HOSPITAL_ADMIN", "DOCTOR", "NURSE")
+
+                        .requestMatchers(HttpMethod.POST, "/api/ipd/admissions/*/nursing-notes")
+                        .hasAnyRole("ADMIN", "HOSPITAL_SUPER_ADMIN", "HOSPITAL_ADMIN", "DOCTOR", "NURSE")
+
+                        .requestMatchers(HttpMethod.POST, "/api/ipd/admissions/*/treatments")
+                        .hasAnyRole("ADMIN", "HOSPITAL_SUPER_ADMIN", "HOSPITAL_ADMIN", "DOCTOR", "NURSE")
+
+                        .requestMatchers(HttpMethod.POST, "/api/ipd/admissions/*/discharge")
+                        .hasAnyRole("ADMIN", "HOSPITAL_SUPER_ADMIN", "HOSPITAL_ADMIN", "DOCTOR")
+
+                        .requestMatchers(HttpMethod.POST, "/api/ipd/admissions/*/cancel")
+                        .hasAnyRole("ADMIN", "HOSPITAL_SUPER_ADMIN", "HOSPITAL_ADMIN", "DOCTOR")
+
+                        // Deny unlisted methods and paths even to other hospital roles.
+                        .requestMatchers("/api/ipd/**").denyAll()
 
                         // ==========================================
                         // 9. PRESCRIPTIONS
@@ -232,7 +264,8 @@ public class SecurityConfiguration {
                         .requestMatchers("/api/prescriptions/**")
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN",
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN",
                                 "DOCTOR"
                         )
 
@@ -243,7 +276,8 @@ public class SecurityConfiguration {
                         .requestMatchers("/api/staff/**")
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN"
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN"
                         )
 
                         // ==========================================
@@ -253,7 +287,8 @@ public class SecurityConfiguration {
                         .requestMatchers("/api/billing/**")
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN",
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN",
                                 "ACCOUNTS"
                         )
 
@@ -264,7 +299,8 @@ public class SecurityConfiguration {
                         .requestMatchers("/api/pharmacy/**")
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN",
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN",
                                 "PHARMACIST"
                         )
 
@@ -278,7 +314,8 @@ public class SecurityConfiguration {
                         )
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN",
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN",
                                 "LAB_TECHNICIAN",
                                 "DOCTOR"
                         )
@@ -286,7 +323,8 @@ public class SecurityConfiguration {
                         .requestMatchers("/api/lab/tests/**")
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN",
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN",
                                 "LAB_TECHNICIAN"
                         )
 
@@ -300,7 +338,8 @@ public class SecurityConfiguration {
                         )
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN",
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN",
                                 "LAB_TECHNICIAN",
                                 "DOCTOR"
                         )
@@ -311,14 +350,16 @@ public class SecurityConfiguration {
                         )
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN",
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN",
                                 "DOCTOR"
                         )
 
                         .requestMatchers("/api/lab/orders/**")
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN",
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN",
                                 "LAB_TECHNICIAN"
                         )
 
@@ -326,10 +367,14 @@ public class SecurityConfiguration {
                         // 15. REPORTS
                         // ==========================================
 
+                        .requestMatchers("/api/reports/dashboard/stats")
+                        .hasAnyRole("HOSPITAL_SUPER_ADMIN", "HOSPITAL_ADMIN", "ADMIN")
+
                         .requestMatchers("/api/reports/**")
                         .hasAnyRole(
                                 "ADMIN",
-                                "SUPER_ADMIN",
+                                "HOSPITAL_SUPER_ADMIN",
+                                "HOSPITAL_ADMIN",
                                 "ACCOUNTS"
                         )
 

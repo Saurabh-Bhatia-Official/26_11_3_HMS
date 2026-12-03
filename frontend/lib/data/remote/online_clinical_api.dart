@@ -26,7 +26,7 @@ class OnlineClinicalApi {
         _baseUri = baseUri ??
             Uri.parse(const String.fromEnvironment(
               'CARESYNC_API_BASE_URL',
-              defaultValue: 'http://localhost:8080',
+              defaultValue: 'http://localhost:12223',
             )),
         _accessToken = accessToken,
         _refreshAccessToken = refreshAccessToken;
@@ -155,6 +155,11 @@ class OnlineClinicalApi {
         'page': '$page',
         'size': '$size',
         if (active != null) 'active': '$active',
+      });
+
+  Future<Map<String, dynamic>> dashboardStats({String? date}) =>
+      _object('GET', '/api/reports/dashboard/stats', query: {
+        if (date != null) 'date': date,
       });
 
   Future<Map<String, dynamic>> department(String id) =>

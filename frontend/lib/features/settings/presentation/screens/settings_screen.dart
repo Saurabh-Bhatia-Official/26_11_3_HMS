@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
+import 'package:hospital_management/core/auth/online_hospital_session.dart';
+import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
@@ -61,6 +63,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   bool _enforceRbac = true;
 
   bool _isLoading = true;
+
+  int _requireActiveHospitalId() {
+    final hospitalSession = ref.read(onlineHospitalSessionProvider);
+
+    final profileHospitalId =
+        int.tryParse(hospitalSession.hospital?.hospitalId ?? '');
+    final userHospitalId = int.tryParse(hospitalSession.user?.hospitalId ?? '');
+
+    if (profileHospitalId != null &&
+        userHospitalId != null &&
+        profileHospitalId != userHospitalId) {
+      throw StateError(
+        'Authenticated hospital information does not match.',
+      );
+    }
+
+    final hospitalId = profileHospitalId ?? userHospitalId;
+    if (hospitalId == null || hospitalId <= 0) {
+      throw StateError('A valid hospital ID is required.');
+    }
+
+    return hospitalId;
+  }
 
   String get _normalizedCurrency {
     const allowed = ['₹', '\$', '€', '£'];
@@ -217,8 +242,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     if (prefix != null) _invoicePrefixController.text = prefix.value;
 
     final disclaimer = await dao.getSetting('invoice_disclaimer');
-    if (disclaimer != null)
+    if (disclaimer != null) {
       _invoiceDisclaimerController.text = disclaimer.value;
+    }
 
     final autoLock = await dao.getSetting('auto_lock_time');
     if (autoLock != null) _autoLockTime = autoLock.value;
@@ -296,14 +322,100 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     );
   }
 
-  void _exportCsv(String type) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-            'Exported $type to Documents/HMS_Exports_${DateTime.now().year}.csv'),
-        backgroundColor: Colors.teal.shade800,
-      ),
-    );
+  Future<void> _exportCsv(String type) async {
+    try {
+      final db = ref.read(appDatabaseProvider);
+      if (type.toLowerCase().contains('patient')) {
+        final hospitalId = _requireActiveHospitalId();
+        final patients = await db.patientsDao.getAllPatients(
+          hospitalId: hospitalId,
+        );
+        final rows = <List<dynamic>>[
+          [
+            'ID',
+            'UHID',
+            'Name',
+            'Gender',
+            'Age',
+            'Phone',
+            'Blood Group',
+            'Address',
+            'Emergency Contact',
+            'Registered At'
+          ],
+          for (final p in patients)
+            [
+              p.id,
+              p.uhid,
+              p.name,
+              p.gender ?? '',
+              p.ageYears ?? 0,
+              p.phone ?? '',
+              p.bloodGroup ?? '',
+              p.address ?? '',
+              p.emergencyContactName ?? '',
+              p.createdAt
+            ],
+        ];
+        await HmsPdfGenerator.exportCsvFile(
+          filename: 'CareSync_Patients_Directory_${DateTime.now().year}.csv',
+          rows: rows,
+        );
+      } else {
+        final invoices = await db.hmsDao.getAllInvoices();
+        final rows = <List<dynamic>>[
+          [
+            'Invoice No',
+            'Date',
+            'Patient Name',
+            'UHID',
+            'Bill Type',
+            'Subtotal (Paise)',
+            'Tax (Paise)',
+            'Total (Paise)',
+            'Paid (Paise)',
+            'Due (Paise)',
+            'Status',
+            'Payment Mode'
+          ],
+          for (final inv in invoices)
+            [
+              inv.invoiceNo,
+              inv.dateTime,
+              inv.patientName,
+              inv.uhid,
+              inv.billType,
+              inv.subtotalPaise,
+              inv.taxPaise,
+              inv.totalPaise,
+              inv.paidPaise,
+              inv.duePaise,
+              inv.status,
+              inv.paymentMode
+            ],
+        ];
+        await HmsPdfGenerator.exportCsvFile(
+          filename: 'CareSync_Revenue_Ledger_${DateTime.now().year}.csv',
+          rows: rows,
+        );
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Exported $type to CSV successfully!'),
+            backgroundColor: Colors.teal.shade800,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text('Failed to export $type: $e'),
+              backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 
   void _confirmClearAllData() {
@@ -599,8 +711,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                                 child: Text('£ (GBP - British Pound)')),
                           ],
                           onChanged: (val) {
-                            if (val != null)
+                            if (val != null) {
                               setState(() => _currencySymbol = val);
+                            }
                           },
                         ),
                       ),
@@ -1114,8 +1227,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                                     child: Text('Never (Disabled)')),
                               ],
                               onChanged: (v) {
-                                if (v != null)
+                                if (v != null) {
                                   setState(() => _autoLockTime = v);
+                                }
                               },
                             ),
                           ),
@@ -1353,17 +1467,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                     itemCount: users.length,
                     separatorBuilder: (_, __) => const Gap(10),
                     itemBuilder: (context, idx) {
-                      // allUsersProvider returns Map<String, dynamic>, so read
-                      // each user field using its map key rather than a model getter.
-                      final Map<String, dynamic> u =
-                          Map<String, dynamic>.from(users[idx] as Map);
-
-                      final userId = int.tryParse('${u['id'] ?? ''}') ?? 0;
-                      final username = (u['username'] ?? '').toString();
-                      final fullName = (u['fullName'] ?? '').toString();
-                      final role = (u['role'] ?? 'Staff').toString();
-                      final email = (u['email'] ?? '').toString();
-                      final hospitalName = u['hospitalName']?.toString();
+                      final user = users[idx];
+                      final userId = user.id;
+                      final username = user.username;
+                      final fullName = user.fullName;
+                      final role = user.role;
+                      final email = user.email;
+                      final hospitalName = user.hospitalName;
                       final isDemo = userId < 100;
                       final roleColor = _getRoleColor(role);
                       final displayName =
@@ -1588,8 +1698,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                           );
                         }).toList(),
                         onChanged: (val) {
-                          if (val != null)
+                          if (val != null) {
                             setDlgState(() => selectedHospital = val);
+                          }
                         },
                       ),
                       const Gap(12),
@@ -1616,8 +1727,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                               prefixIcon: Icon(Icons.person_outline),
                             ),
                             validator: (v) {
-                              if (v == null || v.trim().isEmpty)
+                              if (v == null || v.trim().isEmpty) {
                                 return 'Required';
+                              }
                               if (v.trim().contains(' ')) return 'No spaces';
                               return null;
                             },
@@ -1655,8 +1767,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                                   value: 'Staff', child: Text('Staff')),
                             ],
                             onChanged: (v) {
-                              if (v != null)
+                              if (v != null) {
                                 setDlgState(() => selectedRole = v);
+                              }
                             },
                           ),
                         ),

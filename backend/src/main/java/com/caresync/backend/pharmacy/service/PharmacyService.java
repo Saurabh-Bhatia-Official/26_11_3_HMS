@@ -4,15 +4,30 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 
 import com.caresync.backend.common.AccessContext;
 import com.caresync.backend.common.BusinessException;
+import com.caresync.backend.common.dto.PaginationRequest;
+import com.caresync.backend.common.dto.PaginationResponse;
+import com.caresync.backend.hospital.repository.HospitalRepository;
+import com.caresync.backend.membership.entity.MembershipRole;
 import com.caresync.backend.patient.entity.Patient;
 import com.caresync.backend.patient.repository.PatientRepository;
 import com.caresync.backend.pharmacy.dto.PharmacyDtos;
@@ -40,11 +55,12 @@ public class PharmacyService {
     private final DispensingRepository dispensings;
     private final PatientRepository patients;
     private final ReferenceService references;
+    private final HospitalRepository hospitals;
 
     public PharmacyService(AccessContext access, SupplierRepository suppliers, MedicineRepository medicines,
                            MedicineBatchRepository batches, StockAdjustmentRepository adjustments,
                            DispensingRepository dispensings, PatientRepository patients,
-                           ReferenceService references) {
+                           ReferenceService references, HospitalRepository hospitals) {
         this.access = access;
         this.suppliers = suppliers;
         this.medicines = medicines;
@@ -53,21 +69,25 @@ public class PharmacyService {
         this.dispensings = dispensings;
         this.patients = patients;
         this.references = references;
+        this.hospitals = hospitals;
     }
 
     @Transactional(readOnly = true)
     public List<PharmacyDtos.SupplierResponse> suppliers() {
+        requirePharmacyRole();
         return suppliers.findAllByHospitalIdAndDeletedFalseOrderByNameAsc(access.hospitalId())
                 .stream().map(PharmacyService::supplierResponse).toList();
     }
 
     public PharmacyDtos.SupplierResponse createSupplier(PharmacyDtos.SupplierRequest request) {
+        requirePharmacyRole();
         Supplier supplier = new Supplier(access.hospitalId(), request.name().trim(), request.contactPerson(),
                 request.phone(), request.email(), request.address(), request.gstNo());
         return supplierResponse(suppliers.save(supplier));
     }
 
     public PharmacyDtos.SupplierResponse updateSupplier(long id, PharmacyDtos.SupplierRequest request) {
+        requirePharmacyRole();
         Supplier supplier = suppliers.findByIdAndHospitalIdAndDeletedFalse(id, access.hospitalId())
                 .orElseThrow(() -> BusinessException.notFound("Supplier"));
         supplier.update(request.name().trim(), request.contactPerson(), request.phone(), request.email(),
@@ -77,43 +97,98 @@ public class PharmacyService {
 
     @Transactional(readOnly = true)
     public List<PharmacyDtos.MedicineResponse> medicines() {
+        requirePharmacyRole();
         long hospitalId = access.hospitalId();
         return medicines.findAllByHospitalIdAndDeletedFalseOrderByNameAsc(hospitalId)
                 .stream().map(medicine -> medicineResponse(medicine, stockFor(hospitalId, medicine.getId()))).toList();
     }
 
     public PharmacyDtos.MedicineResponse createMedicine(PharmacyDtos.MedicineRequest request) {
-        Medicine medicine = new Medicine(access.hospitalId(), request.name().trim(), request.genericName(),
+        requirePharmacyRole();
+        long hospitalId = access.hospitalId();
+        lockHospital(hospitalId);
+        ensureMedicineVariantAvailable(hospitalId, request, null);
+        Medicine medicine = new Medicine(hospitalId, request.name().trim(), request.genericName(),
                 request.form(), request.strength(), request.manufacturer(), request.category(), request.unit(),
                 request.taxRatePct(), request.reorderLevel(), request.hsnCode());
         return medicineResponse(medicines.save(medicine), 0);
     }
 
     public PharmacyDtos.MedicineResponse updateMedicine(long id, PharmacyDtos.MedicineRequest request) {
-        Medicine medicine = findMedicine(id);
+        requirePharmacyRole();
+        long hospitalId = access.hospitalId();
+        lockHospital(hospitalId);
+        Medicine medicine = medicines.findForUpdate(id, hospitalId)
+                .orElseThrow(() -> BusinessException.notFound("Medicine"));
+        ensureMedicineVariantAvailable(hospitalId, request, id);
         medicine.update(request.name().trim(), request.genericName(), request.form(), request.strength(),
                 request.manufacturer(), request.category(), request.unit(), request.taxRatePct(),
                 request.reorderLevel(), request.hsnCode());
         return medicineResponse(medicine, stockFor(access.hospitalId(), id));
     }
 
-    public void deleteMedicine(long id) { findMedicine(id).markDeleted(); }
+    public void deleteMedicine(long id) { requirePharmacyRole(); findMedicine(id).markDeleted(); }
+
+    @Transactional(readOnly = true)
+    public PharmacyDtos.MedicineResponse medicine(long id) {
+        requirePharmacyRole();
+        long hospitalId = access.hospitalId();
+        Medicine medicine = findMedicine(id);
+        return medicineResponse(medicine, stockFor(hospitalId, id));
+    }
+
+    @Transactional(readOnly = true)
+    public PaginationResponse<PharmacyDtos.MedicineResponse> pageMedicines(
+            String query, String category, PaginationRequest page) {
+        requirePharmacyRole();
+        String normalizedQuery = query == null || query.isBlank() ? null : query.trim();
+        String normalizedCategory = category == null || category.isBlank() ? null : category.trim();
+        Page<Medicine> result = medicines.searchHospitalMedicines(access.hospitalId(), normalizedQuery,
+                normalizedCategory, PageRequest.of(page.page(), page.size(),
+                        Sort.by(Sort.Order.asc("name"), Sort.Order.asc("id"))));
+        List<Long> ids = result.getContent().stream().map(Medicine::getId).toList();
+        List<MedicineBatch> pageBatches = ids.isEmpty() ? List.of()
+                : batches.findAllByHospitalIdAndMedicineIdInAndDeletedFalse(access.hospitalId(), ids);
+        Map<Long, Integer> stockByMedicine = new HashMap<>();
+        pageBatches.stream().filter(batch -> batch.isUnexpiredOn(LocalDate.now(ZoneOffset.UTC)))
+                .forEach(batch -> stockByMedicine.merge(batch.getMedicine().getId(),
+                        batch.getQuantityOnHand(), PharmacyService::sumStock));
+        List<PharmacyDtos.MedicineResponse> items = result.getContent().stream()
+                .map(medicine -> medicineResponse(medicine, stockByMedicine.getOrDefault(medicine.getId(), 0)))
+                .toList();
+        return PaginationResponse.of(items, page, result.getTotalElements());
+    }
 
     @Transactional(readOnly = true)
     public List<PharmacyDtos.BatchResponse> batches(long medicineId) {
+        requirePharmacyRole();
         findMedicine(medicineId);
         return batches.findAllByHospitalIdAndMedicineIdAndDeletedFalseOrderByExpiryDateAsc(access.hospitalId(), medicineId)
                 .stream().map(PharmacyService::batchResponse).toList();
     }
 
+    @Transactional(readOnly = true)
+    public PharmacyDtos.BatchResponse batch(long batchId) {
+        requirePharmacyRole();
+        MedicineBatch batch = batches.findByIdAndHospitalIdAndDeletedFalse(batchId, access.hospitalId())
+                .orElseThrow(() -> BusinessException.notFound("Medicine batch"));
+        return batchResponse(batch);
+    }
+
     public PharmacyDtos.BatchResponse receive(PharmacyDtos.ReceiveStockRequest request) {
+        requirePharmacyRole();
         long hospitalId = access.hospitalId();
         if (request.quantity() <= 0 || request.purchasePricePaise() < 0 || request.mrpPaise() < 0) {
             throw BusinessException.invalid("Stock quantity must be positive and prices cannot be negative");
         }
-        Medicine medicine = findMedicine(request.medicineId());
+        Medicine medicine = medicines.findForUpdate(request.medicineId(), hospitalId)
+                .orElseThrow(() -> BusinessException.notFound("Medicine"));
         if (!request.expiryDate().isAfter(LocalDate.now(ZoneOffset.UTC))) {
             throw BusinessException.invalid("Cannot receive an expired or expiring-today batch");
+        }
+        if (request.manufactureDate() != null && (request.manufactureDate().isAfter(LocalDate.now(ZoneOffset.UTC))
+                || !request.manufactureDate().isBefore(request.expiryDate()))) {
+            throw BusinessException.invalid("Manufacture date must be on or before today and before expiry");
         }
         Supplier supplier = request.supplierId() == null ? null : suppliers
                 .findByIdAndHospitalIdAndDeletedFalse(request.supplierId(), hospitalId)
@@ -127,12 +202,20 @@ public class PharmacyService {
             if (!batch.getExpiryDate().equals(request.expiryDate())) {
                 throw BusinessException.conflict("Batch expiry does not match the existing batch");
             }
-            batch.receive(request.quantity(), request.purchasePricePaise(), request.mrpPaise());
+            if (!java.util.Objects.equals(batch.getManufactureDate(), request.manufactureDate())) {
+                throw BusinessException.conflict("Batch manufacture date does not match the existing batch");
+            }
+            try {
+                batch.receive(request.quantity(), request.purchasePricePaise(), request.mrpPaise());
+            } catch (ArithmeticException exception) {
+                throw BusinessException.conflict("Batch quantity exceeds the supported inventory range");
+            }
         }
         return batchResponse(batches.save(batch));
     }
 
     public PharmacyDtos.AdjustmentResponse adjust(PharmacyDtos.AdjustmentRequest request) {
+        requirePharmacyRole();
         if (request.adjustmentQuantity() == 0) throw BusinessException.invalid("Adjustment quantity cannot be zero");
         MedicineBatch batch = batches.findForUpdate(request.batchId(), access.hospitalId())
                 .orElseThrow(() -> BusinessException.notFound("Medicine batch"));
@@ -148,12 +231,28 @@ public class PharmacyService {
 
     @Transactional(readOnly = true)
     public List<PharmacyDtos.AdjustmentResponse> adjustments() {
+        requirePharmacyRole();
         return adjustments.findAllByHospitalIdAndDeletedFalseOrderByCreatedAtDesc(access.hospitalId())
                 .stream().map(PharmacyService::adjustmentResponse).toList();
     }
 
     public PharmacyDtos.DispensingResponse dispense(PharmacyDtos.DispenseRequest request) {
+        requirePharmacyRole();
         long hospitalId = access.hospitalId();
+        UUID idempotencyKey = request.idempotencyKey() == null
+                ? null : UUID.fromString(request.idempotencyKey());
+        String requestHash = idempotencyKey == null ? null : requestHash(request);
+        if (idempotencyKey != null) {
+            lockHospital(hospitalId);
+            Dispensing prior = dispensings.findByHospitalIdAndIdempotencyKeyAndDeletedFalse(hospitalId,
+                    idempotencyKey).orElse(null);
+            if (prior != null) {
+                if (!requestHash.equals(prior.getRequestHash())) {
+                    throw BusinessException.conflict("Idempotency key was already used for a different dispensing request");
+                }
+                return dispensingResponse(prior);
+            }
+        }
         if (request.patientId() <= 0 || request.prescriptionId() != null && request.prescriptionId() <= 0
                 || request.visitId() != null && request.visitId() <= 0) {
             throw BusinessException.invalid("Patient, prescription, and visit identifiers must be positive");
@@ -176,7 +275,16 @@ public class PharmacyService {
             }
         }
 
+        Dispensing dispensing = new Dispensing(hospitalId, request.patientId(), prescriptionId,
+                visitId, access.userId(), Boolean.TRUE.equals(request.counterSale()), 0,
+                idempotencyKey, requestHash);
+        if (idempotencyKey != null) {
+            // Claim the hospital-scoped key before touching inventory; failure later rolls it back with stock.
+            dispensing = dispensings.saveAndFlush(dispensing);
+        }
+
         List<DispensedLine> lines = request.items().stream()
+                .sorted(Comparator.comparingLong(PharmacyDtos.DispensingItemRequest::medicineId))
                 .flatMap(item -> allocate(hospitalId, item).stream()).toList();
         long total;
         try {
@@ -185,8 +293,7 @@ public class PharmacyService {
             throw BusinessException.invalid("Dispensing total exceeds the supported amount");
         }
         if (total < 0) throw BusinessException.invalid("Dispensing total cannot be negative");
-        Dispensing dispensing = new Dispensing(hospitalId, request.patientId(), prescriptionId,
-                visitId, access.userId(), Boolean.TRUE.equals(request.counterSale()), total);
+        dispensing.setTotalAmountPaise(total);
         for (DispensedLine line : lines) {
             dispensing.addItem(new DispensingItem(line.medicine(), line.batch(), line.quantity(),
                     line.unitPricePaise(), line.taxRatePct(), line.totalPaise()));
@@ -196,12 +303,14 @@ public class PharmacyService {
 
     @Transactional(readOnly = true)
     public List<PharmacyDtos.DispensingResponse> dispensings() {
+        requirePharmacyRole();
         return dispensings.findAllByHospitalIdAndDeletedFalseOrderByCreatedAtDesc(access.hospitalId())
                 .stream().map(PharmacyService::dispensingResponse).toList();
     }
 
     private List<DispensedLine> allocate(long hospitalId, PharmacyDtos.DispensingItemRequest requested) {
-        Medicine medicine = findMedicine(requested.medicineId());
+        Medicine medicine = medicines.findForUpdate(requested.medicineId(), hospitalId)
+                .orElseThrow(() -> BusinessException.notFound("Medicine"));
         int remaining = requested.quantity();
         List<DispensedLine> allocations = new java.util.ArrayList<>();
         List<MedicineBatch> available = batches.findAvailableForUpdate(hospitalId, medicine.getId());
@@ -230,9 +339,68 @@ public class PharmacyService {
     }
 
     private int stockFor(long hospitalId, long medicineId) {
-        return batches.findAllByHospitalIdAndMedicineIdAndDeletedFalseOrderByExpiryDateAsc(hospitalId, medicineId)
-                .stream().filter(batch -> batch.isUnexpiredOn(LocalDate.now(ZoneOffset.UTC)))
-                .mapToInt(MedicineBatch::getQuantityOnHand).sum();
+        int total = 0;
+        for (MedicineBatch batch : batches.findAllByHospitalIdAndMedicineIdAndDeletedFalseOrderByExpiryDateAsc(
+                hospitalId, medicineId)) {
+            if (batch.isUnexpiredOn(LocalDate.now(ZoneOffset.UTC))) {
+                total = sumStock(total, batch.getQuantityOnHand());
+            }
+        }
+        return total;
+    }
+
+    private static int sumStock(int current, int addition) {
+        try {
+            return Math.addExact(current, addition);
+        } catch (ArithmeticException exception) {
+            throw BusinessException.conflict("Available inventory exceeds the supported quantity range");
+        }
+    }
+
+    private void requirePharmacyRole() {
+        access.requireAnyRole(MembershipRole.ADMIN, MembershipRole.HOSPITAL_SUPER_ADMIN,
+                MembershipRole.HOSPITAL_ADMIN, MembershipRole.PHARMACIST);
+    }
+
+    private void lockHospital(long hospitalId) {
+        hospitals.findByHospitalIdForUpdate(hospitalId)
+                .orElseThrow(() -> BusinessException.notFound("Hospital"));
+    }
+
+    private void ensureMedicineVariantAvailable(long hospitalId, PharmacyDtos.MedicineRequest request,
+                                                Long excludedMedicineId) {
+        String name = request.name().trim();
+        String strength = request.strength() == null ? "" : request.strength().trim();
+        boolean exists = excludedMedicineId == null
+                ? medicines.existsByHospitalIdAndNameIgnoreCaseAndFormIgnoreCaseAndStrengthIgnoreCaseAndDeletedFalse(
+                        hospitalId, name, request.form(), strength)
+                : medicines.existsByHospitalIdAndNameIgnoreCaseAndFormIgnoreCaseAndStrengthIgnoreCaseAndDeletedFalseAndIdNot(
+                        hospitalId, name, request.form(), strength, excludedMedicineId);
+        if (exists) throw BusinessException.conflict("Medicine with this name, form, and strength already exists");
+    }
+
+    private static String requestHash(PharmacyDtos.DispenseRequest request) {
+        StringBuilder canonical = new StringBuilder()
+                .append(request.patientId()).append('\n')
+                .append(request.prescriptionId()).append('\n')
+                .append(request.prescriptionUuid()).append('\n')
+                .append(request.visitId()).append('\n')
+                .append(request.visitUuid()).append('\n')
+                .append(Boolean.TRUE.equals(request.counterSale())).append('\n');
+        if (request.items() == null) {
+            canonical.append("null\n");
+        } else {
+            request.items().stream().sorted(Comparator.comparingLong(PharmacyDtos.DispensingItemRequest::medicineId)
+                            .thenComparingInt(PharmacyDtos.DispensingItemRequest::quantity))
+                    .forEach(item -> canonical.append(item.medicineId()).append(':')
+                            .append(item.quantity()).append('\n'));
+        }
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(canonical.toString().getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
+        }
     }
 
     private Medicine findMedicine(long id) {

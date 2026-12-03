@@ -27,7 +27,8 @@ import java.util.UUID;
         indexes = {
                 @Index(name = "ix_doctor_profile_hospital_active_name",
                         columnList = "hospital_uuid, active, specialization"),
-                @Index(name = "ix_doctor_profile_membership", columnList = "membership_id")
+                @Index(name = "ix_doctor_profile_membership", columnList = "membership_id"),
+                @Index(name = "ux_doctor_profile_hospital_staff", columnList = "hospital_uuid, staff_id", unique = true)
         })
 public class DoctorProfile {
     @Id
@@ -41,6 +42,10 @@ public class DoctorProfile {
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "membership_id", nullable = false, updatable = false)
     private HospitalMembership membership;
+
+    /** Explicitly verified legacy staff identity; nullable for existing profiles. */
+    @Column(name = "staff_id")
+    private Long staffId;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "department_uuid")
@@ -99,9 +104,18 @@ public class DoctorProfile {
         this.updatedAt = now;
     }
 
+    public void linkStaff(Long staffId, Instant now) {
+        if (this.staffId != null && !this.staffId.equals(staffId)) {
+            throw new IllegalStateException("A doctor profile staff mapping cannot be replaced");
+        }
+        this.staffId = staffId;
+        this.updatedAt = now;
+    }
+
     public UUID getId() { return id; }
     public Hospital getHospital() { return hospital; }
     public HospitalMembership getMembership() { return membership; }
+    public Long getStaffId() { return staffId; }
     public Department getDepartment() { return department; }
     public String getSpecialization() { return specialization; }
     public String getQualification() { return qualification; }

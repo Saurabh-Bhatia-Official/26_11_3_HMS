@@ -22,6 +22,9 @@ import com.caresync.backend.opd.dto.OpdVisitRequest;
 import com.caresync.backend.opd.dto.OpdVisitResponse;
 import com.caresync.backend.opd.entity.OpdVisitStatus;
 import com.caresync.backend.opd.service.OpdVisitService;
+import com.caresync.backend.opd.service.OpdConsultationService;
+import com.caresync.backend.opd.dto.OpdConsultationRequest;
+import com.caresync.backend.opd.dto.OpdConsultationResponse;
 import com.caresync.backend.security.BearerTokenFilter.AuthPrincipal;
 
 import jakarta.validation.Valid;
@@ -31,9 +34,35 @@ import jakarta.validation.Valid;
 public class OpdVisitController {
 
     private final OpdVisitService opdVisitService;
+    private final OpdConsultationService consultationService;
 
-    public OpdVisitController(OpdVisitService opdVisitService) {
+    public OpdVisitController(OpdVisitService opdVisitService, OpdConsultationService consultationService) {
         this.opdVisitService = opdVisitService;
+        this.consultationService = consultationService;
+    }
+
+    @GetMapping("/{visitId}/consultation")
+    public ResponseEntity<OpdConsultationResponse> getConsultation(@AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable Long visitId) {
+        return ResponseEntity.ok(consultationService.get(visitId, principal));
+    }
+
+    @org.springframework.web.bind.annotation.PutMapping("/{visitId}/consultation")
+    public ResponseEntity<OpdConsultationResponse> putConsultation(@AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable Long visitId, @Valid @RequestBody OpdConsultationRequest request) {
+        return ResponseEntity.ok(consultationService.put(visitId, request, principal));
+    }
+
+    @GetMapping("/by-uuid/{visitUuid}/consultation")
+    public ResponseEntity<OpdConsultationResponse> getConsultationByUuid(@AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable UUID visitUuid) {
+        return ResponseEntity.ok(consultationService.getByUuid(visitUuid, principal));
+    }
+
+    @org.springframework.web.bind.annotation.PutMapping("/by-uuid/{visitUuid}/consultation")
+    public ResponseEntity<OpdConsultationResponse> putConsultationByUuid(@AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable UUID visitUuid, @Valid @RequestBody OpdConsultationRequest request) {
+        return ResponseEntity.ok(consultationService.putByUuid(visitUuid, request, principal));
     }
 
     // Create an OPD visit (appointment check-in or walk-in)
@@ -119,6 +148,12 @@ public ResponseEntity<OpdVisitResponse> updateVisitStatus(
             )
     );
 }
+
+    @PatchMapping("/by-uuid/{visitUuid}/status")
+    public ResponseEntity<OpdVisitResponse> updateVisitStatusByUuid(@AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable UUID visitUuid,@RequestParam OpdVisitStatus status) {
+        return ResponseEntity.ok(opdVisitService.updateVisitStatusByUuid(visitUuid,status,principal));
+    }
 
     @GetMapping("/queue/doctor/by-uuid/{doctorUuid}")
 public ResponseEntity<List<OpdVisitResponse>> getDoctorQueueByUuid(
