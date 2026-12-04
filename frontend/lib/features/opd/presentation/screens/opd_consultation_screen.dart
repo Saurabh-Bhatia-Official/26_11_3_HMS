@@ -209,6 +209,118 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
     }
   }
 
+  Future<void> _showMedicineDialog({int? editIndex}) async {
+    final existing = editIndex != null
+        ? Map<String, String>.from(_medications[editIndex])
+        : <String, String>{};
+
+    final nameController = TextEditingController(text: existing['name'] ?? '');
+    final dosageController =
+        TextEditingController(text: existing['dosage'] ?? '');
+    final frequencyController =
+        TextEditingController(text: existing['frequency'] ?? '');
+    final durationController =
+        TextEditingController(text: existing['duration'] ?? '');
+    final instructionsController =
+        TextEditingController(text: existing['instructions'] ?? '');
+    final formKey = GlobalKey<FormState>();
+
+    try {
+      final result = await showDialog<Map<String, String>>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(
+            editIndex == null ? 'Add Custom Medicine' : 'Edit Medicine',
+          ),
+          content: SizedBox(
+            width: 450,
+            child: SingleChildScrollView(
+              child: Form(
+                key: formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _medicineInput('Medicine Name', nameController,
+                        required: true),
+                    _medicineInput('Dosage', dosageController, required: true),
+                    _medicineInput('Frequency', frequencyController,
+                        required: true),
+                    _medicineInput('Duration', durationController,
+                        required: true),
+                    _medicineInput('Instructions', instructionsController,
+                        maxLines: 2),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (!(formKey.currentState?.validate() ?? false)) return;
+                Navigator.pop(dialogContext, <String, String>{
+                  'name': nameController.text.trim(),
+                  'dosage': dosageController.text.trim(),
+                  'frequency': frequencyController.text.trim(),
+                  'duration': durationController.text.trim(),
+                  'instructions': instructionsController.text.trim(),
+                });
+              },
+              child: const Text('Save Medicine'),
+            ),
+          ],
+        ),
+      );
+
+      if (!mounted || result == null) return;
+
+      setState(() {
+        if (editIndex != null && editIndex < _medications.length) {
+          _medications[editIndex] = result;
+        } else {
+          _medications.add(result);
+        }
+      });
+    } finally {
+      nameController.dispose();
+      dosageController.dispose();
+      frequencyController.dispose();
+      durationController.dispose();
+      instructionsController.dispose();
+    }
+  }
+
+  Widget _medicineInput(
+    String label,
+    TextEditingController controller, {
+    bool required = false,
+    int maxLines = 1,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: TextFormField(
+        controller: controller,
+        maxLines: maxLines,
+        decoration: InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
+        ),
+        validator: required
+            ? (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Please enter $label';
+                }
+                return null;
+              }
+            : null,
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _complaintController.dispose();
@@ -266,8 +378,8 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
       );
       return;
     }
-    final hospitalKey =
-        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final hospitalKey = TenantScope.requireScopedHospitalKey(
+        ref.read(activeHospitalKeyProvider));
     final guard = TenantRequestGuard(hospitalKey);
     if (_loadedHospitalKey != null && _loadedHospitalKey != hospitalKey) {
       return;
@@ -331,12 +443,15 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
           'medications': updated.medications,
         };
         await db.hmsDao.enqueueSyncOperation(
-          operationId: '${visit.uuid}-consultation-$revision', resourceType: 'consultation',
-          method: 'PUT', path: '/api/v1/opd/visits/by-uuid/${visit.uuid}/consultation',
+          operationId: '${visit.uuid}-consultation-$revision',
+          resourceType: 'consultation',
+          method: 'PUT',
+          path: '/api/v1/opd/visits/by-uuid/${visit.uuid}/consultation',
           payloadJson: jsonEncode(consultation),
           hospitalKey: hospitalKey,
         );
-        final temperatureC = OpdRemoteApiClient.fahrenheitToCelsius(updated.temp);
+        final temperatureC =
+            OpdRemoteApiClient.fahrenheitToCelsius(updated.temp);
         final vitals = <String, dynamic>{
           'bpSystolic': int.tryParse(updated.bpSys),
           'bpDiastolic': int.tryParse(updated.bpDia),
@@ -348,15 +463,20 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
         };
         if (vitals.values.any((value) => value != null)) {
           await db.hmsDao.enqueueSyncOperation(
-            operationId: '${visit.uuid}-vitals-$revision', resourceType: 'vitals',
-            method: 'PUT', path: '/api/v1/opd/visits/by-uuid/${visit.uuid}/vitals',
+            operationId: '${visit.uuid}-vitals-$revision',
+            resourceType: 'vitals',
+            method: 'PUT',
+            path: '/api/v1/opd/visits/by-uuid/${visit.uuid}/vitals',
             payloadJson: jsonEncode(vitals),
             hospitalKey: hospitalKey,
           );
         }
         await db.hmsDao.enqueueSyncOperation(
-          operationId: '${visit.uuid}-status-$revision', resourceType: 'visit-status',
-          method: 'PATCH', path: '/api/v1/opd/visits/by-uuid/${visit.uuid}/status?status=COMPLETED',
+          operationId: '${visit.uuid}-status-$revision',
+          resourceType: 'visit-status',
+          method: 'PATCH',
+          path:
+              '/api/v1/opd/visits/by-uuid/${visit.uuid}/status?status=COMPLETED',
           payloadJson: jsonEncode(<String, dynamic>{}),
           hospitalKey: hospitalKey,
         );
@@ -364,7 +484,8 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
         final errors = await ref.read(hmsSyncServiceProvider).syncPending();
         if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
         if (errors.isNotEmpty && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errors.first)));
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(errors.first)));
         }
       }
     }
@@ -786,16 +907,7 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
                                               ?.copyWith(
                                                   fontWeight: FontWeight.bold)),
                                       TextButton.icon(
-                                        onPressed: () {
-                                          _addMedicineIfNotPresent(
-                                            'Tab. Pantoprazole 40mg',
-                                            '1 Tablet',
-                                            'Once daily (OD)',
-                                            '10 days',
-                                            'Take before breakfast',
-                                          );
-                                          setState(() {});
-                                        },
+                                        onPressed: () => _showMedicineDialog(),
                                         icon: const Icon(Icons.add, size: 16),
                                         label: const Text('Add Custom'),
                                       ),
@@ -895,13 +1007,27 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
                                           subtitle: Text(
                                               '${m["dosage"]} • ${m["frequency"]} • ${m["duration"]}\n${m["instructions"]}'),
                                           isThreeLine: true,
-                                          trailing: IconButton(
-                                            icon: const Icon(
-                                                Icons.delete_outline,
-                                                size: 18),
-                                            tooltip: 'Remove',
-                                            onPressed: () => setState(() =>
-                                                _medications.removeAt(idx)),
+                                          trailing: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              IconButton(
+                                                icon: const Icon(
+                                                    Icons.edit_outlined,
+                                                    size: 18),
+                                                tooltip: 'Edit medicine',
+                                                onPressed: () =>
+                                                    _showMedicineDialog(
+                                                        editIndex: idx),
+                                              ),
+                                              IconButton(
+                                                icon: const Icon(
+                                                    Icons.delete_outline,
+                                                    size: 18),
+                                                tooltip: 'Remove',
+                                                onPressed: () => setState(() =>
+                                                    _medications.removeAt(idx)),
+                                              ),
+                                            ],
                                           ),
                                         );
                                       },
