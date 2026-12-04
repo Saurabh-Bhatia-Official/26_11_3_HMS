@@ -428,7 +428,8 @@ class _AppShellState extends ConsumerState<AppShell> {
     );
   }
 
-  void _showSyncDialog(BuildContext context, WidgetRef ref, SyncStatusInfo status) {
+  void _showSyncDialog(
+      BuildContext context, WidgetRef ref, SyncStatusInfo status) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -459,7 +460,8 @@ class _AppShellState extends ConsumerState<AppShell> {
                     Expanded(
                       child: Text(
                         'Local SQLite (Drift) ⇄ Cloud PostgreSQL\nAutomatic Two-Way Synchronization (Active)',
-                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                        style: TextStyle(
+                            fontWeight: FontWeight.w600, fontSize: 13),
                       ),
                     ),
                   ],
@@ -474,7 +476,8 @@ class _AppShellState extends ConsumerState<AppShell> {
                     status.isConfigured
                         ? 'Automatic Two-Way (12s + on-save)'
                         : 'Offline Local SQLite (Auto-sync when online)',
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w600, fontSize: 12),
                   ),
                 ],
               ),
@@ -488,7 +491,8 @@ class _AppShellState extends ConsumerState<AppShell> {
                       status.backendPeerConnected
                           ? '${status.backendPrimaryDb} ⇄ ${status.backendPeerDb}'
                           : '${status.backendPrimaryDb} (peer ${status.backendPeerDb ?? "none"})',
-                      style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w500, fontSize: 12),
                     ),
                   ],
                 ),
@@ -499,16 +503,21 @@ class _AppShellState extends ConsumerState<AppShell> {
                 children: [
                   const Text('Pending Local Mutations:'),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
-                      color: status.pendingCount > 0 ? Colors.amber.shade100 : Colors.green.shade100,
+                      color: status.pendingCount > 0
+                          ? Colors.amber.shade100
+                          : Colors.green.shade100,
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
                       '${status.pendingCount} records',
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        color: status.pendingCount > 0 ? Colors.amber.shade900 : Colors.green.shade900,
+                        color: status.pendingCount > 0
+                            ? Colors.amber.shade900
+                            : Colors.green.shade900,
                       ),
                     ),
                   ),
@@ -520,16 +529,21 @@ class _AppShellState extends ConsumerState<AppShell> {
                 children: [
                   const Text('Failed Sync Operations:'),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
-                      color: status.failedCount > 0 ? Colors.red.shade100 : Colors.grey.shade100,
+                      color: status.failedCount > 0
+                          ? Colors.red.shade100
+                          : Colors.grey.shade100,
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
                       '${status.failedCount} records',
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        color: status.failedCount > 0 ? Colors.red.shade900 : Colors.grey.shade700,
+                        color: status.failedCount > 0
+                            ? Colors.red.shade900
+                            : Colors.grey.shade700,
                       ),
                     ),
                   ),
@@ -541,8 +555,11 @@ class _AppShellState extends ConsumerState<AppShell> {
                 children: [
                   const Text('Last Synchronized:'),
                   Text(
-                    status.lastSyncedAt != null && status.lastSyncedAt!.isNotEmpty
-                        ? status.lastSyncedAt!.replaceFirst('T', ' ').substring(0, 19)
+                    status.lastSyncedAt != null &&
+                            status.lastSyncedAt!.isNotEmpty
+                        ? status.lastSyncedAt!
+                            .replaceFirst('T', ' ')
+                            .substring(0, 19)
                         : 'Never',
                     style: const TextStyle(fontWeight: FontWeight.w500),
                   ),
@@ -560,12 +577,14 @@ class _AppShellState extends ConsumerState<AppShell> {
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.error_outline, size: 18, color: Colors.red),
+                      const Icon(Icons.error_outline,
+                          size: 18, color: Colors.red),
                       const Gap(8),
                       Expanded(
                         child: Text(
                           status.lastError!,
-                          style: TextStyle(fontSize: 12, color: Colors.red.shade800),
+                          style: TextStyle(
+                              fontSize: 12, color: Colors.red.shade800),
                         ),
                       ),
                     ],
@@ -654,141 +673,141 @@ class _AppShellState extends ConsumerState<AppShell> {
           ),
           actions: [
             // Super Admin Multi-Hospital Switcher
-            if (user?.role.toLowerCase().contains('super') ?? false)
-              Consumer(
-                builder: (context, ref, _) {
-                  final activeHosp = ref.watch(activeHospitalProvider);
-                  final allHospAsync = ref.watch(allHospitalsProvider);
-                  final hospitals = allHospAsync.value ?? [];
+            // if (user?.role.toLowerCase().contains('super') ?? false)
+            //   Consumer(
+            //     builder: (context, ref, _) {
+            //       final activeHosp = ref.watch(activeHospitalProvider);
+            //       final allHospAsync = ref.watch(allHospitalsProvider);
+            //       final hospitals = allHospAsync.value ?? [];
 
-                  return PopupMenuButton<String>(
-                    tooltip: 'Active Hospital (Super Admin Multi-Hospital)',
-                    offset: const Offset(0, 48),
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(
-                          horizontal: 4, vertical: 8),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: colorScheme.secondaryContainer
-                            .withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                            color:
-                                colorScheme.secondary.withValues(alpha: 0.3)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.domain_rounded,
-                              size: 16,
-                              color: colorScheme.onSecondaryContainer),
-                          const Gap(6),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 160),
-                            child: Text(
-                              activeHosp?.name ?? hospitalName,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                color: colorScheme.onSecondaryContainer,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const Gap(4),
-                          Icon(Icons.arrow_drop_down,
-                              size: 18,
-                              color: colorScheme.onSecondaryContainer),
-                        ],
-                      ),
-                    ),
-                    itemBuilder: (ctx) => [
-                      const PopupMenuItem<String>(
-                        enabled: false,
-                        child: Text(
-                          'SUPER ADMIN • MULTI-HOSPITAL',
-                          style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.grey),
-                        ),
-                      ),
-                      const PopupMenuDivider(),
-                      for (final h in hospitals)
-                        PopupMenuItem<String>(
-                          value: 'switch_${h.id}',
-                          child: Row(
-                            children: [
-                              Icon(
-                                h.id == activeHosp?.id
-                                    ? Icons.check_circle
-                                    : Icons.business_outlined,
-                                size: 16,
-                                color: h.id == activeHosp?.id
-                                    ? Colors.green
-                                    : Colors.grey,
-                              ),
-                              const Gap(8),
-                              Expanded(
-                                child: Text(
-                                  '${h.name} (${h.code})',
-                                  style: TextStyle(
-                                    fontWeight: h.id == activeHosp?.id
-                                        ? FontWeight.bold
-                                        : FontWeight.normal,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      const PopupMenuDivider(),
-                      const PopupMenuItem<String>(
-                        value: 'add_hospital',
-                        child: Row(
-                          children: [
-                            Icon(Icons.add_business_outlined,
-                                size: 16, color: Colors.blue),
-                            Gap(8),
-                            Text('Add New Hospital / Branch',
-                                style: TextStyle(
-                                    color: Colors.blue,
-                                    fontWeight: FontWeight.bold)),
-                          ],
-                        ),
-                      ),
-                    ],
-                    onSelected: (val) async {
-                      if (val == 'add_hospital') {
-                        _showAddHospitalDialog(context);
-                      } else if (val.startsWith('switch_')) {
-                        final id =
-                            int.tryParse(val.replaceFirst('switch_', ''));
-                        if (id != null) {
-                          final target =
-                              hospitals.firstWhere((h) => h.id == id);
-                          final switched = await authenticateAndSwitchHospital(
-                            context: context,
-                            ref: ref,
-                            hospital: target,
-                          );
-                          if (switched && context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                    'Switched to ${target.name} (${target.code})'),
-                                duration: const Duration(seconds: 2),
-                              ),
-                            );
-                          }
-                        }
-                      }
-                    },
-                  );
-                },
-              ),
+            //       return PopupMenuButton<String>(
+            //         tooltip: 'Active Hospital (Super Admin Multi-Hospital)',
+            //         offset: const Offset(0, 48),
+            //         child: Container(
+            //           margin: const EdgeInsets.symmetric(
+            //               horizontal: 4, vertical: 8),
+            //           padding: const EdgeInsets.symmetric(
+            //               horizontal: 10, vertical: 6),
+            //           decoration: BoxDecoration(
+            //             color: colorScheme.secondaryContainer
+            //                 .withValues(alpha: 0.7),
+            //             borderRadius: BorderRadius.circular(8),
+            //             border: Border.all(
+            //                 color:
+            //                     colorScheme.secondary.withValues(alpha: 0.3)),
+            //           ),
+            //           child: Row(
+            //             mainAxisSize: MainAxisSize.min,
+            //             children: [
+            //               Icon(Icons.domain_rounded,
+            //                   size: 16,
+            //                   color: colorScheme.onSecondaryContainer),
+            //               const Gap(6),
+            //               ConstrainedBox(
+            //                 constraints: const BoxConstraints(maxWidth: 160),
+            //                 child: Text(
+            //                   activeHosp?.name ?? hospitalName,
+            //                   style: TextStyle(
+            //                     fontSize: 12,
+            //                     fontWeight: FontWeight.bold,
+            //                     color: colorScheme.onSecondaryContainer,
+            //                   ),
+            //                   overflow: TextOverflow.ellipsis,
+            //                 ),
+            //               ),
+            //               const Gap(4),
+            //               Icon(Icons.arrow_drop_down,
+            //                   size: 18,
+            //                   color: colorScheme.onSecondaryContainer),
+            //             ],
+            //           ),
+            //         ),
+            //         itemBuilder: (ctx) => [
+            //           const PopupMenuItem<String>(
+            //             enabled: false,
+            //             child: Text(
+            //               'SUPER ADMIN • MULTI-HOSPITAL',
+            //               style: TextStyle(
+            //                   fontSize: 10,
+            //                   fontWeight: FontWeight.bold,
+            //                   color: Colors.grey),
+            //             ),
+            //           ),
+            //           const PopupMenuDivider(),
+            //           for (final h in hospitals)
+            //             PopupMenuItem<String>(
+            //               value: 'switch_${h.id}',
+            //               child: Row(
+            //                 children: [
+            //                   Icon(
+            //                     h.id == activeHosp?.id
+            //                         ? Icons.check_circle
+            //                         : Icons.business_outlined,
+            //                     size: 16,
+            //                     color: h.id == activeHosp?.id
+            //                         ? Colors.green
+            //                         : Colors.grey,
+            //                   ),
+            //                   const Gap(8),
+            //                   Expanded(
+            //                     child: Text(
+            //                       '${h.name} (${h.code})',
+            //                       style: TextStyle(
+            //                         fontWeight: h.id == activeHosp?.id
+            //                             ? FontWeight.bold
+            //                             : FontWeight.normal,
+            //                         fontSize: 13,
+            //                       ),
+            //                     ),
+            //                   ),
+            //                 ],
+            //               ),
+            //             ),
+            //           const PopupMenuDivider(),
+            //           const PopupMenuItem<String>(
+            //             value: 'add_hospital',
+            //             child: Row(
+            //               children: [
+            //                 Icon(Icons.add_business_outlined,
+            //                     size: 16, color: Colors.blue),
+            //                 Gap(8),
+            //                 Text('Add New Hospital / Branch',
+            //                     style: TextStyle(
+            //                         color: Colors.blue,
+            //                         fontWeight: FontWeight.bold)),
+            //               ],
+            //             ),
+            //           ),
+            //         ],
+            //         onSelected: (val) async {
+            //           if (val == 'add_hospital') {
+            //             _showAddHospitalDialog(context);
+            //           } else if (val.startsWith('switch_')) {
+            //             final id =
+            //                 int.tryParse(val.replaceFirst('switch_', ''));
+            //             if (id != null) {
+            //               final target =
+            //                   hospitals.firstWhere((h) => h.id == id);
+            //               final switched = await authenticateAndSwitchHospital(
+            //                 context: context,
+            //                 ref: ref,
+            //                 hospital: target,
+            //               );
+            //               if (switched && context.mounted) {
+            //                 ScaffoldMessenger.of(context).showSnackBar(
+            //                   SnackBar(
+            //                     content: Text(
+            //                         'Switched to ${target.name} (${target.code})'),
+            //                     duration: const Duration(seconds: 2),
+            //                   ),
+            //                 );
+            //               }
+            //             }
+            //           }
+            //         },
+            //       );
+            //     },
+            //   ),
 
             // Quick Search Dialog
             IconButton(
@@ -993,12 +1012,15 @@ class _AppShellState extends ConsumerState<AppShell> {
                     borderRadius: BorderRadius.circular(20),
                     onTap: () => _showSyncDialog(context, ref, status),
                     child: Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      margin: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 10),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
                         color: badgeColor.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: badgeColor.withValues(alpha: 0.4)),
+                        border: Border.all(
+                            color: badgeColor.withValues(alpha: 0.4)),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,

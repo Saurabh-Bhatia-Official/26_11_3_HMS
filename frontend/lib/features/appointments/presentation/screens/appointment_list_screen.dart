@@ -3,12 +3,12 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
-import 'package:hospital_management/core/auth/online_hospital_session.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/database/app_database.dart';
@@ -31,6 +31,19 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
   String _doctorFilter = 'All Doctors';
   String _specializationFilter = 'All Specializations';
 
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() {
+          _doctorFilter = 'All Doctors';
+          _specializationFilter = 'All Specializations';
+        });
+      }
+    });
+  }
+
   String _doctorLabel(AppointmentModel item) {
     final doctorName = item.doctorName.trim();
     final department = item.department.trim();
@@ -43,8 +56,13 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
   }
 
   Future<void> _updateStatus(AppointmentModel item, String newStatus) async {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     final db = ref.read(appDatabaseProvider);
-    await db.hmsDao.updateAppointmentStatus(item.id, newStatus);
+    await db.hmsDao
+        .updateAppointmentStatus(item.id, newStatus, hospitalKey: hospitalKey);
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
     ref.invalidate(appointmentsListProvider);
     ref.invalidate(dashboardStatsProvider);
     if (mounted) {
@@ -60,6 +78,9 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
   }
 
   void _confirmDeleteAppointment(AppointmentModel item) {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -74,8 +95,18 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
             style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
             onPressed: () async {
               Navigator.pop(ctx);
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               final db = ref.read(appDatabaseProvider);
-              await db.hmsDao.deleteAppointment(item.id, item.patientName);
+              await db.hmsDao.deleteAppointment(
+                item.id,
+                item.patientName,
+                hospitalKey: hospitalKey,
+              );
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               ref.invalidate(appointmentsListProvider);
               ref.invalidate(dashboardStatsProvider);
               if (mounted) {
@@ -97,6 +128,8 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
 
   Future<void> _printAppointment(AppointmentModel item) async {
     try {
+      final hospitalName =
+          ref.read(hospitalNameProvider).value ?? 'CareSync Hospital';
       final pdf = pw.Document();
 
       pdf.addPage(
@@ -107,7 +140,7 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
               crossAxisAlignment: pw.CrossAxisAlignment.center,
               children: [
                 pw.Text(
-                  'CareSync Central Hospital',
+                  hospitalName,
                   style: const pw.TextStyle(
                     fontSize: 20,
                     fontWeight: pw.FontWeight.bold,
@@ -211,64 +244,49 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
     }
 
     final isResuming = status == 'in consultation';
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     try {
       final db = ref.read(appDatabaseProvider);
-      final visitId = await db.hmsDao.startOpdForAppointment(item);
-      if (ref.read(sessionProvider).user?.isRemote ?? false) {
-        final visit = await db.hmsDao.getOpdVisitById(visitId);
-
-        // Get the currently authenticated hospital.
-        final hospitalSession = ref.read(onlineHospitalSessionProvider);
-
-        final profileHospitalId =
-            int.tryParse(hospitalSession.hospital?.hospitalId ?? '');
-
-        final userHospitalId =
-            int.tryParse(hospitalSession.user?.hospitalId ?? '');
-
-        if (profileHospitalId != null &&
-            userHospitalId != null &&
-            profileHospitalId != userHospitalId) {
-          throw const BackendApiException(
-            'Authenticated hospital information does not match.',
-          );
-        }
-
-        final hospitalId = profileHospitalId ?? userHospitalId;
-
-        if (hospitalId == null || hospitalId <= 0) {
-          throw const BackendApiException(
-            'A valid hospital ID is required.',
-          );
-        }
-
-        // Fetch the patient only from the authenticated hospital.
-        final patient = await db.patientsDao.findPatientByUhid(
-          item.uhid,
-          hospitalId: hospitalId,
-        );
-
+      final visitId = await db.hmsDao.startOpdForAppointment(
+        item,
+        hospitalKey: hospitalKey,
+      );
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+      final isRemoteUser = ref.read(sessionProvider).user?.isRemote ?? false;
+      final isHospitalRemote =
+          isRemoteUser && !hospitalKey.startsWith('local_id:');
+      if (isHospitalRemote) {
+        final visit =
+            await db.hmsDao.getOpdVisitById(visitId, hospitalKey: hospitalKey);
+        final patient = await db.patientsDao
+            .findPatientByUhid(item.uhid, hospitalKey: hospitalKey);
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
         if (visit == null || patient == null) {
           throw const BackendApiException(
-            'The patient must be synced before this visit can be synced.',
-          );
+              'The patient must be synced before this visit can be synced.');
         }
         final api = ref.read(backendApiClientProvider);
         final doctorPage = await api.get('/api/v1/doctors', query: {
-          'active': 'true',
-          'page': '0',
-          'size': '100',
+          'active': 'true', 'page': '0', 'size': '100',
         });
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+          throw const TenantContextException(
+              'Hospital context changed while syncing OPD start.');
+        }
         final doctorItems = doctorPage is Map ? doctorPage['items'] : null;
         final doctorMatches = doctorItems is List
-            ? doctorItems
-                .whereType<Map>()
-                .where((d) =>
-                    d['displayName']?.toString().trim().toLowerCase() ==
+            ? doctorItems.whereType<Map>().where((d) {
+                final map = Map<String, dynamic>.from(d);
+                if (!TenantScope.snapshotMatchesHospitalKey(map, hospitalKey)) {
+                  return false;
+                }
+                return map['displayName']?.toString().trim().toLowerCase() ==
                         item.doctorName.trim().toLowerCase() &&
-                    d['departmentName']?.toString().trim().toLowerCase() ==
-                        item.department.trim().toLowerCase())
-                .toList()
+                    map['departmentName']?.toString().trim().toLowerCase() ==
+                        item.department.trim().toLowerCase();
+              }).toList()
             : <Map>[];
         if (doctorMatches.length != 1) {
           throw const BackendApiException(
@@ -280,15 +298,22 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
         final appointments = await api.get('/api/v1/appointments', query: {
           'patientUuid': patient.uuid,
           'doctorUuid': doctor['id'].toString(),
-          'page': '0',
-          'size': '100',
+          'page': '0', 'size': '100',
         });
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+          throw const TenantContextException(
+              'Hospital context changed while syncing OPD start.');
+        }
         final appointmentItems =
             appointments is Map ? appointments['items'] : null;
         final matchingAppointments = appointmentItems is List
             ? appointmentItems.whereType<Map>().where((a) {
+                final map = Map<String, dynamic>.from(a);
+                if (!TenantScope.snapshotMatchesHospitalKey(map, hospitalKey)) {
+                  return false;
+                }
                 final startsAt =
-                    DateTime.tryParse(a['startsAt']?.toString() ?? '')
+                    DateTime.tryParse(map['startsAt']?.toString() ?? '')
                         ?.toLocal();
                 return startsAt != null &&
                     visitDay != null &&
@@ -296,7 +321,7 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
                     startsAt.month == visitDay.month &&
                     startsAt.day == visitDay.day &&
                     const {'SCHEDULED', 'CONFIRMED', 'CHECKED_IN'}
-                        .contains(a['status']);
+                        .contains(map['status']);
               }).toList()
             : <Map>[];
         if (matchingAppointments.length > 1) {
@@ -316,17 +341,19 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
             'uuid': visit.uuid,
             if (appointmentUuid == null) 'patientUuid': patient.uuid,
             if (appointmentUuid == null) 'doctorUuid': doctor['id'],
-            if (appointmentUuid == null)
-              'departmentUuid': doctor['departmentId'],
+            if (appointmentUuid == null) 'departmentUuid': doctor['departmentId'],
             if (appointmentUuid != null) 'appointmentUuid': appointmentUuid,
-            'visitDate':
-                (visitDay ?? DateTime.now()).toIso8601String().substring(0, 10),
+            'visitDate': (visitDay ?? DateTime.now()).toIso8601String().substring(0, 10),
             'localVisitId': visitId,
           }),
+          hospitalKey: hospitalKey,
         );
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
         final errors = await ref.read(hmsSyncServiceProvider).syncPending();
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
         if (errors.isNotEmpty) throw BackendApiException(errors.first);
       }
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
       ref.invalidate(opdQueueProvider);
       ref.invalidate(appointmentsListProvider);
       ref.invalidate(dashboardStatsProvider);

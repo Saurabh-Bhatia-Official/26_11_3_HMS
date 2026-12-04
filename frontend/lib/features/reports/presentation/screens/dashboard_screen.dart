@@ -2,18 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
-import 'package:hospital_management/core/auth/session_service.dart';
+import 'package:hospital_management/core/cache/tenant_cache.dart';
 import 'package:hospital_management/core/permissions/permission_service.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
-import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/hms_providers.dart'
+    as hms_providers;
+import 'package:hospital_management/core/providers/hms_providers.dart'
+    hide dashboardStatsProvider;
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/kpi_card.dart';
 import 'package:hospital_management/core/widgets/section_header.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
-import 'package:hospital_management/data/database/app_database.dart';
-import 'package:hospital_management/data/remote/backend_api_client.dart';
-import 'package:hospital_management/data/remote/hms_remote_repository.dart';
 
 class DashboardStats {
   const DashboardStats({
@@ -45,52 +46,40 @@ class DashboardStats {
   double get bedOccupancyRate => totalBeds == 0 ? 0.0 : bedOccupancyPercentage;
 }
 
+const _emptyDashboardStats = DashboardStats(
+  todayOpdPatients: 0,
+  todayOpdVisits: 0,
+  todayAppointments: 0,
+  currentAdmissions: 0,
+  todayRevenuePaise: 0,
+  availableBeds: 0,
+  totalBeds: 0,
+  occupiedBeds: 0,
+  bedOccupancyPercentage: 0.0,
+  pendingLabOrders: 0,
+  lowStockMedicines: 0,
+);
+
 final dashboardStatsProvider = FutureProvider<DashboardStats>((ref) async {
-  final db = ref.watch(appDatabaseProvider);
+  final hospitalKey = ref.watch(activeHospitalKeyProvider);
+  if (!TenantScope.isScopedHospitalKey(hospitalKey)) {
+    return _emptyDashboardStats;
+  }
+  final scopedKey = hospitalKey!.trim();
+  final guard = TenantLiveGuard(ref, scopedKey);
   final today = DateTime.now().toIso8601String().substring(0, 10);
 
-  if (ref.watch(backendApiClientProvider).isConfigured &&
-      (ref.watch(sessionProvider).user?.isHospitalScopedRemote ?? false)) {
-    try {
-      final remote =
-          await HmsRemoteRepository(ref.read(backendApiClientProvider))
-              .dashboardStats(date: today);
-      final bedOcc = (remote['bedOccupancy'] as Map<String, dynamic>?) ?? {};
-      final totalB = (bedOcc['totalBeds'] as num?)?.toInt() ?? 0;
-      final occB = (bedOcc['occupiedBeds'] as num?)?.toInt() ?? 0;
-      final availB =
-          (bedOcc['availableBeds'] as num?)?.toInt() ?? (totalB - occB);
-      final occPct = (bedOcc['occupancyPercentage'] as num?)?.toDouble() ??
-          (totalB > 0 ? (occB / totalB) * 100.0 : 0.0);
-
-      return DashboardStats(
-        todayOpdPatients: (remote['todayOpdPatients'] as num?)?.toInt() ?? 0,
-        todayOpdVisits: (remote['todayOpdVisits'] as num?)?.toInt() ?? 0,
-        todayAppointments: (remote['todayAppointments'] as num?)?.toInt() ?? 0,
-        currentAdmissions: (remote['currentAdmissions'] as num?)?.toInt() ?? 0,
-        todayRevenuePaise: (remote['todayRevenuePaise'] as num?)?.toInt() ?? 0,
-        availableBeds: availB,
-        totalBeds: totalB,
-        occupiedBeds: occB,
-        bedOccupancyPercentage: occPct,
-        pendingLabOrders: (remote['pendingLabTests'] as num?)?.toInt() ?? 0,
-        lowStockMedicines: (remote['lowStockMedicines'] as num?)?.toInt() ?? 0,
-      );
-    } on BackendConnectionException {
-      // Local dashboard totals remain available when the backend is offline.
-    } catch (_) {
-      // Fall through to local database
-    }
-  }
-
-  final data = await db.hmsDao.getDashboardStats(targetDate: today);
+  final data = await ref.watch(hms_providers.dashboardStatsProvider.future);
+  guard.assertStillActive(
+    'Discarded stale dashboard stats after hospital switch.',
+  );
   final totalB = (data['totalBeds'] as num?)?.toInt() ?? 0;
   final occB = (data['occupiedBeds'] as num?)?.toInt() ?? 0;
   final availB = (data['availableBeds'] as num?)?.toInt() ?? (totalB - occB);
   final occPct = (data['occupancyPercentage'] as num?)?.toDouble() ??
       (totalB > 0 ? (occB / totalB) * 100.0 : 0.0);
 
-  return DashboardStats(
+  final stats = DashboardStats(
     todayOpdPatients: (data['todayOpdPatients'] as num?)?.toInt() ?? 0,
     todayOpdVisits: (data['todayOpdVisits'] as num?)?.toInt() ?? 0,
     todayAppointments: (data['todayAppointments'] as num?)?.toInt() ?? 0,
@@ -103,6 +92,13 @@ final dashboardStatsProvider = FutureProvider<DashboardStats>((ref) async {
     pendingLabOrders: (data['pendingLabOrders'] as num?)?.toInt() ?? 0,
     lowStockMedicines: (data['lowStockMedicines'] as num?)?.toInt() ?? 0,
   );
+  ref.read(tenantCacheCoordinatorProvider).dataCache.putIfCurrent(
+        expectedHospitalKey: scopedKey,
+        currentHospitalKey: guard.readLatestHospitalKey(),
+        key: 'screen_dashboard_stats:$today',
+        value: stats,
+      );
+  return stats;
 });
 
 class DashboardScreen extends ConsumerWidget {
@@ -129,7 +125,10 @@ class DashboardScreen extends ConsumerWidget {
               '₹${(stats.todayRevenuePaise / 100).toStringAsFixed(0)}';
 
           return RefreshIndicator(
-            onRefresh: () => ref.refresh(dashboardStatsProvider.future),
+            onRefresh: () {
+              ref.invalidate(hms_providers.dashboardStatsProvider);
+              return ref.refresh(dashboardStatsProvider.future);
+            },
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(24),
               child: Column(

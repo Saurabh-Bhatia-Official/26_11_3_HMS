@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 
@@ -15,6 +16,16 @@ class OpdQueueScreen extends ConsumerStatefulWidget {
 
 class _OpdQueueScreenState extends ConsumerState<OpdQueueScreen> {
   String _selectedDoctor = 'All Consultants';
+
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() => _selectedDoctor = 'All Consultants');
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {

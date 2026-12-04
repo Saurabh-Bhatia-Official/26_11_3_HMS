@@ -214,6 +214,8 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
                 );
                 await db.hmsDao.updateHospital(updated);
                 ref.invalidate(allHospitalsProvider);
+                ref.invalidate(hospitalNameProvider);
+                ref.invalidate(hospitalInfoProvider);
                 if (mounted) {
                   Navigator.pop(ctx);
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -308,6 +310,8 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
               final db = ref.read(appDatabaseProvider);
               await db.hmsDao.deleteHospital(hospital.id, hospital.name);
               ref.invalidate(allHospitalsProvider);
+              ref.invalidate(hospitalNameProvider);
+              ref.invalidate(hospitalInfoProvider);
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(

@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/lab_models.dart';
 import 'package:hospital_management/features/patients/patients_provider.dart';
@@ -21,6 +22,20 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
   String _selectedStatusFilter = 'All';
   String _searchQuery = '';
   final _searchController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() {
+          _selectedStatusFilter = 'All';
+          _searchQuery = '';
+          _searchController.clear();
+        });
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -551,6 +566,9 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                   child: const Text('Cancel')),
               FilledButton.icon(
                 onPressed: () async {
+                  final hospitalKey = TenantScope.requireScopedHospitalKey(
+                      ref.read(activeHospitalKeyProvider));
+                  final guard = TenantRequestGuard(hospitalKey);
                   Navigator.pop(ctx);
                   final db = ref.read(appDatabaseProvider);
                   final timeStr = 'Today, ${TimeOfDay.now().format(context)}';
@@ -576,7 +594,11 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                     parameters: clonedParams,
                   );
 
-                  await db.hmsDao.insertLabOrder(newOrder);
+                  await db.hmsDao
+                      .insertLabOrder(newOrder, hospitalKey: hospitalKey);
+                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                    return;
+                  }
                   ref.invalidate(labOrdersListProvider);
                   ref.invalidate(dashboardStatsProvider);
 
@@ -606,9 +628,17 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
   }
 
   Future<void> _updateOrderStatus(LabOrderModel item, String newStatus) async {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     final db = ref.read(appDatabaseProvider);
-    await db.hmsDao
-        .updateLabOrderResults(item.orderNo, item.parameters, newStatus);
+    await db.hmsDao.updateLabOrderResults(
+      item.orderNo,
+      item.parameters,
+      newStatus,
+      hospitalKey: hospitalKey,
+    );
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
     ref.invalidate(labOrdersListProvider);
     ref.invalidate(labOrderDetailProvider(item.orderNo));
     ref.invalidate(dashboardStatsProvider);
@@ -622,6 +652,9 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
   }
 
   void _confirmDeleteLabOrder(LabOrderModel item) {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -636,8 +669,18 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
             style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
             onPressed: () async {
               Navigator.pop(ctx);
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               final db = ref.read(appDatabaseProvider);
-              await db.hmsDao.deleteLabOrder(item.orderNo, item.testName);
+              await db.hmsDao.deleteLabOrder(
+                item.orderNo,
+                item.testName,
+                hospitalKey: hospitalKey,
+              );
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               ref.invalidate(labOrdersListProvider);
               ref.invalidate(dashboardStatsProvider);
               if (mounted) {

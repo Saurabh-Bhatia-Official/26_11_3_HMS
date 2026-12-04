@@ -13,6 +13,7 @@ void main() {
     setUp(() async {
       db = AppDatabase.forTesting(NativeDatabase.memory());
       await db.open();
+      db.activeHospitalKeyResolver = () => 'local_id:1';
     });
 
     tearDown(() async {

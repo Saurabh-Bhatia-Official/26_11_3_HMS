@@ -8,6 +8,7 @@ import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
@@ -52,6 +53,41 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
 
   // Prescriptions list
   final List<Map<String, String>> _medications = [];
+
+  String? _loadedHospitalKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadedHospitalKey = ref.read(activeHospitalKeyProvider);
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() {
+          _loadedHospitalKey = next;
+          _initialized = false;
+          _patientName = '';
+          _uhid = '';
+          _doctorName = '';
+          _department = '';
+          _ageGender = '';
+          _tokenNo = '';
+          _complaintController.clear();
+          _historyController.clear();
+          _examController.clear();
+          _diagnosisController.clear();
+          _adviceController.clear();
+          _bpSysController.clear();
+          _bpDiaController.clear();
+          _pulseController.clear();
+          _tempController.clear();
+          _spo2Controller.clear();
+          _weightController.clear();
+          _heightController.clear();
+          _medications.clear();
+        });
+      }
+    });
+  }
 
   void _initFromVisit(OpdVisitModel? v) {
     if (v != null) {
@@ -230,8 +266,28 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
       );
       return;
     }
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
+    if (_loadedHospitalKey != null && _loadedHospitalKey != hospitalKey) {
+      return;
+    }
     final db = ref.read(appDatabaseProvider);
     final visitId = int.tryParse(widget.visitId) ?? 1;
+
+    final existingVisit =
+        await db.hmsDao.getOpdVisitById(visitId, hospitalKey: hospitalKey);
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+    if (existingVisit == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('OPD visit not found in active hospital.'),
+          ),
+        );
+      }
+      return;
+    }
 
     final updated = OpdVisitModel(
       id: visitId,
@@ -257,9 +313,13 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
       medications: _medications,
     );
 
-    await db.hmsDao.updateOpdVisit(updated);
-    if (ref.read(sessionProvider).user?.isRemote ?? false) {
-      final visit = await db.hmsDao.getOpdVisitById(visitId);
+    await db.hmsDao.updateOpdVisit(updated, hospitalKey: hospitalKey);
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+    final isRemoteUser = ref.read(sessionProvider).user?.isRemote ?? false;
+    if (isRemoteUser && !hospitalKey.startsWith('local_id:')) {
+      final visit =
+          await db.hmsDao.getOpdVisitById(visitId, hospitalKey: hospitalKey);
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
       if (visit != null) {
         final revision = DateTime.now().toUtc().microsecondsSinceEpoch;
         final consultation = <String, dynamic>{
@@ -274,6 +334,7 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
           operationId: '${visit.uuid}-consultation-$revision', resourceType: 'consultation',
           method: 'PUT', path: '/api/v1/opd/visits/by-uuid/${visit.uuid}/consultation',
           payloadJson: jsonEncode(consultation),
+          hospitalKey: hospitalKey,
         );
         final temperatureC = OpdRemoteApiClient.fahrenheitToCelsius(updated.temp);
         final vitals = <String, dynamic>{
@@ -290,19 +351,24 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
             operationId: '${visit.uuid}-vitals-$revision', resourceType: 'vitals',
             method: 'PUT', path: '/api/v1/opd/visits/by-uuid/${visit.uuid}/vitals',
             payloadJson: jsonEncode(vitals),
+            hospitalKey: hospitalKey,
           );
         }
         await db.hmsDao.enqueueSyncOperation(
           operationId: '${visit.uuid}-status-$revision', resourceType: 'visit-status',
           method: 'PATCH', path: '/api/v1/opd/visits/by-uuid/${visit.uuid}/status?status=COMPLETED',
           payloadJson: jsonEncode(<String, dynamic>{}),
+          hospitalKey: hospitalKey,
         );
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
         final errors = await ref.read(hmsSyncServiceProvider).syncPending();
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
         if (errors.isNotEmpty && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errors.first)));
         }
       }
     }
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
     ref.invalidate(opdQueueProvider);
     ref.invalidate(opdVisitDetailProvider(visitId));
     ref.invalidate(dashboardStatsProvider);
@@ -337,7 +403,23 @@ class _OpdConsultationScreenState extends ConsumerState<OpdConsultationScreen> {
         body: Center(child: Text('Error loading consultation: $e')),
       ),
       data: (visit) {
+        if (visit == null) {
+          return Scaffold(
+            backgroundColor: colorScheme.surfaceContainerLowest,
+            appBar: AppBar(
+              title: const Text('Doctor Consultation'),
+              leading: IconButton(
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () => context.go(AppRoutes.opd),
+              ),
+            ),
+            body: const Center(
+              child: Text('OPD consultation record not found.'),
+            ),
+          );
+        }
         if (!_initialized) {
+          _loadedHospitalKey = ref.read(activeHospitalKeyProvider);
           _initFromVisit(visit);
         }
 

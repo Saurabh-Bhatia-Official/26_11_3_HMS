@@ -2,11 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
-import 'package:hospital_management/core/auth/online_hospital_session.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/theme/theme_provider.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 
@@ -64,29 +64,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
 
   bool _isLoading = true;
 
-  int _requireActiveHospitalId() {
-    final hospitalSession = ref.read(onlineHospitalSessionProvider);
-
-    final profileHospitalId =
-        int.tryParse(hospitalSession.hospital?.hospitalId ?? '');
-    final userHospitalId = int.tryParse(hospitalSession.user?.hospitalId ?? '');
-
-    if (profileHospitalId != null &&
-        userHospitalId != null &&
-        profileHospitalId != userHospitalId) {
-      throw StateError(
-        'Authenticated hospital information does not match.',
-      );
-    }
-
-    final hospitalId = profileHospitalId ?? userHospitalId;
-    if (hospitalId == null || hospitalId <= 0) {
-      throw StateError('A valid hospital ID is required.');
-    }
-
-    return hospitalId;
-  }
-
   String get _normalizedCurrency {
     const allowed = ['₹', '\$', '€', '£'];
     return allowed.contains(_currencySymbol) ? _currencySymbol : '₹';
@@ -137,7 +114,44 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     super.initState();
     _tabController = TabController(length: 7, vsync: this);
     _nameController.text = ref.read(hospitalNameNotifierProvider);
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(_resetHospitalSettingFields);
+        _nameController.text = ref.read(hospitalNameNotifierProvider);
+        _loadPersistedSettings();
+      }
+    });
     _loadPersistedSettings();
+  }
+
+  void _resetHospitalSettingFields() {
+    _isLoading = true;
+    _taglineController.clear();
+    _addressController.clear();
+    _phoneController.clear();
+    _emergencyController.clear();
+    _emailController.clear();
+    _websiteController.clear();
+    _regNoController.clear();
+    _gstController.clear();
+    _currencySymbol = '₹';
+    _uhidPrefix = 'UHID-';
+    _opdFeeController.clear();
+    _specialistFeeController.clear();
+    _followupDaysController.clear();
+    _emergencySurchargeController.clear();
+    _slotDuration = '15 minutes';
+    _autoBedCleaning = true;
+    _mandatoryDeposit = true;
+    _inpatientDepositController.clear();
+    _bedTariffCutoff = '12:00 PM (Noon)';
+    _visitingHoursController.clear();
+    _lowStockThresholdController.clear();
+    _nearExpiryDaysController.clear();
+    _enforceFefo = true;
+    _taxRate = '0% (Exempt)';
+    _invoicePrefixController.text = 'INV-';
+    _invoiceDisclaimerController.clear();
   }
 
   @override
@@ -166,141 +180,178 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   }
 
   Future<void> _loadPersistedSettings() async {
+    final activeKey = ref.read(activeHospitalKeyProvider);
+    if (!TenantScope.isScopedHospitalKey(activeKey)) {
+      if (mounted) setState(() => _isLoading = false);
+      return;
+    }
+    final hospitalKey = TenantScope.requireScopedHospitalKey(activeKey);
+    final guard = TenantRequestGuard(hospitalKey);
     final db = ref.read(appDatabaseProvider);
     final dao = db.settingsDao;
 
-    final tagline = await dao.getSetting('tagline');
-    if (tagline != null) _taglineController.text = tagline.value;
+    final hospName =
+        await dao.getSetting('hospital_name', hospitalKey: hospitalKey);
+    final tagline = await dao.getSetting('tagline', hospitalKey: hospitalKey);
+    final address = await dao.getSetting('address', hospitalKey: hospitalKey);
+    final phone = await dao.getSetting('phone', hospitalKey: hospitalKey);
+    final emergency =
+        await dao.getSetting('emergency_phone', hospitalKey: hospitalKey);
+    final email = await dao.getSetting('email', hospitalKey: hospitalKey);
+    final website = await dao.getSetting('website', hospitalKey: hospitalKey);
+    final regNo = await dao.getSetting('reg_no', hospitalKey: hospitalKey);
+    final gstNo = await dao.getSetting('gst_no', hospitalKey: hospitalKey);
+    final currency =
+        await dao.getSetting('currency_symbol', hospitalKey: hospitalKey);
+    final uhidPref =
+        await dao.getSetting('uhid_prefix', hospitalKey: hospitalKey);
+    final opdFee = await dao.getSetting('opd_fee', hospitalKey: hospitalKey);
+    final specFee =
+        await dao.getSetting('specialist_fee', hospitalKey: hospitalKey);
+    final followup =
+        await dao.getSetting('followup_days', hospitalKey: hospitalKey);
+    final surcharge =
+        await dao.getSetting('emergency_surcharge', hospitalKey: hospitalKey);
+    final slot =
+        await dao.getSetting('slot_duration', hospitalKey: hospitalKey);
+    final autoClean =
+        await dao.getSetting('auto_bed_cleaning', hospitalKey: hospitalKey);
+    final deposit =
+        await dao.getSetting('inpatient_deposit', hospitalKey: hospitalKey);
+    final cutoff =
+        await dao.getSetting('bed_tariff_cutoff', hospitalKey: hospitalKey);
+    final visiting =
+        await dao.getSetting('visiting_hours', hospitalKey: hospitalKey);
+    final lowStock =
+        await dao.getSetting('low_stock_threshold', hospitalKey: hospitalKey);
+    final expiry =
+        await dao.getSetting('near_expiry_days', hospitalKey: hospitalKey);
+    final fefo =
+        await dao.getSetting('enforce_fefo', hospitalKey: hospitalKey);
+    final tax = await dao.getSetting('tax_rate', hospitalKey: hospitalKey);
+    final prefix =
+        await dao.getSetting('invoice_prefix', hospitalKey: hospitalKey);
+    final disclaimer =
+        await dao.getSetting('invoice_disclaimer', hospitalKey: hospitalKey);
+    final autoLock = await dao.getSetting('auto_lock_time');
 
-    final address = await dao.getSetting('address');
-    if (address != null) _addressController.text = address.value;
-
-    final phone = await dao.getSetting('phone');
-    if (phone != null) _phoneController.text = phone.value;
-
-    final emergency = await dao.getSetting('emergency_phone');
-    if (emergency != null) _emergencyController.text = emergency.value;
-
-    final email = await dao.getSetting('email');
-    if (email != null) _emailController.text = email.value;
-
-    final website = await dao.getSetting('website');
-    if (website != null) _websiteController.text = website.value;
-
-    final regNo = await dao.getSetting('reg_no');
-    if (regNo != null) _regNoController.text = regNo.value;
-
-    final gstNo = await dao.getSetting('gst_no');
-    if (gstNo != null) _gstController.text = gstNo.value;
-
-    final currency = await dao.getSetting('currency_symbol');
-    if (currency != null) _currencySymbol = currency.value;
-
-    final uhidPref = await dao.getSetting('uhid_prefix');
-    if (uhidPref != null) _uhidPrefix = uhidPref.value;
-
-    final opdFee = await dao.getSetting('opd_fee');
-    if (opdFee != null) _opdFeeController.text = opdFee.value;
-
-    final specFee = await dao.getSetting('specialist_fee');
-    if (specFee != null) _specialistFeeController.text = specFee.value;
-
-    final followup = await dao.getSetting('followup_days');
-    if (followup != null) _followupDaysController.text = followup.value;
-
-    final surcharge = await dao.getSetting('emergency_surcharge');
-    if (surcharge != null) _emergencySurchargeController.text = surcharge.value;
-
-    final slot = await dao.getSetting('slot_duration');
-    if (slot != null) _slotDuration = slot.value;
-
-    final autoClean = await dao.getSetting('auto_bed_cleaning');
-    if (autoClean != null) _autoBedCleaning = autoClean.value == 'true';
-
-    final deposit = await dao.getSetting('inpatient_deposit');
-    if (deposit != null) _inpatientDepositController.text = deposit.value;
-
-    final cutoff = await dao.getSetting('bed_tariff_cutoff');
-    if (cutoff != null) _bedTariffCutoff = cutoff.value;
-
-    final visiting = await dao.getSetting('visiting_hours');
-    if (visiting != null) _visitingHoursController.text = visiting.value;
-
-    final lowStock = await dao.getSetting('low_stock_threshold');
-    if (lowStock != null) _lowStockThresholdController.text = lowStock.value;
-
-    final expiry = await dao.getSetting('near_expiry_days');
-    if (expiry != null) _nearExpiryDaysController.text = expiry.value;
-
-    final fefo = await dao.getSetting('enforce_fefo');
-    if (fefo != null) _enforceFefo = fefo.value == 'true';
-
-    final tax = await dao.getSetting('tax_rate');
-    if (tax != null) _taxRate = tax.value;
-
-    final prefix = await dao.getSetting('invoice_prefix');
-    if (prefix != null) _invoicePrefixController.text = prefix.value;
-
-    final disclaimer = await dao.getSetting('invoice_disclaimer');
-    if (disclaimer != null) {
-      _invoiceDisclaimerController.text = disclaimer.value;
+    if (!mounted ||
+        !guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+      return;
     }
 
-    final autoLock = await dao.getSetting('auto_lock_time');
+    if (hospName != null && hospName.value.isNotEmpty) {
+      _nameController.text = hospName.value;
+    }
+    if (tagline != null) _taglineController.text = tagline.value;
+    if (address != null) _addressController.text = address.value;
+    if (phone != null) _phoneController.text = phone.value;
+    if (emergency != null) _emergencyController.text = emergency.value;
+    if (email != null) _emailController.text = email.value;
+    if (website != null) _websiteController.text = website.value;
+    if (regNo != null) _regNoController.text = regNo.value;
+    if (gstNo != null) _gstController.text = gstNo.value;
+    if (currency != null) _currencySymbol = currency.value;
+    if (uhidPref != null) _uhidPrefix = uhidPref.value;
+    if (opdFee != null) _opdFeeController.text = opdFee.value;
+    if (specFee != null) _specialistFeeController.text = specFee.value;
+    if (followup != null) _followupDaysController.text = followup.value;
+    if (surcharge != null) _emergencySurchargeController.text = surcharge.value;
+    if (slot != null) _slotDuration = slot.value;
+    if (autoClean != null) _autoBedCleaning = autoClean.value == 'true';
+    if (deposit != null) _inpatientDepositController.text = deposit.value;
+    if (cutoff != null) _bedTariffCutoff = cutoff.value;
+    if (visiting != null) _visitingHoursController.text = visiting.value;
+    if (lowStock != null) _lowStockThresholdController.text = lowStock.value;
+    if (expiry != null) _nearExpiryDaysController.text = expiry.value;
+    if (fefo != null) _enforceFefo = fefo.value == 'true';
+    if (tax != null) _taxRate = tax.value;
+    if (prefix != null) _invoicePrefixController.text = prefix.value;
+    if (disclaimer != null) _invoiceDisclaimerController.text = disclaimer.value;
     if (autoLock != null) _autoLockTime = autoLock.value;
 
-    if (mounted) setState(() => _isLoading = false);
+    setState(() => _isLoading = false);
   }
 
   Future<void> _saveAllSettings() async {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     final db = ref.read(appDatabaseProvider);
     final dao = db.settingsDao;
 
     final hospitalName = _nameController.text.trim();
     await ref.read(hospitalNameNotifierProvider.notifier).update(hospitalName);
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
 
-    await dao.upsertSetting('hospital_name', hospitalName);
-    await dao.upsertSetting('tagline', _taglineController.text.trim());
-    await dao.upsertSetting('address', _addressController.text.trim());
-    await dao.upsertSetting('phone', _phoneController.text.trim());
+    await dao.upsertSetting('hospital_name', hospitalName,
+        hospitalKey: hospitalKey);
+    await dao.upsertSetting('tagline', _taglineController.text.trim(),
+        hospitalKey: hospitalKey);
+    await dao.upsertSetting('address', _addressController.text.trim(),
+        hospitalKey: hospitalKey);
+    await dao.upsertSetting('phone', _phoneController.text.trim(),
+        hospitalKey: hospitalKey);
     await dao.upsertSetting(
-        'emergency_phone', _emergencyController.text.trim());
-    await dao.upsertSetting('email', _emailController.text.trim());
-    await dao.upsertSetting('website', _websiteController.text.trim());
-    await dao.upsertSetting('reg_no', _regNoController.text.trim());
-    await dao.upsertSetting('gst_no', _gstController.text.trim());
-    await dao.upsertSetting('currency_symbol', _currencySymbol);
-    await dao.upsertSetting('uhid_prefix', _uhidPrefix);
+        'emergency_phone', _emergencyController.text.trim(),
+        hospitalKey: hospitalKey);
+    await dao.upsertSetting('email', _emailController.text.trim(),
+        hospitalKey: hospitalKey);
+    await dao.upsertSetting('website', _websiteController.text.trim(),
+        hospitalKey: hospitalKey);
+    await dao.upsertSetting('reg_no', _regNoController.text.trim(),
+        hospitalKey: hospitalKey);
+    await dao.upsertSetting('gst_no', _gstController.text.trim(),
+        hospitalKey: hospitalKey);
+    await dao.upsertSetting('currency_symbol', _currencySymbol,
+        hospitalKey: hospitalKey);
+    await dao.upsertSetting('uhid_prefix', _uhidPrefix,
+        hospitalKey: hospitalKey);
 
-    await dao.upsertSetting('opd_fee', _opdFeeController.text.trim());
+    await dao.upsertSetting('opd_fee', _opdFeeController.text.trim(),
+        hospitalKey: hospitalKey);
     await dao.upsertSetting(
-        'specialist_fee', _specialistFeeController.text.trim());
+        'specialist_fee', _specialistFeeController.text.trim(),
+        hospitalKey: hospitalKey);
     await dao.upsertSetting(
-        'followup_days', _followupDaysController.text.trim());
+        'followup_days', _followupDaysController.text.trim(),
+        hospitalKey: hospitalKey);
     await dao.upsertSetting(
-        'emergency_surcharge', _emergencySurchargeController.text.trim());
-    await dao.upsertSetting('slot_duration', _slotDuration);
+        'emergency_surcharge', _emergencySurchargeController.text.trim(),
+        hospitalKey: hospitalKey);
+    await dao.upsertSetting('slot_duration', _slotDuration,
+        hospitalKey: hospitalKey);
 
-    await dao.upsertSetting('auto_bed_cleaning', _autoBedCleaning.toString());
+    await dao.upsertSetting('auto_bed_cleaning', _autoBedCleaning.toString(),
+        hospitalKey: hospitalKey);
     await dao.upsertSetting(
-        'inpatient_deposit', _inpatientDepositController.text.trim());
-    await dao.upsertSetting('bed_tariff_cutoff', _bedTariffCutoff);
+        'inpatient_deposit', _inpatientDepositController.text.trim(),
+        hospitalKey: hospitalKey);
+    await dao.upsertSetting('bed_tariff_cutoff', _bedTariffCutoff,
+        hospitalKey: hospitalKey);
     await dao.upsertSetting(
-        'visiting_hours', _visitingHoursController.text.trim());
+        'visiting_hours', _visitingHoursController.text.trim(),
+        hospitalKey: hospitalKey);
 
     await dao.upsertSetting(
-        'low_stock_threshold', _lowStockThresholdController.text.trim());
+        'low_stock_threshold', _lowStockThresholdController.text.trim(),
+        hospitalKey: hospitalKey);
     await dao.upsertSetting(
-        'near_expiry_days', _nearExpiryDaysController.text.trim());
-    await dao.upsertSetting('enforce_fefo', _enforceFefo.toString());
+        'near_expiry_days', _nearExpiryDaysController.text.trim(),
+        hospitalKey: hospitalKey);
+    await dao.upsertSetting('enforce_fefo', _enforceFefo.toString(),
+        hospitalKey: hospitalKey);
 
-    await dao.upsertSetting('tax_rate', _taxRate);
+    await dao.upsertSetting('tax_rate', _taxRate, hospitalKey: hospitalKey);
     await dao.upsertSetting(
-        'invoice_prefix', _invoicePrefixController.text.trim());
+        'invoice_prefix', _invoicePrefixController.text.trim(),
+        hospitalKey: hospitalKey);
     await dao.upsertSetting(
-        'invoice_disclaimer', _invoiceDisclaimerController.text.trim());
+        'invoice_disclaimer', _invoiceDisclaimerController.text.trim(),
+        hospitalKey: hospitalKey);
     await dao.upsertSetting('auto_lock_time', _autoLockTime);
 
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -324,12 +375,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
 
   Future<void> _exportCsv(String type) async {
     try {
+      final hospitalKey = TenantScope.requireScopedHospitalKey(
+          ref.read(activeHospitalKeyProvider));
+      final guard = TenantRequestGuard(hospitalKey);
       final db = ref.read(appDatabaseProvider);
       if (type.toLowerCase().contains('patient')) {
-        final hospitalId = _requireActiveHospitalId();
-        final patients = await db.patientsDao.getAllPatients(
-          hospitalId: hospitalId,
-        );
+        final patients =
+            await db.patientsDao.getAllPatients(hospitalKey: hospitalKey);
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
         final rows = <List<dynamic>>[
           [
             'ID',
@@ -362,7 +415,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
           rows: rows,
         );
       } else {
-        final invoices = await db.hmsDao.getAllInvoices();
+        final invoices =
+            await db.hmsDao.getAllInvoices(hospitalKey: hospitalKey);
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
         final rows = <List<dynamic>>[
           [
             'Invoice No',
@@ -419,6 +474,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   }
 
   void _confirmClearAllData() {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -430,7 +488,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
           ],
         ),
         content: const Text(
-          'Warning: This action will permanently delete all clinical records, patients, admissions, appointments, visits, lab orders, invoices, and audit logs from the local database.\n\nAre you sure you want to proceed?',
+          'Warning: This action will permanently delete all clinical records, patients, admissions, appointments, visits, lab orders, invoices, and audit logs for the active hospital.\n\nAre you sure you want to proceed?',
         ),
         actions: [
           TextButton(
@@ -441,13 +499,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             style: FilledButton.styleFrom(backgroundColor: Colors.red.shade800),
             onPressed: () async {
               Navigator.pop(ctx);
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               final db = ref.read(appDatabaseProvider);
-              await db.hmsDao.clearAllData();
+              await db.hmsDao.clearAllData(hospitalKey: hospitalKey);
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               ref.invalidate(patientListProvider);
               ref.invalidate(appointmentsListProvider);
               ref.invalidate(opdQueueProvider);
               ref.invalidate(ipdAdmissionsListProvider);
               ref.invalidate(bedsListProvider);
+              ref.invalidate(staffListProvider);
+              ref.invalidate(medicinesListProvider);
+              ref.invalidate(lowStockMedicinesProvider);
+              ref.invalidate(allBatchesProvider);
+              ref.invalidate(allSuppliersProvider);
               ref.invalidate(labOrdersListProvider);
               ref.invalidate(invoicesListProvider);
               ref.invalidate(auditLogsProvider);
@@ -1621,8 +1690,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                                   icon: const Icon(Icons.delete_outline,
                                       color: Colors.red),
                                   tooltip: 'Delete User Account',
-                                  onPressed: () =>
-                                      _confirmDeleteUser(username, fullName),
+                                  onPressed: () => _confirmDeleteUser(
+                                    username,
+                                    fullName,
+                                    userHospitalId: user.hospitalId,
+                                  ),
                                 ),
                             ],
                           ),
@@ -1653,6 +1725,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   }
 
   void _showProvisionStaffDialog(List<HospitalModel> hospitals) {
+    final activeTenant = ref.read(activeTenantContextProvider);
+    final activeKey =
+        TenantScope.requireScopedHospitalKey(activeTenant?.hospitalKey);
+    final currentUser = ref.read(currentUserProvider);
+    final isPlatformSuperAdmin = currentUser?.isPlatformSuperAdmin ?? false;
+    final availableHospitals = isPlatformSuperAdmin
+        ? hospitals
+        : hospitals
+            .where((h) =>
+                activeTenant?.localHospitalId != null &&
+                h.id == activeTenant!.localHospitalId)
+            .toList();
+
     final formKey = GlobalKey<FormState>();
     final fullNameCtrl = TextEditingController();
     final usernameCtrl = TextEditingController();
@@ -1660,8 +1745,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     final passwordCtrl = TextEditingController();
     final confirmPasswordCtrl = TextEditingController();
     String selectedRole = 'Doctor';
-    HospitalModel? selectedHospital =
-        hospitals.isNotEmpty ? hospitals.first : null;
+    HospitalModel? selectedHospital = availableHospitals
+            .where((h) => h.id == activeTenant?.localHospitalId)
+            .firstOrNull ??
+        (availableHospitals.isNotEmpty ? availableHospitals.first : null);
+    final guard = TenantRequestGuard(activeKey);
 
     showDialog(
       context: context,
@@ -1682,7 +1770,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (hospitals.isNotEmpty) ...[
+                    if (availableHospitals.isNotEmpty) ...[
                       DropdownButtonFormField<HospitalModel>(
                         initialValue: selectedHospital,
                         isExpanded: true,
@@ -1690,18 +1778,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                           labelText: 'Assigned Hospital Branch *',
                           prefixIcon: Icon(Icons.domain_rounded),
                         ),
-                        items: hospitals.map((h) {
+                        items: availableHospitals.map((h) {
                           return DropdownMenuItem(
                             value: h,
                             child: Text('${h.name} (${h.code})',
                                 overflow: TextOverflow.ellipsis),
                           );
                         }).toList(),
-                        onChanged: (val) {
-                          if (val != null) {
-                            setDlgState(() => selectedHospital = val);
-                          }
-                        },
+                        onChanged: isPlatformSuperAdmin
+                            ? (val) {
+                                if (val != null) {
+                                  setDlgState(() => selectedHospital = val);
+                                }
+                              }
+                            : null,
                       ),
                       const Gap(12),
                     ],
@@ -1833,10 +1923,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               label: const Text('Provision Account'),
               onPressed: () async {
                 if (!(formKey.currentState?.validate() ?? false)) return;
+                if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                  return;
+                }
+                final targetHospitalId =
+                    selectedHospital?.id ?? activeTenant?.localHospitalId;
+                final targetHospitalName =
+                    selectedHospital?.name ?? activeTenant?.hospitalName;
+                if (!isPlatformSuperAdmin &&
+                    activeTenant?.localHospitalId != null &&
+                    targetHospitalId != activeTenant!.localHospitalId) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                          'Cannot provision user account for another hospital.'),
+                      backgroundColor: Colors.red,
+                    ),
+                  );
+                  return;
+                }
                 final db = ref.read(appDatabaseProvider);
                 final uname = usernameCtrl.text.trim();
-                final isTaken = await db.isUsernameTaken(uname);
+                final isTaken = await db.isUsernameTaken(
+                  uname,
+                  hospitalId: targetHospitalId,
+                );
+                if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                  return;
+                }
                 if (isTaken) {
+                  if (!mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text('Username "$uname" is already taken.'),
@@ -1853,9 +1969,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                   fullName: fullNameCtrl.text.trim(),
                   role: selectedRole,
                   email: emailCtrl.text.trim(),
-                  hospitalId: selectedHospital?.id,
-                  hospitalName: selectedHospital?.name,
+                  hospitalId: targetHospitalId,
+                  hospitalName: targetHospitalName,
                 );
+                if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                  return;
+                }
 
                 ref.invalidate(allUsersProvider);
                 if (mounted) {
@@ -1876,7 +1995,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     );
   }
 
-  void _confirmDeleteUser(String username, String fullName) {
+  void _confirmDeleteUser(
+    String username,
+    String fullName, {
+    int? userHospitalId,
+  }) {
+    final activeTenant = ref.read(activeTenantContextProvider);
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(activeTenant?.hospitalKey);
+    final guard = TenantRequestGuard(hospitalKey);
+    final currentUser = ref.read(currentUserProvider);
+    final isPlatformSuperAdmin = currentUser?.isPlatformSuperAdmin ?? false;
+    if (!isPlatformSuperAdmin &&
+        activeTenant?.localHospitalId != null &&
+        userHospitalId != null &&
+        userHospitalId != activeTenant!.localHospitalId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Cannot delete a user belonging to another hospital.'),
+        ),
+      );
+      return;
+    }
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1896,8 +2037,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             style: FilledButton.styleFrom(backgroundColor: Colors.red.shade800),
             onPressed: () async {
               Navigator.pop(ctx);
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               final db = ref.read(appDatabaseProvider);
-              await db.deleteCustomUser(username);
+              await db.deleteCustomUser(
+                username,
+                hospitalId: userHospitalId ?? activeTenant?.localHospitalId,
+              );
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               ref.invalidate(allUsersProvider);
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(

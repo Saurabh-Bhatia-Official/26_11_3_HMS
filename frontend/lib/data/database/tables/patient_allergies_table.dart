@@ -9,6 +9,9 @@ class PatientAllergies extends Table {
 
   IntColumn get id => integer().autoIncrement()();
 
+  /// Canonical hospital ownership key matching parent `patients.hospital_key`.
+  TextColumn get hospitalKey => text().nullable()();
+
   /// FK → patients.id
   IntColumn get patientId => integer().references(Patients, #id)();
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hospital_management/core/auth/online_hospital_session.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/data/remote/online_clinical_api.dart';
 
 class OnlineClinicalWorkspace extends ConsumerStatefulWidget {
@@ -42,25 +43,68 @@ abstract class _OnlinePageState<T extends ConsumerStatefulWidget>
     extends ConsumerState<T> {
   bool loading = false;
   String? error;
+  String? _lastHospitalKey;
+  int _tenantEpoch = 0;
 
   OnlineClinicalApi get api => ref.read(onlineClinicalApiProvider);
 
+  void resetTenantState();
+
+  @override
+  void initState() {
+    super.initState();
+    _lastHospitalKey = ref.read(activeHospitalKeyProvider);
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next || _lastHospitalKey != next) {
+        _lastHospitalKey = next;
+        _tenantEpoch++;
+        if (!mounted) return;
+        setState(() {
+          loading = false;
+          error = null;
+          resetTenantState();
+        });
+      }
+    });
+  }
+
+  bool isRequestCurrent(String? expectedHospitalKey, int epoch) =>
+      mounted &&
+      epoch == _tenantEpoch &&
+      ref.read(activeHospitalKeyProvider) == expectedHospitalKey;
+
   Future<void> run(Future<void> Function() action) async {
+    final expectedHospitalKey = ref.read(activeHospitalKeyProvider);
+    final epoch = _tenantEpoch;
+    if (!TenantScope.isScopedHospitalKey(expectedHospitalKey)) {
+      if (mounted) {
+        setState(() {
+          loading = false;
+          error = 'Sign in to an active Hospital account to continue.';
+          resetTenantState();
+        });
+      }
+      return;
+    }
     setState(() {
       loading = true;
       error = null;
     });
     try {
       await action();
-    } on OnlineApiException catch (e) {
+    } on TenantContextException catch (e) {
       if (mounted) setState(() => error = e.message);
+    } on OnlineApiException catch (e) {
+      if (isRequestCurrent(expectedHospitalKey, epoch)) {
+        setState(() => error = e.message);
+      }
     } catch (_) {
-      if (mounted) {
+      if (isRequestCurrent(expectedHospitalKey, epoch)) {
         setState(() => error =
             'The online request failed. Check your connection and retry.');
       }
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted && epoch == _tenantEpoch) setState(() => loading = false);
     }
   }
 
@@ -92,8 +136,18 @@ class _OnlineAppointmentsPageState
   List<Map<String, dynamic>> _items = const [];
   bool _loaded = false;
 
+  @override
+  void resetTenantState() {
+    _items = const [];
+    _loaded = false;
+  }
+
   Future<void> _load() => run(() async {
-        _items = await api.appointments();
+        final expectedKey = ref.read(activeHospitalKeyProvider);
+        final epoch = _tenantEpoch;
+        final loaded = await ref.refresh(onlineAppointmentsProvider.future);
+        if (!isRequestCurrent(expectedKey, epoch)) return;
+        _items = loaded;
         _loaded = true;
       });
 
@@ -129,10 +183,11 @@ class _OnlineAppointmentsPageState
 
   @override
   Widget build(BuildContext context) {
+    final activeKey = ref.watch(activeHospitalKeyProvider);
     final role = ref.watch(onlineHospitalSessionProvider).user?.role ?? '';
     final canCreate =
         const {'HOSPITAL_SUPER_ADMIN', 'ADMIN', 'RECEPTIONIST'}.contains(role);
-    if (!_loaded && !loading) {
+    if (!_loaded && !loading && TenantScope.isScopedHospitalKey(activeKey)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _load();
       });
@@ -663,8 +718,19 @@ class _OnlineDepartmentsPageState
     extends _OnlinePageState<_OnlineDepartmentsPage> {
   List<Map<String, dynamic>> _items = const [];
   bool _loaded = false;
+
+  @override
+  void resetTenantState() {
+    _items = const [];
+    _loaded = false;
+  }
+
   Future<void> _load() => run(() async {
-        _items = await api.departments();
+        final expectedKey = ref.read(activeHospitalKeyProvider);
+        final epoch = _tenantEpoch;
+        final loaded = await ref.refresh(onlineDepartmentsProvider.future);
+        if (!isRequestCurrent(expectedKey, epoch)) return;
+        _items = loaded;
         _loaded = true;
       });
 
@@ -718,6 +784,9 @@ class _OnlineDepartmentsPageState
             ));
     if (save == true) {
       await run(() async {
+        final expectedKey = ref.read(activeHospitalKeyProvider);
+        final epoch = _tenantEpoch;
+        final scopedApi = api;
         final body = {
           'name': name.text.trim(),
           'code': code.text.trim(),
@@ -725,11 +794,13 @@ class _OnlineDepartmentsPageState
               description.text.trim().isEmpty ? null : description.text.trim()
         };
         if (item == null) {
-          await api.createDepartment(body);
+          await scopedApi.createDepartment(body);
         } else {
-          await api.updateDepartment(item['id'].toString(), body);
+          await scopedApi.updateDepartment(item['id'].toString(), body);
         }
-        _items = await api.departments();
+        final loaded = await scopedApi.departments();
+        if (!isRequestCurrent(expectedKey, epoch)) return;
+        _items = loaded;
         _loaded = true;
       });
     }
@@ -740,9 +811,10 @@ class _OnlineDepartmentsPageState
 
   @override
   Widget build(BuildContext context) {
+    final activeKey = ref.watch(activeHospitalKeyProvider);
     final role = ref.watch(onlineHospitalSessionProvider).user?.role ?? '';
     final canManage = const {'HOSPITAL_SUPER_ADMIN', 'ADMIN'}.contains(role);
-    if (!_loaded && !loading) {
+    if (!_loaded && !loading && TenantScope.isScopedHospitalKey(activeKey)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _load();
       });
@@ -783,9 +855,17 @@ class _OnlineDepartmentsPageState
                                 Switch(
                                     value: item['active'] == true,
                                     onChanged: (value) => run(() async {
-                                          await api.setDepartmentActive(
+                                          final expectedKey =
+                                              ref.read(activeHospitalKeyProvider);
+                                          final epoch = _tenantEpoch;
+                                          final scopedApi = api;
+                                          await scopedApi.setDepartmentActive(
                                               item['id'].toString(), value);
-                                          _items = await api.departments();
+                                          final loaded =
+                                              await scopedApi.departments();
+                                          if (!isRequestCurrent(
+                                              expectedKey, epoch)) return;
+                                          _items = loaded;
                                         }))
                             ]),
                           ))
@@ -803,8 +883,19 @@ class _OnlineDoctorsPage extends ConsumerStatefulWidget {
 class _OnlineDoctorsPageState extends _OnlinePageState<_OnlineDoctorsPage> {
   List<Map<String, dynamic>> _items = const [];
   bool _loaded = false;
+
+  @override
+  void resetTenantState() {
+    _items = const [];
+    _loaded = false;
+  }
+
   Future<void> _load() => run(() async {
-        _items = await api.doctors();
+        final expectedKey = ref.read(activeHospitalKeyProvider);
+        final epoch = _tenantEpoch;
+        final loaded = await ref.refresh(onlineDoctorsProvider.future);
+        if (!isRequestCurrent(expectedKey, epoch)) return;
+        _items = loaded;
         _loaded = true;
       });
 
@@ -883,13 +974,18 @@ class _OnlineDoctorsPageState extends _OnlinePageState<_OnlineDoctorsPage> {
                 )));
     if (save == true) {
       await run(() async {
-        await api.createDoctor({
+        final expectedKey = ref.read(activeHospitalKeyProvider);
+        final epoch = _tenantEpoch;
+        final scopedApi = api;
+        await scopedApi.createDoctor({
           'membershipId': membership.text.trim(),
           'departmentId': departmentId,
           'specialization': specialization.text.trim(),
           'qualification': qualification.text.trim()
         });
-        _items = await api.doctors();
+        final loaded = await scopedApi.doctors();
+        if (!isRequestCurrent(expectedKey, epoch)) return;
+        _items = loaded;
         _loaded = true;
       });
     }
@@ -965,7 +1061,10 @@ class _OnlineDoctorsPageState extends _OnlinePageState<_OnlineDoctorsPage> {
     );
     if (save == true) {
       await run(() async {
-        await api.updateDoctor(item['id'].toString(), {
+        final expectedKey = ref.read(activeHospitalKeyProvider);
+        final epoch = _tenantEpoch;
+        final scopedApi = api;
+        await scopedApi.updateDoctor(item['id'].toString(), {
           'departmentId': departmentId,
           'specialization': specialization.text.trim(),
           'qualification': qualification.text.trim(),
@@ -973,7 +1072,9 @@ class _OnlineDoctorsPageState extends _OnlinePageState<_OnlineDoctorsPage> {
               ? null
               : registration.text.trim(),
         });
-        _items = await api.doctors();
+        final loaded = await scopedApi.doctors();
+        if (!isRequestCurrent(expectedKey, epoch)) return;
+        _items = loaded;
         _loaded = true;
       });
     }
@@ -993,9 +1094,10 @@ class _OnlineDoctorsPageState extends _OnlinePageState<_OnlineDoctorsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final activeKey = ref.watch(activeHospitalKeyProvider);
     final role = ref.watch(onlineHospitalSessionProvider).user?.role ?? '';
     final canManage = const {'HOSPITAL_SUPER_ADMIN', 'ADMIN'}.contains(role);
-    if (!_loaded && !loading) {
+    if (!_loaded && !loading && TenantScope.isScopedHospitalKey(activeKey)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _load();
       });
@@ -1038,9 +1140,17 @@ class _OnlineDoctorsPageState extends _OnlinePageState<_OnlineDoctorsPage> {
                                 Switch(
                                     value: item['active'] == true,
                                     onChanged: (value) => run(() async {
-                                          await api.setDoctorActive(
+                                          final expectedKey =
+                                              ref.read(activeHospitalKeyProvider);
+                                          final epoch = _tenantEpoch;
+                                          final scopedApi = api;
+                                          await scopedApi.setDoctorActive(
                                               item['id'].toString(), value);
-                                          _items = await api.doctors();
+                                          final loaded =
+                                              await scopedApi.doctors();
+                                          if (!isRequestCurrent(
+                                              expectedKey, epoch)) return;
+                                          _items = loaded;
                                         })),
                               IconButton(
                                   tooltip: 'Schedules and availability',

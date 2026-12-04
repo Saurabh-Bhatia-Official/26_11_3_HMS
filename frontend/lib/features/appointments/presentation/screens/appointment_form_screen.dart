@@ -1,8 +1,10 @@
+import 'package:drift/drift.dart' show Variable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
@@ -35,6 +37,7 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
   int? _selectedDoctorId;
   String _selectedSlot = '10:00 AM';
   String _visitType = 'Scheduled Consultation';
+  String? _initialHospitalKey;
 
   final List<String> _slots = [
     '09:00 AM',
@@ -54,6 +57,18 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
   @override
   void initState() {
     super.initState();
+    _initialHospitalKey = ref.read(activeHospitalKeyProvider);
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() {
+          _selectedDoctorId = null;
+          if (widget.appointment == null) {
+            _patientSearchController.clear();
+            _notesController.clear();
+          }
+        });
+      }
+    });
     final appointment = widget.appointment;
     if (appointment == null) return;
 
@@ -164,12 +179,34 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
       orElse: () => doctors.first,
     );
 
-    final db = ref.read(appDatabaseProvider);
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     final existing = widget.appointment;
+    if (existing != null &&
+        _initialHospitalKey != null &&
+        hospitalKey != _initialHospitalKey) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Active hospital changed while editing. Reopen the appointment before saving.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
+    final db = ref.read(appDatabaseProvider);
     final appointment = widget.appointment;
     final countRes = await db
-        .customSelect('SELECT count(*) as count FROM appointments')
+        .customSelect(
+          'SELECT count(*) as count FROM appointments WHERE hospital_key = ?',
+          variables: [Variable.withString(hospitalKey)],
+        )
         .getSingle();
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
     final token = appointment?.tokenNo ??
         ((countRes.data['count'] as int) + 1).toString().padLeft(2, '0');
 
@@ -199,10 +236,11 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
 
     try {
       if (existing != null) {
-        await db.hmsDao.updateAppointment(apt);
+        await db.hmsDao.updateAppointment(apt, hospitalKey: hospitalKey);
       } else {
-        await db.hmsDao.insertAppointment(apt);
+        await db.hmsDao.insertAppointment(apt, hospitalKey: hospitalKey);
       }
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
     } catch (e) {
       if (!mounted) return;
 
@@ -330,8 +368,9 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
                       const Gap(16),
 
                       // Doctor Selection
-                      // Doctor Selection
                       DropdownButtonFormField<int>(
+                        key: ValueKey(
+                            'apt_doctor_${ref.watch(activeHospitalKeyProvider) ?? 'none'}'),
                         initialValue: selectedDoctorId,
                         isExpanded: true,
                         decoration: const InputDecoration(

@@ -8,10 +8,19 @@ class Settings extends Table {
 
   IntColumn get id => integer().autoIncrement()();
 
-  /// Unique setting key, e.g. "uhid_prefix", "uhid_sequence"
-  TextColumn get key => text().withLength(min: 1, max: 100).unique()();
+  /// Empty string `''` for app-global settings, canonical hospital key for
+  /// tenant-scoped settings, or `NULL` for quarantined legacy entries.
+  TextColumn get hospitalKey => text().nullable()();
+
+  /// Setting key scoped by `(hospital_key, key)`.
+  TextColumn get key => text().withLength(min: 1, max: 100)();
 
   TextColumn get value => text()();
 
   TextColumn get updatedAt => text()();
+
+  @override
+  List<Set<Column>> get uniqueKeys => [
+        {hospitalKey, key},
+      ];
 }

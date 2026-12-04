@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/permissions/permission_service.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/data/database/app_database.dart';
@@ -19,6 +20,36 @@ class BedBoardScreen extends ConsumerStatefulWidget {
 
 class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
   String _selectedWard = 'All Wards';
+
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() => _selectedWard = 'All Wards');
+      }
+    });
+  }
+
+  Future<void> _updateBedStatusForHospital(
+    String bedNo,
+    String newStatus,
+    String message,
+  ) async {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
+    final db = ref.read(appDatabaseProvider);
+    await db.hmsDao.updateBedStatus(bedNo, newStatus, hospitalKey: hospitalKey);
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+    ref.invalidate(bedsListProvider);
+    ref.invalidate(dashboardStatsProvider);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+    }
+  }
 
   Color _colorForStatus(String status) {
     switch (status.toLowerCase()) {
@@ -100,17 +131,11 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                       foregroundColor: Colors.orange.shade800),
                   onPressed: () async {
                     Navigator.pop(ctx);
-                    final db = ref.read(appDatabaseProvider);
-                    await db.hmsDao.updateBedStatus(bed.bedNo, 'Cleaning');
-                    ref.invalidate(bedsListProvider);
-                    ref.invalidate(dashboardStatsProvider);
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                            content:
-                                Text('Bed ${bed.bedNo} sent for cleaning.')),
-                      );
-                    }
+                    await _updateBedStatusForHospital(
+                      bed.bedNo,
+                      'Cleaning',
+                      'Bed ${bed.bedNo} sent for cleaning.',
+                    );
                   },
                   icon: const Icon(Icons.cleaning_services, size: 18),
                   label: const Text('Discharge & Send for Cleaning'),
@@ -137,17 +162,11 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                 child: OutlinedButton.icon(
                   onPressed: () async {
                     Navigator.pop(ctx);
-                    final db = ref.read(appDatabaseProvider);
-                    await db.hmsDao.updateBedStatus(bed.bedNo, 'Cleaning');
-                    ref.invalidate(bedsListProvider);
-                    ref.invalidate(dashboardStatsProvider);
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                            content:
-                                Text('Bed ${bed.bedNo} marked for cleaning.')),
-                      );
-                    }
+                    await _updateBedStatusForHospital(
+                      bed.bedNo,
+                      'Cleaning',
+                      'Bed ${bed.bedNo} marked for cleaning.',
+                    );
                   },
                   icon: const Icon(Icons.cleaning_services_outlined, size: 18),
                   label: const Text('Mark for Cleaning'),
@@ -159,17 +178,11 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                 child: OutlinedButton.icon(
                   onPressed: () async {
                     Navigator.pop(ctx);
-                    final db = ref.read(appDatabaseProvider);
-                    await db.hmsDao.updateBedStatus(bed.bedNo, 'Maintenance');
-                    ref.invalidate(bedsListProvider);
-                    ref.invalidate(dashboardStatsProvider);
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                            content: Text(
-                                'Bed ${bed.bedNo} marked for maintenance.')),
-                      );
-                    }
+                    await _updateBedStatusForHospital(
+                      bed.bedNo,
+                      'Maintenance',
+                      'Bed ${bed.bedNo} marked for maintenance.',
+                    );
                   },
                   icon: const Icon(Icons.build_outlined, size: 18),
                   label: const Text('Mark for Maintenance'),
@@ -186,17 +199,11 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                       backgroundColor: Colors.green.shade700),
                   onPressed: () async {
                     Navigator.pop(ctx);
-                    final db = ref.read(appDatabaseProvider);
-                    await db.hmsDao.updateBedStatus(bed.bedNo, 'Available');
-                    ref.invalidate(bedsListProvider);
-                    ref.invalidate(dashboardStatsProvider);
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                            content:
-                                Text('Bed ${bed.bedNo} is now Available!')),
-                      );
-                    }
+                    await _updateBedStatusForHospital(
+                      bed.bedNo,
+                      'Available',
+                      'Bed ${bed.bedNo} is now Available!',
+                    );
                   },
                   icon: const Icon(Icons.check_circle_outline, size: 18),
                   label: const Text('Sanitization Done — Mark Ready'),
@@ -212,17 +219,11 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                       backgroundColor: Colors.green.shade700),
                   onPressed: () async {
                     Navigator.pop(ctx);
-                    final db = ref.read(appDatabaseProvider);
-                    await db.hmsDao.updateBedStatus(bed.bedNo, 'Available');
-                    ref.invalidate(bedsListProvider);
-                    ref.invalidate(dashboardStatsProvider);
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                            content: Text(
-                                'Bed ${bed.bedNo} restored to Available!')),
-                      );
-                    }
+                    await _updateBedStatusForHospital(
+                      bed.bedNo,
+                      'Available',
+                      'Bed ${bed.bedNo} restored to Available!',
+                    );
                   },
                   icon: const Icon(Icons.check_circle_outline, size: 18),
                   label: const Text('Maintenance Complete — Mark Available'),
@@ -276,8 +277,20 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                           ),
                         );
                         if (confirm == true) {
+                          final hospitalKey =
+                              TenantScope.requireScopedHospitalKey(
+                                  ref.read(activeHospitalKeyProvider));
+                          final guard = TenantRequestGuard(hospitalKey);
                           final db = ref.read(appDatabaseProvider);
-                          await db.hmsDao.deleteBed(bed.id, bed.bedNo);
+                          await db.hmsDao.deleteBed(
+                            bed.id,
+                            bed.bedNo,
+                            hospitalKey: hospitalKey,
+                          );
+                          if (!guard.isStillActive(
+                              ref.read(activeHospitalKeyProvider))) {
+                            return;
+                          }
                           ref.invalidate(bedsListProvider);
                           ref.invalidate(dashboardStatsProvider);
                           if (mounted) {
@@ -428,6 +441,9 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
             FilledButton.icon(
               onPressed: () async {
                 if (!formKey.currentState!.validate()) return;
+                final hospitalKey = TenantScope.requireScopedHospitalKey(
+                    ref.read(activeHospitalKeyProvider));
+                final guard = TenantRequestGuard(hospitalKey);
                 Navigator.pop(dialogCtx);
 
                 final db = ref.read(appDatabaseProvider);
@@ -443,7 +459,11 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                     tariffPaise: tariffPaise,
                     status: status,
                   );
-                  await db.hmsDao.updateBed(updatedBed);
+                  await db.hmsDao
+                      .updateBed(updatedBed, hospitalKey: hospitalKey);
+                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                    return;
+                  }
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
@@ -459,7 +479,10 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                     tariffPaise: tariffPaise,
                     status: status,
                   );
-                  await db.hmsDao.insertBed(newBed);
+                  await db.hmsDao.insertBed(newBed, hospitalKey: hospitalKey);
+                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                    return;
+                  }
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(

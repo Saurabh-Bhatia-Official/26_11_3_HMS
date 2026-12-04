@@ -15,6 +15,12 @@ class $PatientsTable extends Patients
   late final GeneratedColumn<int> hospitalId = GeneratedColumn<int>(
       'hospital_id', aliasedName, true,
       type: DriftSqlType.int, requiredDuringInsert: false);
+  static const VerificationMeta _hospitalKeyMeta =
+      const VerificationMeta('hospitalKey');
+  @override
+  late final GeneratedColumn<String> hospitalKey = GeneratedColumn<String>(
+      'hospital_key', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
@@ -188,6 +194,7 @@ class $PatientsTable extends Patients
   @override
   List<GeneratedColumn> get $columns => [
         hospitalId,
+        hospitalKey,
         id,
         uuid,
         uhid,
@@ -231,6 +238,12 @@ class $PatientsTable extends Patients
           _hospitalIdMeta,
           hospitalId.isAcceptableOrUnknown(
               data['hospital_id']!, _hospitalIdMeta));
+    }
+    if (data.containsKey('hospital_key')) {
+      context.handle(
+          _hospitalKeyMeta,
+          hospitalKey.isAcceptableOrUnknown(
+              data['hospital_key']!, _hospitalKeyMeta));
     }
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
@@ -366,6 +379,8 @@ class $PatientsTable extends Patients
     return PatientRow(
       hospitalId: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}hospital_id']),
+      hospitalKey: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}hospital_key']),
       id: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}id'])!,
       uuid: attachedDatabase.typeMapping
@@ -433,6 +448,7 @@ class $PatientsTable extends Patients
 
 class PatientRow extends DataClass implements Insertable<PatientRow> {
   final int? hospitalId;
+  final String? hospitalKey;
   final int id;
   final String uuid;
   final String uhid;
@@ -476,6 +492,7 @@ class PatientRow extends DataClass implements Insertable<PatientRow> {
   final bool isDeleted;
   const PatientRow(
       {this.hospitalId,
+      this.hospitalKey,
       required this.id,
       required this.uuid,
       required this.uhid,
@@ -508,6 +525,9 @@ class PatientRow extends DataClass implements Insertable<PatientRow> {
     final map = <String, Expression>{};
     if (!nullToAbsent || hospitalId != null) {
       map['hospital_id'] = Variable<int>(hospitalId);
+    }
+    if (!nullToAbsent || hospitalKey != null) {
+      map['hospital_key'] = Variable<String>(hospitalKey);
     }
     map['id'] = Variable<int>(id);
     map['uuid'] = Variable<String>(uuid);
@@ -582,6 +602,9 @@ class PatientRow extends DataClass implements Insertable<PatientRow> {
       hospitalId: hospitalId == null && nullToAbsent
           ? const Value.absent()
           : Value(hospitalId),
+      hospitalKey: hospitalKey == null && nullToAbsent
+          ? const Value.absent()
+          : Value(hospitalKey),
       id: Value(id),
       uuid: Value(uuid),
       uhid: Value(uhid),
@@ -645,6 +668,7 @@ class PatientRow extends DataClass implements Insertable<PatientRow> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return PatientRow(
       hospitalId: serializer.fromJson<int?>(json['hospitalId']),
+      hospitalKey: serializer.fromJson<String?>(json['hospitalKey']),
       id: serializer.fromJson<int>(json['id']),
       uuid: serializer.fromJson<String>(json['uuid']),
       uhid: serializer.fromJson<String>(json['uhid']),
@@ -681,6 +705,7 @@ class PatientRow extends DataClass implements Insertable<PatientRow> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'hospitalId': serializer.toJson<int?>(hospitalId),
+      'hospitalKey': serializer.toJson<String?>(hospitalKey),
       'id': serializer.toJson<int>(id),
       'uuid': serializer.toJson<String>(uuid),
       'uhid': serializer.toJson<String>(uhid),
@@ -714,6 +739,7 @@ class PatientRow extends DataClass implements Insertable<PatientRow> {
 
   PatientRow copyWith(
           {Value<int?> hospitalId = const Value.absent(),
+          Value<String?> hospitalKey = const Value.absent(),
           int? id,
           String? uuid,
           String? uhid,
@@ -743,6 +769,7 @@ class PatientRow extends DataClass implements Insertable<PatientRow> {
           bool? isDeleted}) =>
       PatientRow(
         hospitalId: hospitalId.present ? hospitalId.value : this.hospitalId,
+        hospitalKey: hospitalKey.present ? hospitalKey.value : this.hospitalKey,
         id: id ?? this.id,
         uuid: uuid ?? this.uuid,
         uhid: uhid ?? this.uhid,
@@ -779,6 +806,8 @@ class PatientRow extends DataClass implements Insertable<PatientRow> {
     return PatientRow(
       hospitalId:
           data.hospitalId.present ? data.hospitalId.value : this.hospitalId,
+      hospitalKey:
+          data.hospitalKey.present ? data.hospitalKey.value : this.hospitalKey,
       id: data.id.present ? data.id.value : this.id,
       uuid: data.uuid.present ? data.uuid.value : this.uuid,
       uhid: data.uhid.present ? data.uhid.value : this.uhid,
@@ -818,6 +847,7 @@ class PatientRow extends DataClass implements Insertable<PatientRow> {
   String toString() {
     return (StringBuffer('PatientRow(')
           ..write('hospitalId: $hospitalId, ')
+          ..write('hospitalKey: $hospitalKey, ')
           ..write('id: $id, ')
           ..write('uuid: $uuid, ')
           ..write('uhid: $uhid, ')
@@ -852,6 +882,7 @@ class PatientRow extends DataClass implements Insertable<PatientRow> {
   @override
   int get hashCode => Object.hashAll([
         hospitalId,
+        hospitalKey,
         id,
         uuid,
         uhid,
@@ -885,6 +916,7 @@ class PatientRow extends DataClass implements Insertable<PatientRow> {
       identical(this, other) ||
       (other is PatientRow &&
           other.hospitalId == this.hospitalId &&
+          other.hospitalKey == this.hospitalKey &&
           other.id == this.id &&
           other.uuid == this.uuid &&
           other.uhid == this.uhid &&
@@ -916,6 +948,7 @@ class PatientRow extends DataClass implements Insertable<PatientRow> {
 
 class PatientsCompanion extends UpdateCompanion<PatientRow> {
   final Value<int?> hospitalId;
+  final Value<String?> hospitalKey;
   final Value<int> id;
   final Value<String> uuid;
   final Value<String> uhid;
@@ -945,6 +978,7 @@ class PatientsCompanion extends UpdateCompanion<PatientRow> {
   final Value<bool> isDeleted;
   const PatientsCompanion({
     this.hospitalId = const Value.absent(),
+    this.hospitalKey = const Value.absent(),
     this.id = const Value.absent(),
     this.uuid = const Value.absent(),
     this.uhid = const Value.absent(),
@@ -975,6 +1009,7 @@ class PatientsCompanion extends UpdateCompanion<PatientRow> {
   });
   PatientsCompanion.insert({
     this.hospitalId = const Value.absent(),
+    this.hospitalKey = const Value.absent(),
     this.id = const Value.absent(),
     required String uuid,
     required String uhid,
@@ -1009,6 +1044,7 @@ class PatientsCompanion extends UpdateCompanion<PatientRow> {
         updatedAt = Value(updatedAt);
   static Insertable<PatientRow> custom({
     Expression<int>? hospitalId,
+    Expression<String>? hospitalKey,
     Expression<int>? id,
     Expression<String>? uuid,
     Expression<String>? uhid,
@@ -1039,6 +1075,7 @@ class PatientsCompanion extends UpdateCompanion<PatientRow> {
   }) {
     return RawValuesInsertable({
       if (hospitalId != null) 'hospital_id': hospitalId,
+      if (hospitalKey != null) 'hospital_key': hospitalKey,
       if (id != null) 'id': id,
       if (uuid != null) 'uuid': uuid,
       if (uhid != null) 'uhid': uhid,
@@ -1073,6 +1110,7 @@ class PatientsCompanion extends UpdateCompanion<PatientRow> {
 
   PatientsCompanion copyWith(
       {Value<int?>? hospitalId,
+      Value<String?>? hospitalKey,
       Value<int>? id,
       Value<String>? uuid,
       Value<String>? uhid,
@@ -1102,6 +1140,7 @@ class PatientsCompanion extends UpdateCompanion<PatientRow> {
       Value<bool>? isDeleted}) {
     return PatientsCompanion(
       hospitalId: hospitalId ?? this.hospitalId,
+      hospitalKey: hospitalKey ?? this.hospitalKey,
       id: id ?? this.id,
       uuid: uuid ?? this.uuid,
       uhid: uhid ?? this.uhid,
@@ -1138,6 +1177,9 @@ class PatientsCompanion extends UpdateCompanion<PatientRow> {
     final map = <String, Expression>{};
     if (hospitalId.present) {
       map['hospital_id'] = Variable<int>(hospitalId.value);
+    }
+    if (hospitalKey.present) {
+      map['hospital_key'] = Variable<String>(hospitalKey.value);
     }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
@@ -1229,6 +1271,7 @@ class PatientsCompanion extends UpdateCompanion<PatientRow> {
   String toString() {
     return (StringBuffer('PatientsCompanion(')
           ..write('hospitalId: $hospitalId, ')
+          ..write('hospitalKey: $hospitalKey, ')
           ..write('id: $id, ')
           ..write('uuid: $uuid, ')
           ..write('uhid: $uhid, ')
@@ -1276,6 +1319,12 @@ class $PatientAllergiesTable extends PatientAllergies
       requiredDuringInsert: false,
       defaultConstraints:
           GeneratedColumn.constraintIsAlways('PRIMARY KEY AUTOINCREMENT'));
+  static const VerificationMeta _hospitalKeyMeta =
+      const VerificationMeta('hospitalKey');
+  @override
+  late final GeneratedColumn<String> hospitalKey = GeneratedColumn<String>(
+      'hospital_key', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _patientIdMeta =
       const VerificationMeta('patientId');
   @override
@@ -1313,7 +1362,7 @@ class $PatientAllergiesTable extends PatientAllergies
       type: DriftSqlType.string, requiredDuringInsert: true);
   @override
   List<GeneratedColumn> get $columns =>
-      [id, patientId, allergen, reaction, severity, createdAt];
+      [id, hospitalKey, patientId, allergen, reaction, severity, createdAt];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -1326,6 +1375,12 @@ class $PatientAllergiesTable extends PatientAllergies
     final data = instance.toColumns(true);
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('hospital_key')) {
+      context.handle(
+          _hospitalKeyMeta,
+          hospitalKey.isAcceptableOrUnknown(
+              data['hospital_key']!, _hospitalKeyMeta));
     }
     if (data.containsKey('patient_id')) {
       context.handle(_patientIdMeta,
@@ -1364,6 +1419,8 @@ class $PatientAllergiesTable extends PatientAllergies
     return PatientAllergyRow(
       id: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}id'])!,
+      hospitalKey: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}hospital_key']),
       patientId: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}patient_id'])!,
       allergen: attachedDatabase.typeMapping
@@ -1387,6 +1444,9 @@ class PatientAllergyRow extends DataClass
     implements Insertable<PatientAllergyRow> {
   final int id;
 
+  /// Canonical hospital ownership key matching parent `patients.hospital_key`.
+  final String? hospitalKey;
+
   /// FK → patients.id
   final int patientId;
   final String allergen;
@@ -1399,6 +1459,7 @@ class PatientAllergyRow extends DataClass
   final String createdAt;
   const PatientAllergyRow(
       {required this.id,
+      this.hospitalKey,
       required this.patientId,
       required this.allergen,
       this.reaction,
@@ -1408,6 +1469,9 @@ class PatientAllergyRow extends DataClass
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['id'] = Variable<int>(id);
+    if (!nullToAbsent || hospitalKey != null) {
+      map['hospital_key'] = Variable<String>(hospitalKey);
+    }
     map['patient_id'] = Variable<int>(patientId);
     map['allergen'] = Variable<String>(allergen);
     if (!nullToAbsent || reaction != null) {
@@ -1421,6 +1485,9 @@ class PatientAllergyRow extends DataClass
   PatientAllergiesCompanion toCompanion(bool nullToAbsent) {
     return PatientAllergiesCompanion(
       id: Value(id),
+      hospitalKey: hospitalKey == null && nullToAbsent
+          ? const Value.absent()
+          : Value(hospitalKey),
       patientId: Value(patientId),
       allergen: Value(allergen),
       reaction: reaction == null && nullToAbsent
@@ -1436,6 +1503,7 @@ class PatientAllergyRow extends DataClass
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return PatientAllergyRow(
       id: serializer.fromJson<int>(json['id']),
+      hospitalKey: serializer.fromJson<String?>(json['hospitalKey']),
       patientId: serializer.fromJson<int>(json['patientId']),
       allergen: serializer.fromJson<String>(json['allergen']),
       reaction: serializer.fromJson<String?>(json['reaction']),
@@ -1448,6 +1516,7 @@ class PatientAllergyRow extends DataClass
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'id': serializer.toJson<int>(id),
+      'hospitalKey': serializer.toJson<String?>(hospitalKey),
       'patientId': serializer.toJson<int>(patientId),
       'allergen': serializer.toJson<String>(allergen),
       'reaction': serializer.toJson<String?>(reaction),
@@ -1458,6 +1527,7 @@ class PatientAllergyRow extends DataClass
 
   PatientAllergyRow copyWith(
           {int? id,
+          Value<String?> hospitalKey = const Value.absent(),
           int? patientId,
           String? allergen,
           Value<String?> reaction = const Value.absent(),
@@ -1465,6 +1535,7 @@ class PatientAllergyRow extends DataClass
           String? createdAt}) =>
       PatientAllergyRow(
         id: id ?? this.id,
+        hospitalKey: hospitalKey.present ? hospitalKey.value : this.hospitalKey,
         patientId: patientId ?? this.patientId,
         allergen: allergen ?? this.allergen,
         reaction: reaction.present ? reaction.value : this.reaction,
@@ -1474,6 +1545,8 @@ class PatientAllergyRow extends DataClass
   PatientAllergyRow copyWithCompanion(PatientAllergiesCompanion data) {
     return PatientAllergyRow(
       id: data.id.present ? data.id.value : this.id,
+      hospitalKey:
+          data.hospitalKey.present ? data.hospitalKey.value : this.hospitalKey,
       patientId: data.patientId.present ? data.patientId.value : this.patientId,
       allergen: data.allergen.present ? data.allergen.value : this.allergen,
       reaction: data.reaction.present ? data.reaction.value : this.reaction,
@@ -1486,6 +1559,7 @@ class PatientAllergyRow extends DataClass
   String toString() {
     return (StringBuffer('PatientAllergyRow(')
           ..write('id: $id, ')
+          ..write('hospitalKey: $hospitalKey, ')
           ..write('patientId: $patientId, ')
           ..write('allergen: $allergen, ')
           ..write('reaction: $reaction, ')
@@ -1496,13 +1570,14 @@ class PatientAllergyRow extends DataClass
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, patientId, allergen, reaction, severity, createdAt);
+  int get hashCode => Object.hash(
+      id, hospitalKey, patientId, allergen, reaction, severity, createdAt);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is PatientAllergyRow &&
           other.id == this.id &&
+          other.hospitalKey == this.hospitalKey &&
           other.patientId == this.patientId &&
           other.allergen == this.allergen &&
           other.reaction == this.reaction &&
@@ -1512,6 +1587,7 @@ class PatientAllergyRow extends DataClass
 
 class PatientAllergiesCompanion extends UpdateCompanion<PatientAllergyRow> {
   final Value<int> id;
+  final Value<String?> hospitalKey;
   final Value<int> patientId;
   final Value<String> allergen;
   final Value<String?> reaction;
@@ -1519,6 +1595,7 @@ class PatientAllergiesCompanion extends UpdateCompanion<PatientAllergyRow> {
   final Value<String> createdAt;
   const PatientAllergiesCompanion({
     this.id = const Value.absent(),
+    this.hospitalKey = const Value.absent(),
     this.patientId = const Value.absent(),
     this.allergen = const Value.absent(),
     this.reaction = const Value.absent(),
@@ -1527,6 +1604,7 @@ class PatientAllergiesCompanion extends UpdateCompanion<PatientAllergyRow> {
   });
   PatientAllergiesCompanion.insert({
     this.id = const Value.absent(),
+    this.hospitalKey = const Value.absent(),
     required int patientId,
     required String allergen,
     this.reaction = const Value.absent(),
@@ -1537,6 +1615,7 @@ class PatientAllergiesCompanion extends UpdateCompanion<PatientAllergyRow> {
         createdAt = Value(createdAt);
   static Insertable<PatientAllergyRow> custom({
     Expression<int>? id,
+    Expression<String>? hospitalKey,
     Expression<int>? patientId,
     Expression<String>? allergen,
     Expression<String>? reaction,
@@ -1545,6 +1624,7 @@ class PatientAllergiesCompanion extends UpdateCompanion<PatientAllergyRow> {
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
+      if (hospitalKey != null) 'hospital_key': hospitalKey,
       if (patientId != null) 'patient_id': patientId,
       if (allergen != null) 'allergen': allergen,
       if (reaction != null) 'reaction': reaction,
@@ -1555,6 +1635,7 @@ class PatientAllergiesCompanion extends UpdateCompanion<PatientAllergyRow> {
 
   PatientAllergiesCompanion copyWith(
       {Value<int>? id,
+      Value<String?>? hospitalKey,
       Value<int>? patientId,
       Value<String>? allergen,
       Value<String?>? reaction,
@@ -1562,6 +1643,7 @@ class PatientAllergiesCompanion extends UpdateCompanion<PatientAllergyRow> {
       Value<String>? createdAt}) {
     return PatientAllergiesCompanion(
       id: id ?? this.id,
+      hospitalKey: hospitalKey ?? this.hospitalKey,
       patientId: patientId ?? this.patientId,
       allergen: allergen ?? this.allergen,
       reaction: reaction ?? this.reaction,
@@ -1575,6 +1657,9 @@ class PatientAllergiesCompanion extends UpdateCompanion<PatientAllergyRow> {
     final map = <String, Expression>{};
     if (id.present) {
       map['id'] = Variable<int>(id.value);
+    }
+    if (hospitalKey.present) {
+      map['hospital_key'] = Variable<String>(hospitalKey.value);
     }
     if (patientId.present) {
       map['patient_id'] = Variable<int>(patientId.value);
@@ -1598,6 +1683,7 @@ class PatientAllergiesCompanion extends UpdateCompanion<PatientAllergyRow> {
   String toString() {
     return (StringBuffer('PatientAllergiesCompanion(')
           ..write('id: $id, ')
+          ..write('hospitalKey: $hospitalKey, ')
           ..write('patientId: $patientId, ')
           ..write('allergen: $allergen, ')
           ..write('reaction: $reaction, ')
@@ -1623,6 +1709,12 @@ class $SettingsTable extends Settings
       requiredDuringInsert: false,
       defaultConstraints:
           GeneratedColumn.constraintIsAlways('PRIMARY KEY AUTOINCREMENT'));
+  static const VerificationMeta _hospitalKeyMeta =
+      const VerificationMeta('hospitalKey');
+  @override
+  late final GeneratedColumn<String> hospitalKey = GeneratedColumn<String>(
+      'hospital_key', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _keyMeta = const VerificationMeta('key');
   @override
   late final GeneratedColumn<String> key = GeneratedColumn<String>(
@@ -1630,8 +1722,7 @@ class $SettingsTable extends Settings
       additionalChecks:
           GeneratedColumn.checkTextLength(minTextLength: 1, maxTextLength: 100),
       type: DriftSqlType.string,
-      requiredDuringInsert: true,
-      defaultConstraints: GeneratedColumn.constraintIsAlways('UNIQUE'));
+      requiredDuringInsert: true);
   static const VerificationMeta _valueMeta = const VerificationMeta('value');
   @override
   late final GeneratedColumn<String> value = GeneratedColumn<String>(
@@ -1644,7 +1735,8 @@ class $SettingsTable extends Settings
       'updated_at', aliasedName, false,
       type: DriftSqlType.string, requiredDuringInsert: true);
   @override
-  List<GeneratedColumn> get $columns => [id, key, value, updatedAt];
+  List<GeneratedColumn> get $columns =>
+      [id, hospitalKey, key, value, updatedAt];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -1657,6 +1749,12 @@ class $SettingsTable extends Settings
     final data = instance.toColumns(true);
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('hospital_key')) {
+      context.handle(
+          _hospitalKeyMeta,
+          hospitalKey.isAcceptableOrUnknown(
+              data['hospital_key']!, _hospitalKeyMeta));
     }
     if (data.containsKey('key')) {
       context.handle(
@@ -1682,11 +1780,17 @@ class $SettingsTable extends Settings
   @override
   Set<GeneratedColumn> get $primaryKey => {id};
   @override
+  List<Set<GeneratedColumn>> get uniqueKeys => [
+        {hospitalKey, key},
+      ];
+  @override
   SettingRow map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return SettingRow(
       id: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}id'])!,
+      hospitalKey: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}hospital_key']),
       key: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}key'])!,
       value: attachedDatabase.typeMapping
@@ -1705,12 +1809,17 @@ class $SettingsTable extends Settings
 class SettingRow extends DataClass implements Insertable<SettingRow> {
   final int id;
 
-  /// Unique setting key, e.g. "uhid_prefix", "uhid_sequence"
+  /// Empty string `''` for app-global settings, canonical hospital key for
+  /// tenant-scoped settings, or `NULL` for quarantined legacy entries.
+  final String? hospitalKey;
+
+  /// Setting key scoped by `(hospital_key, key)`.
   final String key;
   final String value;
   final String updatedAt;
   const SettingRow(
       {required this.id,
+      this.hospitalKey,
       required this.key,
       required this.value,
       required this.updatedAt});
@@ -1718,6 +1827,9 @@ class SettingRow extends DataClass implements Insertable<SettingRow> {
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['id'] = Variable<int>(id);
+    if (!nullToAbsent || hospitalKey != null) {
+      map['hospital_key'] = Variable<String>(hospitalKey);
+    }
     map['key'] = Variable<String>(key);
     map['value'] = Variable<String>(value);
     map['updated_at'] = Variable<String>(updatedAt);
@@ -1727,6 +1839,9 @@ class SettingRow extends DataClass implements Insertable<SettingRow> {
   SettingsCompanion toCompanion(bool nullToAbsent) {
     return SettingsCompanion(
       id: Value(id),
+      hospitalKey: hospitalKey == null && nullToAbsent
+          ? const Value.absent()
+          : Value(hospitalKey),
       key: Value(key),
       value: Value(value),
       updatedAt: Value(updatedAt),
@@ -1738,6 +1853,7 @@ class SettingRow extends DataClass implements Insertable<SettingRow> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return SettingRow(
       id: serializer.fromJson<int>(json['id']),
+      hospitalKey: serializer.fromJson<String?>(json['hospitalKey']),
       key: serializer.fromJson<String>(json['key']),
       value: serializer.fromJson<String>(json['value']),
       updatedAt: serializer.fromJson<String>(json['updatedAt']),
@@ -1748,6 +1864,7 @@ class SettingRow extends DataClass implements Insertable<SettingRow> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'id': serializer.toJson<int>(id),
+      'hospitalKey': serializer.toJson<String?>(hospitalKey),
       'key': serializer.toJson<String>(key),
       'value': serializer.toJson<String>(value),
       'updatedAt': serializer.toJson<String>(updatedAt),
@@ -1755,9 +1872,14 @@ class SettingRow extends DataClass implements Insertable<SettingRow> {
   }
 
   SettingRow copyWith(
-          {int? id, String? key, String? value, String? updatedAt}) =>
+          {int? id,
+          Value<String?> hospitalKey = const Value.absent(),
+          String? key,
+          String? value,
+          String? updatedAt}) =>
       SettingRow(
         id: id ?? this.id,
+        hospitalKey: hospitalKey.present ? hospitalKey.value : this.hospitalKey,
         key: key ?? this.key,
         value: value ?? this.value,
         updatedAt: updatedAt ?? this.updatedAt,
@@ -1765,6 +1887,8 @@ class SettingRow extends DataClass implements Insertable<SettingRow> {
   SettingRow copyWithCompanion(SettingsCompanion data) {
     return SettingRow(
       id: data.id.present ? data.id.value : this.id,
+      hospitalKey:
+          data.hospitalKey.present ? data.hospitalKey.value : this.hospitalKey,
       key: data.key.present ? data.key.value : this.key,
       value: data.value.present ? data.value.value : this.value,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
@@ -1775,6 +1899,7 @@ class SettingRow extends DataClass implements Insertable<SettingRow> {
   String toString() {
     return (StringBuffer('SettingRow(')
           ..write('id: $id, ')
+          ..write('hospitalKey: $hospitalKey, ')
           ..write('key: $key, ')
           ..write('value: $value, ')
           ..write('updatedAt: $updatedAt')
@@ -1783,12 +1908,13 @@ class SettingRow extends DataClass implements Insertable<SettingRow> {
   }
 
   @override
-  int get hashCode => Object.hash(id, key, value, updatedAt);
+  int get hashCode => Object.hash(id, hospitalKey, key, value, updatedAt);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is SettingRow &&
           other.id == this.id &&
+          other.hospitalKey == this.hospitalKey &&
           other.key == this.key &&
           other.value == this.value &&
           other.updatedAt == this.updatedAt);
@@ -1796,17 +1922,20 @@ class SettingRow extends DataClass implements Insertable<SettingRow> {
 
 class SettingsCompanion extends UpdateCompanion<SettingRow> {
   final Value<int> id;
+  final Value<String?> hospitalKey;
   final Value<String> key;
   final Value<String> value;
   final Value<String> updatedAt;
   const SettingsCompanion({
     this.id = const Value.absent(),
+    this.hospitalKey = const Value.absent(),
     this.key = const Value.absent(),
     this.value = const Value.absent(),
     this.updatedAt = const Value.absent(),
   });
   SettingsCompanion.insert({
     this.id = const Value.absent(),
+    this.hospitalKey = const Value.absent(),
     required String key,
     required String value,
     required String updatedAt,
@@ -1815,12 +1944,14 @@ class SettingsCompanion extends UpdateCompanion<SettingRow> {
         updatedAt = Value(updatedAt);
   static Insertable<SettingRow> custom({
     Expression<int>? id,
+    Expression<String>? hospitalKey,
     Expression<String>? key,
     Expression<String>? value,
     Expression<String>? updatedAt,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
+      if (hospitalKey != null) 'hospital_key': hospitalKey,
       if (key != null) 'key': key,
       if (value != null) 'value': value,
       if (updatedAt != null) 'updated_at': updatedAt,
@@ -1829,11 +1960,13 @@ class SettingsCompanion extends UpdateCompanion<SettingRow> {
 
   SettingsCompanion copyWith(
       {Value<int>? id,
+      Value<String?>? hospitalKey,
       Value<String>? key,
       Value<String>? value,
       Value<String>? updatedAt}) {
     return SettingsCompanion(
       id: id ?? this.id,
+      hospitalKey: hospitalKey ?? this.hospitalKey,
       key: key ?? this.key,
       value: value ?? this.value,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -1845,6 +1978,9 @@ class SettingsCompanion extends UpdateCompanion<SettingRow> {
     final map = <String, Expression>{};
     if (id.present) {
       map['id'] = Variable<int>(id.value);
+    }
+    if (hospitalKey.present) {
+      map['hospital_key'] = Variable<String>(hospitalKey.value);
     }
     if (key.present) {
       map['key'] = Variable<String>(key.value);
@@ -1862,6 +1998,7 @@ class SettingsCompanion extends UpdateCompanion<SettingRow> {
   String toString() {
     return (StringBuffer('SettingsCompanion(')
           ..write('id: $id, ')
+          ..write('hospitalKey: $hospitalKey, ')
           ..write('key: $key, ')
           ..write('value: $value, ')
           ..write('updatedAt: $updatedAt')
@@ -1889,6 +2026,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
 
 typedef $$PatientsTableCreateCompanionBuilder = PatientsCompanion Function({
   Value<int?> hospitalId,
+  Value<String?> hospitalKey,
   Value<int> id,
   required String uuid,
   required String uhid,
@@ -1919,6 +2057,7 @@ typedef $$PatientsTableCreateCompanionBuilder = PatientsCompanion Function({
 });
 typedef $$PatientsTableUpdateCompanionBuilder = PatientsCompanion Function({
   Value<int?> hospitalId,
+  Value<String?> hospitalKey,
   Value<int> id,
   Value<String> uuid,
   Value<String> uhid,
@@ -1959,6 +2098,9 @@ class $$PatientsTableFilterComposer
   });
   ColumnFilters<int> get hospitalId => $composableBuilder(
       column: $table.hospitalId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get hospitalKey => $composableBuilder(
+      column: $table.hospitalKey, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<int> get id => $composableBuilder(
       column: $table.id, builder: (column) => ColumnFilters(column));
@@ -2056,6 +2198,9 @@ class $$PatientsTableOrderingComposer
   ColumnOrderings<int> get hospitalId => $composableBuilder(
       column: $table.hospitalId, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get hospitalKey => $composableBuilder(
+      column: $table.hospitalKey, builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<int> get id => $composableBuilder(
       column: $table.id, builder: (column) => ColumnOrderings(column));
 
@@ -2151,6 +2296,9 @@ class $$PatientsTableAnnotationComposer
   });
   GeneratedColumn<int> get hospitalId => $composableBuilder(
       column: $table.hospitalId, builder: (column) => column);
+
+  GeneratedColumn<String> get hospitalKey => $composableBuilder(
+      column: $table.hospitalKey, builder: (column) => column);
 
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
@@ -2258,6 +2406,7 @@ class $$PatientsTableTableManager extends RootTableManager<
               $$PatientsTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback: ({
             Value<int?> hospitalId = const Value.absent(),
+            Value<String?> hospitalKey = const Value.absent(),
             Value<int> id = const Value.absent(),
             Value<String> uuid = const Value.absent(),
             Value<String> uhid = const Value.absent(),
@@ -2288,6 +2437,7 @@ class $$PatientsTableTableManager extends RootTableManager<
           }) =>
               PatientsCompanion(
             hospitalId: hospitalId,
+            hospitalKey: hospitalKey,
             id: id,
             uuid: uuid,
             uhid: uhid,
@@ -2318,6 +2468,7 @@ class $$PatientsTableTableManager extends RootTableManager<
           ),
           createCompanionCallback: ({
             Value<int?> hospitalId = const Value.absent(),
+            Value<String?> hospitalKey = const Value.absent(),
             Value<int> id = const Value.absent(),
             required String uuid,
             required String uhid,
@@ -2348,6 +2499,7 @@ class $$PatientsTableTableManager extends RootTableManager<
           }) =>
               PatientsCompanion.insert(
             hospitalId: hospitalId,
+            hospitalKey: hospitalKey,
             id: id,
             uuid: uuid,
             uhid: uhid,
@@ -2398,6 +2550,7 @@ typedef $$PatientsTableProcessedTableManager = ProcessedTableManager<
 typedef $$PatientAllergiesTableCreateCompanionBuilder
     = PatientAllergiesCompanion Function({
   Value<int> id,
+  Value<String?> hospitalKey,
   required int patientId,
   required String allergen,
   Value<String?> reaction,
@@ -2407,6 +2560,7 @@ typedef $$PatientAllergiesTableCreateCompanionBuilder
 typedef $$PatientAllergiesTableUpdateCompanionBuilder
     = PatientAllergiesCompanion Function({
   Value<int> id,
+  Value<String?> hospitalKey,
   Value<int> patientId,
   Value<String> allergen,
   Value<String?> reaction,
@@ -2425,6 +2579,9 @@ class $$PatientAllergiesTableFilterComposer
   });
   ColumnFilters<int> get id => $composableBuilder(
       column: $table.id, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get hospitalKey => $composableBuilder(
+      column: $table.hospitalKey, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<int> get patientId => $composableBuilder(
       column: $table.patientId, builder: (column) => ColumnFilters(column));
@@ -2454,6 +2611,9 @@ class $$PatientAllergiesTableOrderingComposer
   ColumnOrderings<int> get id => $composableBuilder(
       column: $table.id, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get hospitalKey => $composableBuilder(
+      column: $table.hospitalKey, builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<int> get patientId => $composableBuilder(
       column: $table.patientId, builder: (column) => ColumnOrderings(column));
 
@@ -2481,6 +2641,9 @@ class $$PatientAllergiesTableAnnotationComposer
   });
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get hospitalKey => $composableBuilder(
+      column: $table.hospitalKey, builder: (column) => column);
 
   GeneratedColumn<int> get patientId =>
       $composableBuilder(column: $table.patientId, builder: (column) => column);
@@ -2526,6 +2689,7 @@ class $$PatientAllergiesTableTableManager extends RootTableManager<
               $$PatientAllergiesTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback: ({
             Value<int> id = const Value.absent(),
+            Value<String?> hospitalKey = const Value.absent(),
             Value<int> patientId = const Value.absent(),
             Value<String> allergen = const Value.absent(),
             Value<String?> reaction = const Value.absent(),
@@ -2534,6 +2698,7 @@ class $$PatientAllergiesTableTableManager extends RootTableManager<
           }) =>
               PatientAllergiesCompanion(
             id: id,
+            hospitalKey: hospitalKey,
             patientId: patientId,
             allergen: allergen,
             reaction: reaction,
@@ -2542,6 +2707,7 @@ class $$PatientAllergiesTableTableManager extends RootTableManager<
           ),
           createCompanionCallback: ({
             Value<int> id = const Value.absent(),
+            Value<String?> hospitalKey = const Value.absent(),
             required int patientId,
             required String allergen,
             Value<String?> reaction = const Value.absent(),
@@ -2550,6 +2716,7 @@ class $$PatientAllergiesTableTableManager extends RootTableManager<
           }) =>
               PatientAllergiesCompanion.insert(
             id: id,
+            hospitalKey: hospitalKey,
             patientId: patientId,
             allergen: allergen,
             reaction: reaction,
@@ -2580,12 +2747,14 @@ typedef $$PatientAllergiesTableProcessedTableManager = ProcessedTableManager<
     PrefetchHooks Function()>;
 typedef $$SettingsTableCreateCompanionBuilder = SettingsCompanion Function({
   Value<int> id,
+  Value<String?> hospitalKey,
   required String key,
   required String value,
   required String updatedAt,
 });
 typedef $$SettingsTableUpdateCompanionBuilder = SettingsCompanion Function({
   Value<int> id,
+  Value<String?> hospitalKey,
   Value<String> key,
   Value<String> value,
   Value<String> updatedAt,
@@ -2602,6 +2771,9 @@ class $$SettingsTableFilterComposer
   });
   ColumnFilters<int> get id => $composableBuilder(
       column: $table.id, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get hospitalKey => $composableBuilder(
+      column: $table.hospitalKey, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<String> get key => $composableBuilder(
       column: $table.key, builder: (column) => ColumnFilters(column));
@@ -2625,6 +2797,9 @@ class $$SettingsTableOrderingComposer
   ColumnOrderings<int> get id => $composableBuilder(
       column: $table.id, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get hospitalKey => $composableBuilder(
+      column: $table.hospitalKey, builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<String> get key => $composableBuilder(
       column: $table.key, builder: (column) => ColumnOrderings(column));
 
@@ -2646,6 +2821,9 @@ class $$SettingsTableAnnotationComposer
   });
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get hospitalKey => $composableBuilder(
+      column: $table.hospitalKey, builder: (column) => column);
 
   GeneratedColumn<String> get key =>
       $composableBuilder(column: $table.key, builder: (column) => column);
@@ -2681,24 +2859,28 @@ class $$SettingsTableTableManager extends RootTableManager<
               $$SettingsTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback: ({
             Value<int> id = const Value.absent(),
+            Value<String?> hospitalKey = const Value.absent(),
             Value<String> key = const Value.absent(),
             Value<String> value = const Value.absent(),
             Value<String> updatedAt = const Value.absent(),
           }) =>
               SettingsCompanion(
             id: id,
+            hospitalKey: hospitalKey,
             key: key,
             value: value,
             updatedAt: updatedAt,
           ),
           createCompanionCallback: ({
             Value<int> id = const Value.absent(),
+            Value<String?> hospitalKey = const Value.absent(),
             required String key,
             required String value,
             required String updatedAt,
           }) =>
               SettingsCompanion.insert(
             id: id,
+            hospitalKey: hospitalKey,
             key: key,
             value: value,
             updatedAt: updatedAt,

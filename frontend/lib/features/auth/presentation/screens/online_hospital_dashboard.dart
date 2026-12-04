@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/auth/online_hospital_session.dart';
+import 'package:hospital_management/core/cache/tenant_cache.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/data/remote/online_clinical_api.dart';
 
@@ -18,17 +20,32 @@ const _appointmentStatuses = [
 final onlineHospitalDashboardStatsProvider =
     FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
   final session = ref.watch(onlineHospitalSessionProvider);
-  if (!session.isAuthenticated) {
+  final hospitalKey = ref.watch(activeHospitalKeyProvider);
+  if (!session.isAuthenticated ||
+      !TenantScope.isScopedHospitalKey(hospitalKey)) {
     throw const OnlineApiException(
         'Sign in to your Hospital account to view dashboard statistics.',
         statusCode: 401);
   }
+  final scopedKey = hospitalKey!.trim();
+  final guard = TenantLiveGuard(ref, scopedKey);
 
   final now = DateTime.now();
   final date = '${now.year.toString().padLeft(4, '0')}-'
       '${now.month.toString().padLeft(2, '0')}-'
       '${now.day.toString().padLeft(2, '0')}';
-  return ref.read(onlineClinicalApiProvider).dashboardStats(date: date);
+  final stats =
+      await ref.watch(onlineClinicalApiProvider).dashboardStats(date: date);
+  guard.assertStillActive(
+    'Discarded stale online dashboard statistics after hospital switch.',
+  );
+  ref.read(tenantCacheCoordinatorProvider).dataCache.putIfCurrent(
+        expectedHospitalKey: scopedKey,
+        currentHospitalKey: guard.readLatestHospitalKey(),
+        key: 'online_hospital_dashboard:$date',
+        value: stats,
+      );
+  return stats;
 });
 
 class OnlineHospitalDashboardScreen extends ConsumerWidget {

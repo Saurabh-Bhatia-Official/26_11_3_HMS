@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/remote/backend_api_client.dart';
 
@@ -36,29 +37,83 @@ class SyncStatusInfo {
 }
 
 class HmsSyncService {
-  HmsSyncService(this._database, this._api, {this.isAuthenticated = false, this.isHospitalScoped = false});
+  HmsSyncService(
+    this._database,
+    this._api, {
+    this.isAuthenticated = false,
+    this.isHospitalScoped = false,
+    String? hospitalKey,
+    String? Function()? activeHospitalKeyResolver,
+  })  : _explicitHospitalKey = hospitalKey,
+        _activeHospitalKeyResolver = activeHospitalKeyResolver;
 
-  static bool _isSyncing = false;
+  static final Set<String> _activeSyncHospitalKeys = <String>{};
 
   final AppDatabase _database;
   final BackendApiClient _api;
+  final String? _explicitHospitalKey;
+  final String? Function()? _activeHospitalKeyResolver;
   bool isAuthenticated;
   bool isHospitalScoped;
 
-  bool get isSyncing => _isSyncing;
+  String? _resolveScopedHospitalKey() {
+    final candidate = _explicitHospitalKey ??
+        _activeHospitalKeyResolver?.call() ??
+        _database.activeHospitalKey;
+    if (!TenantScope.isScopedHospitalKey(candidate)) return null;
+    return candidate!.trim();
+  }
+
+  bool _isStillActiveHospital(String expectedHospitalKey) {
+    final activeResolver = _activeHospitalKeyResolver;
+    if (activeResolver != null) {
+      return activeResolver() == expectedHospitalKey;
+    }
+    final dbActive = _database.activeHospitalKey;
+    if (_explicitHospitalKey != null) {
+      return dbActive == null || dbActive == expectedHospitalKey;
+    }
+    return dbActive == expectedHospitalKey;
+  }
+
+  bool get isSyncing {
+    final key = _resolveScopedHospitalKey();
+    if (key != null) return _activeSyncHospitalKeys.contains(key);
+    return _activeSyncHospitalKeys.isNotEmpty;
+  }
 
   Future<SyncStatusInfo> getStatus() async {
-    final pending = await _database.hmsDao.getPendingSyncCount();
-    final failed = await _database.hmsDao.getFailedSyncCount();
-    final lastSync = await _database.getSetting('last_synced_at');
-    final lastErr = await _database.getSetting('last_sync_error');
+    final hospitalKey = _resolveScopedHospitalKey();
+    if (hospitalKey == null) {
+      return SyncStatusInfo(
+        isSyncing: false,
+        isConfigured: _api.isConfigured,
+        pendingCount: 0,
+        failedCount: 0,
+      );
+    }
+
+    final pending = await _database.hmsDao.getPendingSyncCount(
+      hospitalKey: hospitalKey,
+    );
+    final failed = await _database.hmsDao.getFailedSyncCount(
+      hospitalKey: hospitalKey,
+    );
+    final lastSync = await _database.getSetting(
+      'last_synced_at',
+      hospitalKey: hospitalKey,
+    );
+    final lastErr = await _database.getSetting(
+      'last_sync_error',
+      hospitalKey: hospitalKey,
+    );
 
     String? backendPrimaryDb;
     String? backendPeerDb;
     bool backendPeerConnected = false;
     if (_api.isConfigured && isAuthenticated) {
       final remoteStatus = await _api.syncStatus();
-      if (remoteStatus != null) {
+      if (remoteStatus != null && _isStillActiveHospital(hospitalKey)) {
         backendPrimaryDb = remoteStatus['primaryDatabase']?.toString();
         backendPeerDb = remoteStatus['peerDatabase']?.toString();
         backendPeerConnected = remoteStatus['peerConnected'] == true;
@@ -66,7 +121,7 @@ class HmsSyncService {
     }
 
     return SyncStatusInfo(
-      isSyncing: _isSyncing,
+      isSyncing: _activeSyncHospitalKeys.contains(hospitalKey),
       isConfigured: _api.isConfigured,
       pendingCount: pending,
       failedCount: failed,
@@ -79,10 +134,18 @@ class HmsSyncService {
   }
 
   Future<List<String>> syncPending() async {
-    if (!_api.isConfigured || _isSyncing) return const [];
-    _isSyncing = true;
+    final hospitalKey = _resolveScopedHospitalKey();
+    if (!_api.isConfigured ||
+        hospitalKey == null ||
+        !_isStillActiveHospital(hospitalKey) ||
+        _activeSyncHospitalKeys.contains(hospitalKey)) {
+      return const [];
+    }
+    _activeSyncHospitalKeys.add(hospitalKey);
     try {
-      final queued = await _database.hmsDao.getPendingSyncOperations();
+      final queued = await _database.hmsDao.getPendingSyncOperations(
+        hospitalKey: hospitalKey,
+      );
       final indexed = queued.indexed.toList()
         ..sort((a, b) {
           final priority = _syncPriority(a.$2['resource_type'] as String)
@@ -92,19 +155,36 @@ class HmsSyncService {
       final operations = indexed.map((entry) => entry.$2).toList();
       final errors = <String>[];
       for (final operation in operations) {
+        if (!_isStillActiveHospital(hospitalKey)) break;
         final operationId = operation['operation_id'] as String;
         try {
           final method = (operation['method'] as String).toUpperCase();
           final path = operation['path'] as String;
           final payload =
               jsonDecode(operation['payload_json'] as String) as Object?;
+          if (payload is Map &&
+              !TenantScope.snapshotMatchesHospitalKey(
+                Map<String, dynamic>.from(payload),
+                hospitalKey,
+              )) {
+            await _database.hmsDao.markSyncOperationFailed(
+              operationId,
+              'Blocked cross-hospital sync payload.',
+              hospitalKey: hospitalKey,
+            );
+            errors.add('Blocked cross-hospital sync payload.');
+            continue;
+          }
 
           final resourceType = operation['resource_type'] as String;
           if (resourceType == 'admission' && payload is Map) {
             final visitUuid = payload['visitUuid']?.toString();
             if (visitUuid != null) {
               final dependency =
-                  await _database.hmsDao.getSyncOperationStatus(visitUuid);
+                  await _database.hmsDao.getSyncOperationStatus(
+                visitUuid,
+                hospitalKey: hospitalKey,
+              );
               if (dependency != null && dependency != 'completed') continue;
             }
           }
@@ -114,8 +194,10 @@ class HmsSyncService {
               throw const BackendApiException(
                   'Cancellation operation has no admission UUID.');
             }
-            final dependency =
-                await _database.hmsDao.getSyncOperationStatus(admissionUuid);
+            final dependency = await _database.hmsDao.getSyncOperationStatus(
+              admissionUuid,
+              hospitalKey: hospitalKey,
+            );
             // A missing create outbox row means this admission was imported from
             // the server or its create operation was already compacted. Pending,
             // failed, or otherwise nonterminal creates still block cancellation.
@@ -126,11 +208,15 @@ class HmsSyncService {
             final admissionUuid = _admissionUuidFromPath(path);
             if (admissionUuid != null) {
               final dependency =
-                  await _database.hmsDao.getSyncOperationStatus(admissionUuid);
+                  await _database.hmsDao.getSyncOperationStatus(
+                admissionUuid,
+                hospitalKey: hospitalKey,
+              );
               if (dependency != null && dependency != 'completed') continue;
             }
           }
 
+          if (!_isStillActiveHospital(hospitalKey)) break;
           dynamic response;
           if (method == 'POST') {
             response = await _api.post(path,
@@ -144,6 +230,18 @@ class HmsSyncService {
           } else {
             throw BackendApiException('Unsupported sync method: $method');
           }
+          if (!_isStillActiveHospital(hospitalKey)) break;
+
+          if (response is Map &&
+              !TenantScope.snapshotMatchesHospitalKey(
+                Map<String, dynamic>.from(response),
+                hospitalKey,
+              )) {
+            throw const TenantContextException(
+              'Rejected sync acknowledgement belonging to another hospital.',
+            );
+          }
+
           if (method == 'POST' &&
               operation['resource_type'] == 'visit' &&
               response is Map &&
@@ -156,6 +254,7 @@ class HmsSyncService {
                   : 0,
               serverVisitId: (response['id'] as num).toInt(),
               serverVisitUuid: response['uuid'] as String,
+              hospitalKey: hospitalKey,
             );
           }
           if (method == 'POST' &&
@@ -178,13 +277,35 @@ class HmsSyncService {
                   'Backend acknowledgement did not confirm admission cancellation.');
             }
           }
-          await _database.hmsDao.markSyncOperationComplete(operationId);
+          if (!_isStillActiveHospital(hospitalKey)) break;
+          await _database.hmsDao.markSyncOperationComplete(
+            operationId,
+            hospitalKey: hospitalKey,
+          );
         } on BackendConnectionException {
+          if (!_isStillActiveHospital(hospitalKey)) break;
           errors.add('Saved locally; waiting for online connection.');
           await _database.saveSetting(
-              'last_sync_error', 'Connection unavailable');
+            'last_sync_error',
+            'Connection unavailable',
+            hospitalKey: hospitalKey,
+          );
           break;
+        } on TenantContextException catch (error) {
+          if (!_isStillActiveHospital(hospitalKey)) break;
+          await _database.hmsDao.markSyncOperationFailed(
+            operationId,
+            error.message,
+            hospitalKey: hospitalKey,
+          );
+          errors.add(error.message);
+          await _database.saveSetting(
+            'last_sync_error',
+            error.message,
+            hospitalKey: hospitalKey,
+          );
         } on BackendApiException catch (error) {
+          if (!_isStillActiveHospital(hospitalKey)) break;
           // If conflict/already exists (e.g. 409), treat as completed to avoid blocking the queue
           final isOpd = const {
             'visit',
@@ -200,34 +321,68 @@ class HmsSyncService {
           if (!isOpd &&
               (error.statusCode == 409 ||
                   error.message.toLowerCase().contains('already exists'))) {
-            await _database.hmsDao.markSyncOperationComplete(operationId);
+            await _database.hmsDao.markSyncOperationComplete(
+              operationId,
+              hospitalKey: hospitalKey,
+            );
           } else {
-            await _database.hmsDao
-                .markSyncOperationFailed(operationId, error.message);
+            await _database.hmsDao.markSyncOperationFailed(
+              operationId,
+              error.message,
+              hospitalKey: hospitalKey,
+            );
             errors.add(error.message);
-            await _database.saveSetting('last_sync_error', error.message);
+            await _database.saveSetting(
+              'last_sync_error',
+              error.message,
+              hospitalKey: hospitalKey,
+            );
           }
         } on FormatException catch (error) {
-          await _database.hmsDao
-              .markSyncOperationFailed(operationId, error.message);
+          if (!_isStillActiveHospital(hospitalKey)) break;
+          await _database.hmsDao.markSyncOperationFailed(
+            operationId,
+            error.message,
+            hospitalKey: hospitalKey,
+          );
           errors.add('Invalid queued request: ${error.message}');
-          await _database.saveSetting('last_sync_error', error.message);
+          await _database.saveSetting(
+            'last_sync_error',
+            error.message,
+            hospitalKey: hospitalKey,
+          );
         } catch (e) {
-          await _database.hmsDao
-              .markSyncOperationFailed(operationId, e.toString());
+          if (!_isStillActiveHospital(hospitalKey)) break;
+          await _database.hmsDao.markSyncOperationFailed(
+            operationId,
+            e.toString(),
+            hospitalKey: hospitalKey,
+          );
           errors.add(e.toString());
-          await _database.saveSetting('last_sync_error', e.toString());
+          await _database.saveSetting(
+            'last_sync_error',
+            e.toString(),
+            hospitalKey: hospitalKey,
+          );
         }
       }
 
-      if (errors.isEmpty) {
+      if (errors.isEmpty && _isStillActiveHospital(hospitalKey)) {
         final nowIso = DateTime.now().toLocal().toIso8601String();
-        await _database.saveSetting('last_synced_at', nowIso);
-        await _database.saveSetting('last_sync_error', '');
+        await _database.saveSetting(
+          'last_synced_at',
+          nowIso,
+          hospitalKey: hospitalKey,
+        );
+        await _database.saveSetting(
+          'last_sync_error',
+          '',
+          hospitalKey: hospitalKey,
+        );
       }
       return errors;
     } finally {
-      _isSyncing = false;
+      _activeSyncHospitalKeys.remove(hospitalKey);
     }
   }
 
@@ -246,18 +401,31 @@ class HmsSyncService {
   }
 
   Future<void> retryFailedOperations() async {
-    await _database.hmsDao.retryAllFailedSyncOperations();
+    final hospitalKey = _resolveScopedHospitalKey();
+    if (hospitalKey == null || !_isStillActiveHospital(hospitalKey)) return;
+    await _database.hmsDao.retryAllFailedSyncOperations(
+      hospitalKey: hospitalKey,
+    );
     await syncPending();
   }
 
   Future<List<String>> syncAll() async {
-    if (!_api.isConfigured || !isAuthenticated || !isHospitalScoped) {
+    final hospitalKey = _resolveScopedHospitalKey();
+    if (!_api.isConfigured ||
+        !isAuthenticated ||
+        !isHospitalScoped ||
+        hospitalKey == null ||
+        !_isStillActiveHospital(hospitalKey)) {
       return const [];
     }
     // Automatically re-queue previously failed mutations when retrying in background
-    await _database.hmsDao.retryAllFailedSyncOperations();
+    await _database.hmsDao.retryAllFailedSyncOperations(
+      hospitalKey: hospitalKey,
+    );
     final errors = await syncPending();
-    if (_api.isConfigured && isHospitalScoped) {
+    if (_api.isConfigured &&
+        isHospitalScoped &&
+        _isStillActiveHospital(hospitalKey)) {
       try {
         await pullLatestChanges();
       } catch (e) {
@@ -268,36 +436,58 @@ class HmsSyncService {
   }
 
   Future<void> pullLatestChanges() async {
-    if (!_api.isConfigured || !isAuthenticated || !isHospitalScoped) return;
+    final hospitalKey = _resolveScopedHospitalKey();
+    if (!_api.isConfigured ||
+        !isAuthenticated ||
+        !isHospitalScoped ||
+        hospitalKey == null ||
+        !_isStillActiveHospital(hospitalKey)) {
+      return;
+    }
     try {
       // 1. Pull latest bed states from facility endpoint
       final bedsRes = await _api.get('/api/v1/facilities/beds');
+      if (!_isStillActiveHospital(hospitalKey)) return;
       if (bedsRes is List) {
         for (final item in bedsRes) {
+          if (!_isStillActiveHospital(hospitalKey)) return;
           if (item is Map) {
-            final bedNo = (item['bedNumber'] ?? item['bedNo'])?.toString();
-            final status = item['status']?.toString();
+            final map = Map<String, dynamic>.from(item);
+            if (!TenantScope.snapshotMatchesHospitalKey(map, hospitalKey)) {
+              continue;
+            }
+            final bedNo = (map['bedNumber'] ?? map['bedNo'])?.toString();
+            final status = map['status']?.toString();
             if (bedNo != null && status != null) {
               final normalized = switch (status.trim().toLowerCase()) {
                 'occupied' => 'Occupied',
                 'cleaning' || 'maintenance' => 'Cleaning',
                 _ => 'Available',
               };
-              await _database.customStatement('''
-                UPDATE beds SET status = '$normalized'
-                WHERE bed_no = '${bedNo.replaceAll("'", "''")}'
-              ''');
+              await _database.customStatement(
+                'UPDATE beds SET status = ? WHERE hospital_key = ? AND bed_no = ?',
+                [normalized, hospitalKey, bedNo],
+              );
             }
           }
         }
       }
 
       // 2. Pull latest IPD admissions into local SQLite
+      if (!_isStillActiveHospital(hospitalKey)) return;
       final ipdRes = await _api.get('/api/ipd/admissions');
+      if (!_isStillActiveHospital(hospitalKey)) return;
       if (ipdRes is List) {
         for (final item in ipdRes.whereType<Map>()) {
-          await _database.hmsDao
-              .insertRemoteIpdAdmission(Map<String, dynamic>.from(item));
+          if (!_isStillActiveHospital(hospitalKey)) return;
+          final map = Map<String, dynamic>.from(item);
+          if (!TenantScope.snapshotMatchesHospitalKey(map, hospitalKey)) {
+            continue;
+          }
+          await _database.hmsDao.insertRemoteIpdAdmission(
+            map,
+            hospitalKey: hospitalKey,
+          );
         }
       }
     } on BackendConnectionException {
@@ -315,14 +505,20 @@ class HmsSyncService {
   void startAutoSync({Duration interval = const Duration(seconds: 12)}) {
     _autoSyncTimer?.cancel();
     _database.hmsDao.onSyncEnqueued = _scheduleImmediateSync;
-    if (_api.isConfigured && isAuthenticated && isHospitalScoped) {
+    if (_api.isConfigured &&
+        isAuthenticated &&
+        isHospitalScoped &&
+        _resolveScopedHospitalKey() != null) {
       unawaited(syncAll());
     }
     _autoSyncTimer = Timer.periodic(interval, (_) async {
+      final key = _resolveScopedHospitalKey();
       if (_api.isConfigured &&
           isAuthenticated &&
           isHospitalScoped &&
-          !_isSyncing) {
+          key != null &&
+          _isStillActiveHospital(key) &&
+          !_activeSyncHospitalKeys.contains(key)) {
         try {
           await syncAll();
         } catch (_) {}
@@ -331,13 +527,23 @@ class HmsSyncService {
   }
 
   void _scheduleImmediateSync() {
-    if (!_api.isConfigured || !isAuthenticated || !isHospitalScoped) return;
+    final key = _resolveScopedHospitalKey();
+    if (!_api.isConfigured ||
+        !isAuthenticated ||
+        !isHospitalScoped ||
+        key == null ||
+        !_isStillActiveHospital(key)) {
+      return;
+    }
     _debounceTimer?.cancel();
     _debounceTimer = Timer(const Duration(milliseconds: 500), () {
+      final currentKey = _resolveScopedHospitalKey();
       if (_api.isConfigured &&
           isAuthenticated &&
           isHospitalScoped &&
-          !_isSyncing) {
+          currentKey != null &&
+          _isStillActiveHospital(currentKey) &&
+          !_activeSyncHospitalKeys.contains(currentKey)) {
         unawaited(syncAll());
       }
     });
@@ -405,13 +611,21 @@ class SyncStatusNotifier extends StateNotifier<AsyncValue<SyncStatusInfo>> {
 
 final hmsSyncServiceProvider = Provider<HmsSyncService>((ref) {
   final session = ref.watch(sessionProvider);
+  final activeHospitalKey = ref.watch(activeHospitalKeyProvider);
   final user = session.user;
-  return HmsSyncService(
+  final service = HmsSyncService(
     ref.watch(appDatabaseProvider),
     ref.watch(backendApiClientProvider),
     isAuthenticated: session.isAuthenticated && (user?.isRemote ?? false),
     isHospitalScoped: user?.isHospitalScopedRemote ?? false,
+    hospitalKey: activeHospitalKey,
+    activeHospitalKeyResolver: createActiveHospitalKeyReader(
+      ref,
+      initialHospitalKey: activeHospitalKey,
+    ),
   );
+  ref.onDispose(service.stopAutoSync);
+  return service;
 });
 
 final syncStatusNotifierProvider =

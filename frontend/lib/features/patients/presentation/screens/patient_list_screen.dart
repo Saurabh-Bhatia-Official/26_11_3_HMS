@@ -4,6 +4,7 @@ import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/auth/online_hospital_session.dart';
 import 'package:hospital_management/core/permissions/permission_service.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/empty_state.dart';
 import 'package:hospital_management/domain/entities/patient.dart';
@@ -19,7 +20,21 @@ class PatientListScreen extends ConsumerStatefulWidget {
 class _PatientListScreenState extends ConsumerState<PatientListScreen> {
   final _searchController = TextEditingController();
 
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        _searchController.clear();
+        ref.read(patientSearchQueryProvider.notifier).state = '';
+      }
+    });
+  }
+
   void _confirmDeletePatient(Patient patient) {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -34,8 +49,14 @@ class _PatientListScreenState extends ConsumerState<PatientListScreen> {
             style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
             onPressed: () async {
               Navigator.pop(ctx);
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               final repo = ref.read(patientRepositoryProvider);
               await repo.softDelete(patient.id);
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               ref.invalidate(patientListProvider);
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
