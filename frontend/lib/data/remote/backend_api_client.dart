@@ -37,11 +37,110 @@ class BackendApiClient {
   static const _accessTokenKey = 'caresync_access_token';
   static const _refreshTokenKey = 'caresync_refresh_token';
 
-  final Uri? _baseUri;
+  Uri? _baseUri;
   final http.Client _client;
   final FlutterSecureStorage _storage;
 
   bool get isConfigured => _baseUri != null;
+  String? get baseUrl => _baseUri?.toString().replaceAll(RegExp(r'/$'), '');
+
+  void setBaseUrl(String? url) {
+    _baseUri = _parseBaseUrl(url ?? '');
+  }
+
+  Future<Map<String, dynamic>?> restoreAuthenticatedUser() async {
+    if (!isConfigured) return null;
+    final accessToken = await _storage.read(key: _accessTokenKey);
+    final refreshToken = await _storage.read(key: _refreshTokenKey);
+    if ((accessToken == null || accessToken.isEmpty) &&
+        (refreshToken == null || refreshToken.isEmpty)) {
+      return null;
+    }
+    try {
+      final response = await _send('GET', '/api/auth/me');
+      return _asObject(response);
+    } on BackendApiException catch (error) {
+      if (error.statusCode == 401 || error.statusCode == 403) {
+        await clearCredentials();
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> currentHospital() async =>
+      _asObject(await get('/api/v1/hospitals/me'));
+
+  Future<Map<String, dynamic>> registerHospital({
+    required String name,
+    required String code,
+    required String type,
+    required String address,
+    required String phone,
+    required String email,
+    required String taxId,
+    required String adminUsername,
+    required String adminPassword,
+    required String adminFullName,
+  }) async {
+    final response = await _send(
+      'POST',
+      '/api/v1/hospital-registrations',
+      authenticated: false,
+      body: {
+        'name': name,
+        'code': code,
+        'type': type,
+        'address': address,
+        'phone': phone,
+        'email': email,
+        'taxId': taxId,
+        'adminUsername': adminUsername,
+        'adminPassword': adminPassword,
+        'adminFullName': adminFullName,
+      },
+    );
+    return _asObject(response);
+  }
+
+  Future<List<Map<String, dynamic>>> pendingHospitalRegistrations() async {
+    final response = await get('/api/v1/platform/hospital-registrations');
+    if (response is List) {
+      return response.whereType<Map<String, dynamic>>().toList();
+    }
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> approveHospitalRegistration(
+          String registrationId) async =>
+      _asObject(await post(
+          '/api/v1/platform/hospital-registrations/$registrationId/approve'));
+
+  Future<void> rejectHospitalRegistration(String registrationId) async {
+    await post(
+        '/api/v1/platform/hospital-registrations/$registrationId/reject');
+  }
+
+  Future<Map<String, dynamic>> platformHospitals(
+      {String? status, int page = 0, int size = 50}) async {
+    final query = <String, String>{
+      'page': '$page',
+      'size': '$size',
+      if (status != null && status.isNotEmpty) 'status': status,
+    };
+    return _asObject(await get('/api/v1/platform/hospitals', query: query));
+  }
+
+  Future<Map<String, dynamic>?> syncStatus() async {
+    if (!isConfigured) return null;
+    try {
+      return _asObject(await get('/api/sync/status'));
+    } on BackendConnectionException {
+      return null;
+    } on BackendApiException {
+      return null;
+    }
+  }
 
   Future<Map<String, dynamic>> login(String username, String password) async {
     final response = await _send(

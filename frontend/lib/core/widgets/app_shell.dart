@@ -458,7 +458,7 @@ class _AppShellState extends ConsumerState<AppShell> {
                     Gap(10),
                     Expanded(
                       child: Text(
-                        'Local SQLite (Drift) ⇄ Cloud PostgreSQL\nCareSync Bidirectional Data Bridge',
+                        'Local SQLite (Drift) ⇄ Cloud PostgreSQL\nAutomatic Two-Way Synchronization (Active)',
                         style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                       ),
                     ),
@@ -466,6 +466,34 @@ class _AppShellState extends ConsumerState<AppShell> {
                 ),
               ),
               const Gap(16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Sync Mode:'),
+                  Text(
+                    status.isConfigured
+                        ? 'Automatic Two-Way (12s + on-save)'
+                        : 'Offline Local SQLite (Auto-sync when online)',
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                  ),
+                ],
+              ),
+              if (status.backendPrimaryDb != null) ...[
+                const Gap(8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Backend DB Mirror:'),
+                    Text(
+                      status.backendPeerConnected
+                          ? '${status.backendPrimaryDb} ⇄ ${status.backendPeerDb}'
+                          : '${status.backendPrimaryDb} (peer ${status.backendPeerDb ?? "none"})',
+                      style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ],
+              const Gap(8),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -548,33 +576,6 @@ class _AppShellState extends ConsumerState<AppShell> {
           ),
         ),
         actions: [
-          if (status.failedCount > 0)
-            OutlinedButton.icon(
-              onPressed: () async {
-                Navigator.pop(ctx);
-                await ref.read(syncStatusNotifierProvider.notifier).retryFailed();
-              },
-              icon: const Icon(Icons.refresh_rounded, size: 16),
-              label: const Text('Retry Failed'),
-            ),
-          FilledButton.icon(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              final errors = await ref.read(syncStatusNotifierProvider.notifier).triggerSync();
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(errors.isEmpty
-                        ? 'Synchronization completed successfully!'
-                        : 'Sync finished with ${errors.length} notice(s): ${errors.first}'),
-                    backgroundColor: errors.isEmpty ? Colors.green.shade800 : Colors.orange.shade800,
-                  ),
-                );
-              }
-            },
-            icon: const Icon(Icons.sync_rounded, size: 16),
-            label: const Text('Sync Now'),
-          ),
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Close'),
@@ -967,19 +968,23 @@ class _AppShellState extends ConsumerState<AppShell> {
                 if (status.isSyncing) {
                   badgeColor = Colors.blue;
                   badgeIcon = Icons.sync_rounded;
-                  tooltipText = 'Synchronizing with PostgreSQL...';
+                  tooltipText = 'Auto-syncing SQLite ⇄ PostgreSQL...';
                 } else if (status.failedCount > 0) {
                   badgeColor = Colors.redAccent;
                   badgeIcon = Icons.sync_problem_rounded;
-                  tooltipText = '${status.failedCount} sync error(s) - Tap to retry';
+                  tooltipText =
+                      '${status.failedCount} sync notice(s) — Auto-retrying';
                 } else if (status.pendingCount > 0) {
                   badgeColor = Colors.amber.shade700;
                   badgeIcon = Icons.cloud_upload_rounded;
-                  tooltipText = '${status.pendingCount} pending local record(s) - Tap to sync';
+                  tooltipText =
+                      '${status.pendingCount} pending record(s) — Auto-sync queued';
                 } else if (!status.isConfigured) {
                   badgeColor = Colors.grey;
                   badgeIcon = Icons.cloud_off_rounded;
-                  tooltipText = 'Offline Mode (Local Drift DB)';
+                  tooltipText = 'Offline Mode (Local SQLite)';
+                } else {
+                  tooltipText = 'Auto-Synced (SQLite ⇄ PostgreSQL)';
                 }
 
                 return Tooltip(

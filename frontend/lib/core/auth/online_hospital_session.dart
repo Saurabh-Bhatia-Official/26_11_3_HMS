@@ -5,7 +5,6 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:hospital_management/data/remote/hospital_api_client.dart';
 
 class OnlineHospitalUser {
-
   factory OnlineHospitalUser.fromJson(Map<String, dynamic> json) {
     final id = int.tryParse(json['id'].toString());
     final hospitalId = json['hospitalId']?.toString();
@@ -47,7 +46,6 @@ class OnlineHospitalUser {
 }
 
 class OnlineHospitalProfile {
-
   factory OnlineHospitalProfile.fromJson(Map<String, dynamic> json) {
     final id = json['hospitalId']?.toString();
     final uuid = json['hospitalUuid']?.toString();
@@ -139,7 +137,8 @@ class OnlineHospitalSessionNotifier
       : super(const OnlineHospitalSessionState()) {
     if (autoRestore) unawaited(restore());
   }
-
+// Public read-only access to the current session state.
+  OnlineHospitalSessionState get currentState => state;
   static const _accessTokenKey = 'caresync.online.access_token';
   static const _refreshTokenKey = 'caresync.online.refresh_token';
 
@@ -170,6 +169,7 @@ class OnlineHospitalSessionNotifier
   }
 
   Future<String?> login({
+    String? hospitalId,
     required String username,
     required String password,
   }) async {
@@ -177,6 +177,7 @@ class OnlineHospitalSessionNotifier
         const OnlineHospitalSessionState(isRestoring: false, isLoading: true);
     try {
       final response = await _api.hospitalLogin(
+        hospitalId: hospitalId,
         username: username,
         password: password,
       );
@@ -189,7 +190,7 @@ class OnlineHospitalSessionNotifier
         throw const HospitalApiException(
             'The server returned an invalid login response.');
       }
-      final user = OnlineHospitalUser.fromJson(userJson);
+      OnlineHospitalUser.fromJson(userJson);
       await _writeTokens(access, refresh);
       await _loadSession(access, refresh);
       if (!state.isAuthenticated) {
@@ -295,13 +296,16 @@ class OnlineHospitalSessionNotifier
       }
       final user = OnlineHospitalUser.fromJson(userJson);
       final hospital = OnlineHospitalProfile.fromJson(hospitalJson);
-      if (user.hospitalUuid != null && hospital.hospitalUuid != null &&
+      if (user.hospitalUuid != null &&
+          hospital.hospitalUuid != null &&
           user.hospitalUuid != hospital.hospitalUuid) {
         throw const HospitalApiException(
             'The server returned mismatched Hospital context.');
       }
-      if (user.hospitalUuid == null && hospital.hospitalUuid == null &&
-          user.hospitalId != null && hospital.hospitalId != null &&
+      if (user.hospitalUuid == null &&
+          hospital.hospitalUuid == null &&
+          user.hospitalId != null &&
+          hospital.hospitalId != null &&
           user.hospitalId != hospital.hospitalId) {
         throw const HospitalApiException(
             'The server returned mismatched Hospital context.');

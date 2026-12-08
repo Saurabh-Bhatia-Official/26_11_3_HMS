@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
+import 'package:hospital_management/core/auth/online_hospital_session.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
@@ -215,22 +216,59 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
       final visitId = await db.hmsDao.startOpdForAppointment(item);
       if (ref.read(sessionProvider).user?.isRemote ?? false) {
         final visit = await db.hmsDao.getOpdVisitById(visitId);
-        final patient = await db.patientsDao.findPatientByUhid(item.uhid);
+
+        // Get the currently authenticated hospital.
+        final hospitalSession = ref.read(onlineHospitalSessionProvider);
+
+        final profileHospitalId =
+            int.tryParse(hospitalSession.hospital?.hospitalId ?? '');
+
+        final userHospitalId =
+            int.tryParse(hospitalSession.user?.hospitalId ?? '');
+
+        if (profileHospitalId != null &&
+            userHospitalId != null &&
+            profileHospitalId != userHospitalId) {
+          throw const BackendApiException(
+            'Authenticated hospital information does not match.',
+          );
+        }
+
+        final hospitalId = profileHospitalId ?? userHospitalId;
+
+        if (hospitalId == null || hospitalId <= 0) {
+          throw const BackendApiException(
+            'A valid hospital ID is required.',
+          );
+        }
+
+        // Fetch the patient only from the authenticated hospital.
+        final patient = await db.patientsDao.findPatientByUhid(
+          item.uhid,
+          hospitalId: hospitalId,
+        );
+
         if (visit == null || patient == null) {
           throw const BackendApiException(
-              'The patient must be synced before this visit can be synced.');
+            'The patient must be synced before this visit can be synced.',
+          );
         }
         final api = ref.read(backendApiClientProvider);
         final doctorPage = await api.get('/api/v1/doctors', query: {
-          'active': 'true', 'page': '0', 'size': '100',
+          'active': 'true',
+          'page': '0',
+          'size': '100',
         });
         final doctorItems = doctorPage is Map ? doctorPage['items'] : null;
         final doctorMatches = doctorItems is List
-            ? doctorItems.whereType<Map>().where((d) =>
-                d['displayName']?.toString().trim().toLowerCase() ==
-                    item.doctorName.trim().toLowerCase() &&
-                d['departmentName']?.toString().trim().toLowerCase() ==
-                    item.department.trim().toLowerCase()).toList()
+            ? doctorItems
+                .whereType<Map>()
+                .where((d) =>
+                    d['displayName']?.toString().trim().toLowerCase() ==
+                        item.doctorName.trim().toLowerCase() &&
+                    d['departmentName']?.toString().trim().toLowerCase() ==
+                        item.department.trim().toLowerCase())
+                .toList()
             : <Map>[];
         if (doctorMatches.length != 1) {
           throw const BackendApiException(
@@ -242,14 +280,20 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
         final appointments = await api.get('/api/v1/appointments', query: {
           'patientUuid': patient.uuid,
           'doctorUuid': doctor['id'].toString(),
-          'page': '0', 'size': '100',
+          'page': '0',
+          'size': '100',
         });
-        final appointmentItems = appointments is Map ? appointments['items'] : null;
+        final appointmentItems =
+            appointments is Map ? appointments['items'] : null;
         final matchingAppointments = appointmentItems is List
             ? appointmentItems.whereType<Map>().where((a) {
-                final startsAt = DateTime.tryParse(a['startsAt']?.toString() ?? '')?.toLocal();
-                return startsAt != null && visitDay != null &&
-                    startsAt.year == visitDay.year && startsAt.month == visitDay.month &&
+                final startsAt =
+                    DateTime.tryParse(a['startsAt']?.toString() ?? '')
+                        ?.toLocal();
+                return startsAt != null &&
+                    visitDay != null &&
+                    startsAt.year == visitDay.year &&
+                    startsAt.month == visitDay.month &&
                     startsAt.day == visitDay.day &&
                     const {'SCHEDULED', 'CONFIRMED', 'CHECKED_IN'}
                         .contains(a['status']);
@@ -272,9 +316,11 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
             'uuid': visit.uuid,
             if (appointmentUuid == null) 'patientUuid': patient.uuid,
             if (appointmentUuid == null) 'doctorUuid': doctor['id'],
-            if (appointmentUuid == null) 'departmentUuid': doctor['departmentId'],
+            if (appointmentUuid == null)
+              'departmentUuid': doctor['departmentId'],
             if (appointmentUuid != null) 'appointmentUuid': appointmentUuid,
-            'visitDate': (visitDay ?? DateTime.now()).toIso8601String().substring(0, 10),
+            'visitDate':
+                (visitDay ?? DateTime.now()).toIso8601String().substring(0, 10),
             'localVisitId': visitId,
           }),
         );

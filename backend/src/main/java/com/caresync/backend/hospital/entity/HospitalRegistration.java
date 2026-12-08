@@ -88,6 +88,16 @@ public class HospitalRegistration {
         adminUsernameReservation = null;
     }
 
+    /** Completes the temporary immediate-provisioning workflow without claiming a human reviewer. */
+    public void completeSelfRegistration(Instant now) {
+        if (status != HospitalStatus.PENDING) throw new IllegalStateException("Only pending registrations can be completed");
+        status = HospitalStatus.APPROVED;
+        reviewedByAccountId = null;
+        reviewedAt = now;
+        adminPasswordHash = null;
+        adminUsernameReservation = null;
+    }
+
     public void reject(long reviewerAccountId, Instant now) {
         if (status != HospitalStatus.PENDING) throw new IllegalStateException("Only pending registrations can be rejected");
         status = HospitalStatus.REJECTED;

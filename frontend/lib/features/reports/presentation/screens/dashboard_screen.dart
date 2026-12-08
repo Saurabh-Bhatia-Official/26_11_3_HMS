@@ -50,7 +50,7 @@ final dashboardStatsProvider = FutureProvider<DashboardStats>((ref) async {
   final today = DateTime.now().toIso8601String().substring(0, 10);
 
   if (ref.watch(backendApiClientProvider).isConfigured &&
-      (ref.watch(sessionProvider).user?.isRemote ?? false)) {
+      (ref.watch(sessionProvider).user?.isHospitalScopedRemote ?? false)) {
     try {
       final remote =
           await HmsRemoteRepository(ref.read(backendApiClientProvider))

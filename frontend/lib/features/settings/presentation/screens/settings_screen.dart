@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
+import 'package:hospital_management/core/auth/online_hospital_session.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
@@ -62,6 +63,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   bool _enforceRbac = true;
 
   bool _isLoading = true;
+
+  int _requireActiveHospitalId() {
+    final hospitalSession = ref.read(onlineHospitalSessionProvider);
+
+    final profileHospitalId =
+        int.tryParse(hospitalSession.hospital?.hospitalId ?? '');
+    final userHospitalId = int.tryParse(hospitalSession.user?.hospitalId ?? '');
+
+    if (profileHospitalId != null &&
+        userHospitalId != null &&
+        profileHospitalId != userHospitalId) {
+      throw StateError(
+        'Authenticated hospital information does not match.',
+      );
+    }
+
+    final hospitalId = profileHospitalId ?? userHospitalId;
+    if (hospitalId == null || hospitalId <= 0) {
+      throw StateError('A valid hospital ID is required.');
+    }
+
+    return hospitalId;
+  }
 
   String get _normalizedCurrency {
     const allowed = ['₹', '\$', '€', '£'];
@@ -302,7 +326,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     try {
       final db = ref.read(appDatabaseProvider);
       if (type.toLowerCase().contains('patient')) {
-        final patients = await db.patientsDao.getAllPatients();
+        final hospitalId = _requireActiveHospitalId();
+        final patients = await db.patientsDao.getAllPatients(
+          hospitalId: hospitalId,
+        );
         final rows = <List<dynamic>>[
           [
             'ID',

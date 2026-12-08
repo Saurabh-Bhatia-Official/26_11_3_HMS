@@ -26,7 +26,7 @@ class OnlineClinicalApi {
         _baseUri = baseUri ??
             Uri.parse(const String.fromEnvironment(
               'CARESYNC_API_BASE_URL',
-              defaultValue: 'http://localhost:8080',
+              defaultValue: 'http://localhost:12223',
             )),
         _accessToken = accessToken,
         _refreshAccessToken = refreshAccessToken;

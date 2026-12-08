@@ -24,7 +24,9 @@ class SessionUser {
     required this.email,
     this.avatarPath,
     this.hospitalId,
+    this.hospitalUuid,
     this.hospitalName,
+    this.backendRole,
     this.isRemote = false,
   });
 
@@ -36,8 +38,15 @@ class SessionUser {
   final String email;
   final String? avatarPath;
   final int? hospitalId;
+  final String? hospitalUuid;
   final String? hospitalName;
+  final String? backendRole;
   final bool isRemote;
+
+  bool get isPlatformSuperAdmin =>
+      isRemote && hospitalId == null && role.toLowerCase().contains('super');
+
+  bool get isHospitalScopedRemote => isRemote && hospitalId != null;
 
   SessionUser copyWith({
     int? id,
@@ -48,7 +57,9 @@ class SessionUser {
     String? email,
     String? avatarPath,
     int? hospitalId,
+    String? hospitalUuid,
     String? hospitalName,
+    String? backendRole,
     bool? isRemote,
   }) {
     return SessionUser(
@@ -60,7 +71,9 @@ class SessionUser {
       email: email ?? this.email,
       avatarPath: avatarPath ?? this.avatarPath,
       hospitalId: hospitalId ?? this.hospitalId,
+      hospitalUuid: hospitalUuid ?? this.hospitalUuid,
       hospitalName: hospitalName ?? this.hospitalName,
+      backendRole: backendRole ?? this.backendRole,
       isRemote: isRemote ?? this.isRemote,
     );
   }
@@ -190,41 +203,28 @@ class SessionNotifier extends StateNotifier<SessionState> {
     state = state.copyWith(isLoading: true, clearError: true);
 
     try {
+      await _applySavedBackendUrl();
       if (_backendApi.isConfigured) {
         try {
           final remoteUser = await _backendApi.login(username.trim(), password);
-          final remoteHospitalId = remoteUser['hospitalId'] as int?;
-          final id = remoteUser['id'];
-          final remoteUsername = remoteUser['username'];
-          final fullName = remoteUser['fullName'];
-          final role = remoteUser['role'];
-          if (id is! int ||
-              remoteUsername is! String ||
-              fullName is! String ||
-              role is! String) {
+          final sessionUser =
+              await _buildRemoteSessionUser(remoteUser, selectedHospitalName);
+          if (sessionUser == null) {
             await _backendApi.clearCredentials();
             state = state.copyWith(isLoading: false);
             return 'Backend returned an invalid account.';
           }
-          final sessionUser = SessionUser(
-            id: id,
-            uuid: 'backend-$id',
-            username: remoteUsername,
-            fullName: fullName,
-            role: _displayRole(role),
-            email: '',
-            hospitalId: remoteHospitalId,
-            hospitalName: selectedHospitalName,
-            isRemote: true,
-          );
           state = SessionState(
               user: sessionUser, isAuthenticated: true, isLocked: false);
-          unawaited(
-              HmsSyncService(_db, _backendApi).syncPending().then((errors) {
-            if (errors.isNotEmpty) {
-              debugPrint('Backend sync has ${errors.length} pending issue(s).');
-            }
-          }));
+          if (sessionUser.isHospitalScopedRemote) {
+            unawaited(
+                HmsSyncService(_db, _backendApi).syncAll().then((errors) {
+              if (errors.isNotEmpty) {
+                debugPrint(
+                    'Backend sync has ${errors.length} pending issue(s).');
+              }
+            }));
+          }
           return null;
         } on BackendConnectionException {
           await _backendApi.clearCredentials();
@@ -427,6 +427,21 @@ class SessionNotifier extends StateNotifier<SessionState> {
         }
       }
 
+      final localRow = await _db.hmsDao.getUserByUsernameAndHospital(
+        state.user!.username,
+        hospitalId: state.user!.hospitalId,
+      );
+      if (localRow != null) {
+        final storedHash =
+            (localRow['password_hash'] ?? localRow['passwordHash']) as String?;
+        if (storedHash == null || !verifyPassword(password, storedHash)) {
+          state = state.copyWith(isLoading: false);
+          return 'Incorrect password.';
+        }
+        state = state.copyWith(isLocked: false, isLoading: false);
+        return null;
+      }
+
       final row = await _db.getUserByUsername(state.user!.username);
       if (row == null) {
         logout();
@@ -444,6 +459,80 @@ class SessionNotifier extends StateNotifier<SessionState> {
     } catch (_) {
       state = state.copyWith(isLoading: false);
       return 'An unexpected error occurred.';
+    }
+  }
+
+  Future<void> _applySavedBackendUrl() async {
+    if (_backendApi.isConfigured) return;
+    try {
+      final savedUrl = await _db.getSetting('backend_api_url');
+      if (savedUrl != null && savedUrl.trim().isNotEmpty) {
+        _backendApi.setBaseUrl(savedUrl.trim());
+      }
+    } catch (_) {}
+  }
+
+  Future<SessionUser?> _buildRemoteSessionUser(
+      Map<String, dynamic> remoteUser, String? fallbackHospitalName) async {
+    final id = (remoteUser['id'] as num?)?.toInt();
+    final remoteUsername = remoteUser['username'];
+    final fullName = remoteUser['fullName'];
+    final role = remoteUser['role'];
+    if (id == null ||
+        remoteUsername is! String ||
+        fullName is! String ||
+        role is! String) {
+      return null;
+    }
+    final remoteHospitalId = (remoteUser['hospitalId'] as num?)?.toInt();
+    var hospitalUuid = remoteUser['hospitalUuid']?.toString();
+    var effectiveHospitalName = fallbackHospitalName;
+
+    if (remoteHospitalId != null) {
+      try {
+        final profile = await _backendApi.currentHospital();
+        hospitalUuid ??= profile['hospitalUuid']?.toString();
+        final serverName = profile['name']?.toString();
+        if (serverName != null && serverName.isNotEmpty) {
+          effectiveHospitalName = serverName;
+          await _db.settingsDao.upsertSetting('hospital_name', serverName);
+        }
+      } catch (_) {}
+    } else if (role == 'SUPER_ADMIN') {
+      effectiveHospitalName ??= 'CareSync Platform';
+    }
+
+    return SessionUser(
+      id: id,
+      uuid: 'backend-$id',
+      username: remoteUsername,
+      fullName: fullName,
+      role: _displayRole(role),
+      email: '',
+      hospitalId: remoteHospitalId,
+      hospitalUuid: hospitalUuid,
+      hospitalName: effectiveHospitalName,
+      backendRole: role,
+      isRemote: true,
+    );
+  }
+
+  Future<bool> restoreRemoteSession() async {
+    await _applySavedBackendUrl();
+    if (!_backendApi.isConfigured) return false;
+    try {
+      final remoteUser = await _backendApi.restoreAuthenticatedUser();
+      if (remoteUser == null) return false;
+      final sessionUser = await _buildRemoteSessionUser(remoteUser, null);
+      if (sessionUser == null) return false;
+      state = SessionState(
+          user: sessionUser, isAuthenticated: true, isLocked: false);
+      if (sessionUser.isHospitalScopedRemote) {
+        unawaited(HmsSyncService(_db, _backendApi).syncAll());
+      }
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 }
@@ -464,8 +553,8 @@ final currentUserProvider = Provider<SessionUser?>((ref) {
 
 String _displayRole(String role) {
   return switch (role) {
-    'SUPER_ADMIN' => 'Super Admin',
-    'ADMIN' => 'Admin',
+    'SUPER_ADMIN' || 'HOSPITAL_SUPER_ADMIN' => 'Super Admin',
+    'ADMIN' || 'HOSPITAL_ADMIN' => 'Admin',
     'LAB_TECHNICIAN' => 'Lab Technician',
     'PHARMACIST' => 'Pharmacist',
     'ACCOUNTS' => 'Accounts',

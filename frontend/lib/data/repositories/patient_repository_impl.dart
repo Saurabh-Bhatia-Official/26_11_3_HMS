@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:drift/drift.dart';
+import 'package:hospital_management/core/auth/online_hospital_session.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/domain/entities/patient.dart';
 import 'package:hospital_management/domain/entities/patient_allergy.dart';
@@ -9,20 +10,67 @@ import 'package:uuid/uuid.dart';
 
 /// Drift-backed implementation of [PatientRepository].
 class PatientRepositoryImpl implements PatientRepository {
-  PatientRepositoryImpl(this._db);
+  PatientRepositoryImpl(this._db, this._readSession);
 
   final AppDatabase _db;
+  final OnlineHospitalSessionState Function() _readSession;
   final _uuid = const Uuid();
+
+  // ── Hospital session ──────────────────────────────────────────────────────
+
+  int _activeHospitalId() {
+    final session = _readSession();
+
+    if (!session.isAuthenticated) {
+      throw StateError('An authenticated hospital session is required.');
+    }
+
+    final profileId = session.hospital?.hospitalId;
+    final userId = session.user?.hospitalId;
+    final profileUuid = session.hospital?.hospitalUuid;
+    final userUuid = session.user?.hospitalUuid;
+
+    if (profileUuid != null &&
+        userUuid != null &&
+        profileUuid.toLowerCase() != userUuid.toLowerCase()) {
+      throw StateError(
+        'The authenticated user and hospital profile do not match.',
+      );
+    }
+
+    final parsedProfileId = profileId == null ? null : int.tryParse(profileId);
+    final parsedUserId = userId == null ? null : int.tryParse(userId);
+
+    if (parsedProfileId != null &&
+        parsedUserId != null &&
+        parsedProfileId != parsedUserId) {
+      throw StateError(
+        'The authenticated user and hospital profile do not match.',
+      );
+    }
+
+    final hospitalId = parsedProfileId ?? parsedUserId;
+    if (hospitalId == null || hospitalId <= 0) {
+      throw StateError(
+        'This local database requires a numeric hospital ID. '
+        'The current session does not provide one.',
+      );
+    }
+
+    return hospitalId;
+  }
 
   // ── Create / Update ───────────────────────────────────────────────────────
 
   @override
   Future<Patient> create(Patient patient) async {
+    final hospitalId = _activeHospitalId();
     final now = DateTime.now().toIso8601String();
     final uuid = _isUuid(patient.uuid) ? patient.uuid : _uuid.v4();
-    final uhid = await generateUhid();
+    final uhid = await _generateUhid();
 
     final companion = PatientsCompanion(
+      hospitalId: Value(hospitalId),
       uuid: Value(uuid),
       uhid: Value(uhid),
       name: Value(patient.name),
@@ -50,16 +98,37 @@ class PatientRepositoryImpl implements PatientRepository {
     );
 
     late final int id;
+
     await _db.transaction(() async {
-      id = await _db.patientsDao.insertPatient(companion);
-      await _enqueue(uuid, 'CREATE', _patientPayload(patient, uuid), now);
+      if (_activeHospitalId() != hospitalId) {
+        throw StateError('Hospital session changed during patient creation.');
+      }
+
+      id = await _db.patientsDao.insertPatient(
+        companion,
+        hospitalId: hospitalId,
+      );
+
+      await _enqueue(
+        uuid,
+        'CREATE',
+        _patientPayload(patient, uuid),
+        now,
+        hospitalId: hospitalId,
+      );
     });
+
     return patient.copyWith(
-        id: id, uuid: uuid, uhid: uhid, createdAt: DateTime.now());
+      id: id,
+      uuid: uuid,
+      uhid: uhid,
+      createdAt: DateTime.now(),
+    );
   }
 
   @override
   Future<Patient> update(Patient patient) async {
+    final hospitalId = _activeHospitalId();
     final now = DateTime.now().toIso8601String();
 
     final companion = PatientsCompanion(
@@ -91,25 +160,73 @@ class PatientRepositoryImpl implements PatientRepository {
     );
 
     await _db.transaction(() async {
-      final found = await _db.patientsDao.updatePatient(companion);
-      if (!found) throw StateError('Patient record no longer exists.');
-      final version = await _db.patientSyncDao.serverVersion(patient.uuid);
+      if (_activeHospitalId() != hospitalId) {
+        throw StateError('Hospital session changed during patient update.');
+      }
+
+      final found = await _db.patientsDao.updatePatient(
+        companion,
+        hospitalId: hospitalId,
+      );
+
+      if (!found) {
+        throw StateError(
+          'Patient record does not exist in the active hospital.',
+        );
+      }
+
+      final version = await _db.patientSyncDao.serverVersion(
+        patient.uuid,
+        hospitalId: hospitalId,
+      );
+
       await _enqueue(
-          patient.uuid, 'UPDATE', _patientPayload(patient, patient.uuid), now,
-          baseVersion: version);
+        patient.uuid,
+        'UPDATE',
+        _patientPayload(patient, patient.uuid),
+        now,
+        hospitalId: hospitalId,
+        baseVersion: version,
+      );
     });
+
     return patient;
   }
 
   @override
   Future<void> softDelete(int id) async {
-    final row = await _db.patientsDao.findPatientById(id);
+    final hospitalId = _activeHospitalId();
+    final row = await _db.patientsDao.findPatientById(
+      id,
+      hospitalId: hospitalId,
+    );
     if (row == null) return;
+
     final now = DateTime.now().toIso8601String();
+
     await _db.transaction(() async {
-      await _db.patientsDao.softDeletePatient(id);
-      await _enqueue(row.uuid, 'ARCHIVE', const {}, now,
-          baseVersion: await _db.patientSyncDao.serverVersion(row.uuid));
+      if (_activeHospitalId() != hospitalId) {
+        throw StateError('Hospital session changed during patient deletion.');
+      }
+
+      await _db.patientsDao.softDeletePatient(
+        id,
+        hospitalId: hospitalId,
+      );
+
+      final version = await _db.patientSyncDao.serverVersion(
+        row.uuid,
+        hospitalId: hospitalId,
+      );
+
+      await _enqueue(
+        row.uuid,
+        'ARCHIVE',
+        const {},
+        now,
+        hospitalId: hospitalId,
+        baseVersion: version,
+      );
     });
   }
 
@@ -117,34 +234,64 @@ class PatientRepositoryImpl implements PatientRepository {
   Future<void> changeStatus(int id, String status) async {
     if (status != 'ACTIVE' && status != 'INACTIVE') {
       throw ArgumentError.value(
-          status, 'status', 'Expected ACTIVE or INACTIVE');
+        status,
+        'status',
+        'Expected ACTIVE or INACTIVE',
+      );
     }
-    final row = await _db.patientsDao.findPatientById(id);
-    if (row == null) throw StateError('Patient record no longer exists.');
+
+    final hospitalId = _activeHospitalId();
+    final row = await _db.patientsDao.findPatientById(
+      id,
+      hospitalId: hospitalId,
+    );
+    if (row == null) {
+      throw StateError(
+        'Patient record does not exist in the active hospital.',
+      );
+    }
+
     final now = DateTime.now().toIso8601String();
+
     await _db.transaction(() async {
-      final version = await _db.patientSyncDao.serverVersion(row.uuid);
-      await _enqueue(row.uuid, 'STATUS', {'status': status}, now,
-          baseVersion: version);
-      await _db.customStatement(
-        'INSERT INTO patient_sync_states (patient_uuid, sync_state, updated_at) VALUES (?, \'PENDING\', ?) '
-        'ON CONFLICT(patient_uuid) DO UPDATE SET sync_state = \'PENDING\', updated_at = excluded.updated_at',
-        [row.uuid, now],
+      if (_activeHospitalId() != hospitalId) {
+        throw StateError('Hospital session changed during status update.');
+      }
+
+      final version = await _db.patientSyncDao.serverVersion(
+        row.uuid,
+        hospitalId: hospitalId,
+      );
+
+      await _enqueue(
+        row.uuid,
+        'STATUS',
+        {'status': status},
+        now,
+        hospitalId: hospitalId,
+        baseVersion: version,
       );
     });
   }
 
-  Future<void> _enqueue(String uuid, String operation,
-          Map<String, dynamic> payload, String createdAt,
-          {int? baseVersion}) =>
-      _db.patientSyncDao.enqueue(
-        operationId: _uuid.v4(),
-        patientUuid: uuid,
-        operation: operation,
-        payload: jsonEncode(payload),
-        baseVersion: baseVersion,
-        createdAt: createdAt,
-      );
+  Future<void> _enqueue(
+    String uuid,
+    String operation,
+    Map<String, dynamic> payload,
+    String createdAt, {
+    required int hospitalId,
+    int? baseVersion,
+  }) {
+    return _db.patientSyncDao.enqueue(
+      operationId: _uuid.v4(),
+      patientUuid: uuid,
+      hospitalId: hospitalId,
+      operation: operation,
+      payload: jsonEncode(payload),
+      baseVersion: baseVersion,
+      createdAt: createdAt,
+    );
+  }
 
   Map<String, dynamic> _patientPayload(Patient patient, String uuid) => {
         'uuid': uuid,
@@ -174,14 +321,22 @@ class PatientRepositoryImpl implements PatientRepository {
 
   @override
   Future<Patient?> findById(int id) async {
-    final row = await _db.patientsDao.findPatientById(id);
-    return row == null ? null : await _mapRow(row);
+    final hospitalId = _activeHospitalId();
+    final row = await _db.patientsDao.findPatientById(
+      id,
+      hospitalId: hospitalId,
+    );
+    return row == null ? null : _mapRow(row, hospitalId);
   }
 
   @override
   Future<Patient?> findByUhid(String uhid) async {
-    final row = await _db.patientsDao.findPatientByUhid(uhid);
-    return row == null ? null : await _mapRow(row);
+    final hospitalId = _activeHospitalId();
+    final row = await _db.patientsDao.findPatientByUhid(
+      uhid,
+      hospitalId: hospitalId,
+    );
+    return row == null ? null : _mapRow(row, hospitalId);
   }
 
   @override
@@ -190,25 +345,39 @@ class PatientRepositoryImpl implements PatientRepository {
     int limit = 20,
     int offset = 0,
   }) async {
+    final hospitalId = _activeHospitalId();
     final rows = await _db.patientsDao.searchPatients(
       query,
+      hospitalId: hospitalId,
       limit: limit,
       offset: offset,
     );
-    return Future.wait(rows.map(_mapRow));
+    return Future.wait(rows.map((row) => _mapRow(row, hospitalId)));
   }
 
   @override
-  Future<List<Patient>> getAll({int limit = 50, int offset = 0}) async {
-    final rows =
-        await _db.patientsDao.getAllPatients(limit: limit, offset: offset);
-    return Future.wait(rows.map(_mapRow));
+  Future<List<Patient>> getAll({
+    int limit = 50,
+    int offset = 0,
+  }) async {
+    final hospitalId = _activeHospitalId();
+    final rows = await _db.patientsDao.getAllPatients(
+      hospitalId: hospitalId,
+      limit: limit,
+      offset: offset,
+    );
+    return Future.wait(rows.map((row) => _mapRow(row, hospitalId)));
   }
 
-  /// Generates the next UHID by atomically incrementing uhid_sequence in
-  /// the settings table.  Format: "{prefix}-{6-digit padded sequence}".
+  /// Generates the next UHID by atomically incrementing uhid_sequence.
+  /// Format: "{prefix}-{6-digit padded sequence}".
   @override
   Future<String> generateUhid() async {
+    _activeHospitalId();
+    return _generateUhid();
+  }
+
+  Future<String> _generateUhid() async {
     return _db.transaction(() async {
       final prefixRow = await _db.settingsDao.getSetting('uhid_prefix');
       final seqRow = await _db.settingsDao.getSetting('uhid_sequence');
@@ -230,12 +399,17 @@ class PatientRepositoryImpl implements PatientRepository {
 
   @override
   Future<List<PatientAllergy>> getAllergies(int patientId) async {
-    final rows = await _db.patientsDao.getAllergiesForPatient(patientId);
+    final hospitalId = _activeHospitalId();
+    final rows = await _db.patientsDao.getAllergiesForPatient(
+      patientId,
+      hospitalId: hospitalId,
+    );
     return rows.map(_mapAllergyRow).toList();
   }
 
   @override
   Future<void> addAllergy(PatientAllergy allergy) async {
+    final hospitalId = _activeHospitalId();
     final companion = PatientAllergiesCompanion(
       patientId: Value(allergy.patientId),
       allergen: Value(allergy.allergen),
@@ -243,22 +417,43 @@ class PatientRepositoryImpl implements PatientRepository {
       severity: Value(allergy.severity.name),
       createdAt: Value(allergy.createdAt.toIso8601String()),
     );
-    await _db.patientsDao.insertAllergy(companion);
+
+    await _db.patientsDao.insertAllergy(
+      companion,
+      hospitalId: hospitalId,
+    );
   }
 
   @override
-  Future<void> deleteAllergy(int allergyId) =>
-      _db.patientsDao.deleteAllergy(allergyId);
+  Future<void> deleteAllergy(int allergyId) async {
+    final hospitalId = _activeHospitalId();
+    await _db.patientsDao.deleteAllergy(
+      allergyId,
+      hospitalId: hospitalId,
+    );
+  }
 
   // ── Mapping helpers ───────────────────────────────────────────────────────
 
-  Future<Patient> _mapRow(PatientRow row) async {
+  Future<Patient> _mapRow(PatientRow row, int hospitalId) async {
+    if (row.hospitalId != hospitalId) {
+      throw StateError(
+        'Patient record does not belong to the active hospital.',
+      );
+    }
+
     return Patient(
       id: row.id,
       uuid: row.uuid,
       uhid: row.uhid,
-      serverUhid: await _db.patientSyncDao.canonicalUhid(row.uuid),
-      syncState: await _db.patientSyncDao.syncState(row.uuid),
+      serverUhid: await _db.patientSyncDao.canonicalUhid(
+        row.uuid,
+        hospitalId: hospitalId,
+      ),
+      syncState: await _db.patientSyncDao.syncState(
+        row.uuid,
+        hospitalId: hospitalId,
+      ),
       name: row.name,
       gender: row.gender,
       dob: row.dob != null ? DateTime.tryParse(row.dob!) : null,

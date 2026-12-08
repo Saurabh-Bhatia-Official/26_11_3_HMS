@@ -38,7 +38,7 @@ class HospitalApiClient {
         _baseUri = baseUri ??
             Uri.parse(const String.fromEnvironment(
               'CARESYNC_API_BASE_URL',
-              defaultValue: 'http://localhost:8080',
+              defaultValue: 'http://localhost:12223',
             ));
 
   final http.Client _client;
@@ -102,6 +102,7 @@ class HospitalApiClient {
   }
 
   Future<Map<String, dynamic>> hospitalLogin({
+    String? hospitalId,
     required String username,
     required String password,
   }) async {
@@ -111,7 +112,9 @@ class HospitalApiClient {
           headers: const {'Content-Type': 'application/json'},
           body: jsonEncode({
             'username': username,
-            'password': password
+            'password': password,
+            if (hospitalId != null && hospitalId.trim().isNotEmpty)
+              'hospitalId': hospitalId.trim(),
           }),
         )
         .timeout(const Duration(seconds: 20));

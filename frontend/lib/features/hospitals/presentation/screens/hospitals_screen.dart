@@ -2,10 +2,26 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:hospital_management/core/auth/hospital_switch_auth.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/permissions/permission_service.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
+
+final pendingOnlineRegistrationsProvider =
+    FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) async {
+  final user = ref.watch(currentUserProvider);
+  final api = ref.watch(backendApiClientProvider);
+  if (user == null || !user.isPlatformSuperAdmin || !api.isConfigured) {
+    return const [];
+  }
+  try {
+    return await api.pendingHospitalRegistrations();
+  } catch (_) {
+    return const [];
+  }
+});
 
 class HospitalsScreen extends ConsumerStatefulWidget {
   const HospitalsScreen({super.key});
@@ -440,6 +456,84 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
                   ),
                 ),
                 const Gap(24),
+
+                // ── Platform Super Admin Online Registrations ───────────────
+                if (ref.watch(currentUserProvider)?.isPlatformSuperAdmin ??
+                    false) ...[
+                  Consumer(
+                    builder: (context, ref, _) {
+                      final pendingAsync =
+                          ref.watch(pendingOnlineRegistrationsProvider);
+                      final pending = pendingAsync.valueOrNull ?? const [];
+                      if (pending.isEmpty) return const SizedBox.shrink();
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Pending Online Hospital Registrations (${pending.length})',
+                            style: textTheme.titleMedium
+                                ?.copyWith(fontWeight: FontWeight.bold),
+                          ),
+                          const Gap(10),
+                          for (final reg in pending)
+                            Card(
+                              margin: const EdgeInsets.only(bottom: 10),
+                              child: ListTile(
+                                leading: const Icon(Icons.pending_actions,
+                                    color: Colors.orange),
+                                title: Text(
+                                    '${reg['name'] ?? 'Hospital'} (${reg['code'] ?? ''})'),
+                                subtitle: Text(
+                                    'Admin: ${reg['firstAdminUsername'] ?? ''} • Type: ${reg['type'] ?? ''}'),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    OutlinedButton(
+                                      onPressed: () async {
+                                        final id = reg['registrationId']
+                                            ?.toString();
+                                        if (id == null) return;
+                                        await ref
+                                            .read(backendApiClientProvider)
+                                            .rejectHospitalRegistration(id);
+                                        ref.invalidate(
+                                            pendingOnlineRegistrationsProvider);
+                                      },
+                                      child: const Text('Reject'),
+                                    ),
+                                    const Gap(8),
+                                    FilledButton(
+                                      onPressed: () async {
+                                        final id = reg['registrationId']
+                                            ?.toString();
+                                        if (id == null) return;
+                                        final approved = await ref
+                                            .read(backendApiClientProvider)
+                                            .approveHospitalRegistration(id);
+                                        ref.invalidate(
+                                            pendingOnlineRegistrationsProvider);
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                  'Approved hospital ID ${approved['hospitalId']}'),
+                                            ),
+                                          );
+                                        }
+                                      },
+                                      child: const Text('Approve'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          const Gap(16),
+                        ],
+                      );
+                    },
+                  ),
+                ],
 
                 // ── Section Title & Search ───────────────────────────────────
                 Row(

@@ -1,8 +1,13 @@
+import 'dart:convert';
+
 import 'package:drift/native.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/remote/backend_api_client.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -215,6 +220,138 @@ void main() {
       expect(sessionNotifier.state.user?.hospitalId, equals(2));
       expect(sessionNotifier.state.user?.hospitalName,
           equals('CareSync North Clinic'));
+    });
+
+    test(
+        '14. Super Admin can sign in offline even when a specific hospital branch is selected',
+        () async {
+      final error = await sessionNotifier.login(
+        'superadmin',
+        'superadmin@1234',
+        selectedHospitalId: 1,
+        selectedHospitalName: 'CareSync Central Hospital',
+      );
+
+      expect(error, isNull);
+      expect(sessionNotifier.state.isAuthenticated, isTrue);
+      expect(sessionNotifier.state.user?.username, equals('superadmin'));
+      expect(sessionNotifier.state.user?.role, equals('Super Admin'));
+      expect(sessionNotifier.state.user?.hospitalId, equals(1));
+    });
+
+    test(
+        '15. Platform Super Admin and Hospital Super Admin authenticate cleanly against backend API',
+        () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/api/auth/login') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          if (body['username'] == 'platform_super' &&
+              body['password'] == 'StrongSuperPass12!') {
+            return http.Response(
+              jsonEncode({
+                'accessToken': 'access-sa',
+                'refreshToken': 'refresh-sa',
+                'tokenType': 'Bearer',
+                'expiresIn': 900,
+                'user': {
+                  'id': 1,
+                  'username': 'platform_super',
+                  'fullName': 'Platform Super Admin',
+                  'role': 'SUPER_ADMIN',
+                  'hospitalId': null,
+                },
+              }),
+              200,
+            );
+          }
+          if (body['username'] == 'hosp_super' &&
+              body['password'] == 'HospitalPass12!') {
+            return http.Response(
+              jsonEncode({
+                'accessToken': 'access-hsa',
+                'refreshToken': 'refresh-hsa',
+                'tokenType': 'Bearer',
+                'expiresIn': 900,
+                'user': {
+                  'id': 2,
+                  'username': 'hosp_super',
+                  'fullName': 'Hospital Super Admin',
+                  'role': 'HOSPITAL_SUPER_ADMIN',
+                  'hospitalId': 123456789012,
+                },
+              }),
+              200,
+            );
+          }
+          return http.Response(
+              '{"error":"Invalid username or password"}', 401);
+        }
+        if (request.url.path == '/api/v1/hospitals/me') {
+          return http.Response(
+            jsonEncode({
+              'hospitalId': '123456789012',
+              'hospitalUuid': '11111111-1111-4111-8111-111111111111',
+              'name': 'City General Hospital',
+              'code': 'CGH',
+              'type': 'General Hospital',
+            }),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      });
+
+      final remoteClient = BackendApiClient(
+        baseUrl: 'http://localhost:12223',
+        client: mockClient,
+      );
+      final remoteSession = SessionNotifier(db, remoteClient);
+
+      // Platform Super Admin
+      final saErr = await remoteSession.login(
+        'platform_super',
+        'StrongSuperPass12!',
+        selectedHospitalId: 1,
+        selectedHospitalName: 'CareSync Central Hospital',
+      );
+      expect(saErr, isNull);
+      expect(remoteSession.state.isAuthenticated, isTrue);
+      expect(remoteSession.state.user?.isPlatformSuperAdmin, isTrue);
+      expect(remoteSession.state.user?.isHospitalScopedRemote, isFalse);
+      expect(remoteSession.state.user?.role, equals('Super Admin'));
+      remoteSession.logout();
+
+      // Hospital Super Admin
+      final hsaErr = await remoteSession.login(
+        'hosp_super',
+        'HospitalPass12!',
+      );
+      expect(hsaErr, isNull);
+      expect(remoteSession.state.isAuthenticated, isTrue);
+      expect(remoteSession.state.user?.isHospitalScopedRemote, isTrue);
+      expect(remoteSession.state.user?.role, equals('Super Admin'));
+      expect(remoteSession.state.user?.hospitalId, equals(123456789012));
+      expect(remoteSession.state.user?.hospitalName,
+          equals('City General Hospital'));
+      remoteSession.logout();
+    });
+
+    test('16. Session unlock works for accounts persisted in app_users',
+        () async {
+      final loginErr = await sessionNotifier.login('superadmin', 'superadmin@1234',
+          selectedHospitalId: 1);
+      expect(loginErr, isNull);
+      sessionNotifier.lock();
+      expect(sessionNotifier.state.isLocked, isTrue);
+
+      final badUnlock = await sessionNotifier.unlock('WrongPass');
+      expect(badUnlock, isNotNull);
+      expect(sessionNotifier.state.isLocked, isTrue);
+
+      final okUnlock = await sessionNotifier.unlock('superadmin@1234');
+      expect(okUnlock, isNull);
+      expect(sessionNotifier.state.isLocked, isFalse);
     });
   });
 }

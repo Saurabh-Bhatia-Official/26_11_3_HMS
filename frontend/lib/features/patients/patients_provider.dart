@@ -1,25 +1,22 @@
-import 'dart:convert';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:hospital_management/core/auth/session_service.dart';
+import 'package:hospital_management/core/auth/online_hospital_session.dart';
 import 'package:hospital_management/data/database/app_database.dart';
-import 'package:hospital_management/data/remote/backend_api_client.dart';
-import 'package:hospital_management/data/remote/hms_sync_service.dart';
+import 'package:hospital_management/data/remote/patient_api_client.dart';
 import 'package:hospital_management/data/repositories/patient_repository_impl.dart';
+import 'package:hospital_management/data/sync/patient_sync_coordinator.dart';
 import 'package:hospital_management/domain/entities/patient.dart';
 import 'package:hospital_management/domain/entities/patient_allergy.dart';
 import 'package:hospital_management/domain/repositories/patient_repository.dart';
-import 'package:hospital_management/core/auth/online_hospital_session.dart';
-import 'package:hospital_management/data/remote/patient_api_client.dart';
 import 'package:hospital_management/data/sync/patient_sync_coordinator.dart';
-
 // ── Repository provider ────────────────────────────────────────────────────
 
 /// Provides the singleton [PatientRepository] backed by [AppDatabase].
 final patientRepositoryProvider = Provider<PatientRepository>((ref) {
-  return PatientRepositoryImpl(AppDatabase.instance);
+  return PatientRepositoryImpl(
+    AppDatabase.instance,
+    () => ref.read(onlineHospitalSessionProvider),
+  );
 });
-
 final patientSyncCoordinatorProvider = Provider<PatientSyncCoordinator>((ref) {
   return PatientSyncCoordinator(
     AppDatabase.instance,

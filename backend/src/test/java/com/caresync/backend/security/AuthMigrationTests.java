@@ -34,7 +34,7 @@ class AuthMigrationTests {
                     + "VALUES (11, 7, 'preserved-token-hash', TIMESTAMP WITH TIME ZONE '2030-01-01 00:00:00+00:00', FALSE)");
 
             ScriptUtils.executeSqlScript(connection,
-                    new ClassPathResource("db/migration-archive/auth_security_hardening.sql.reference"));
+                    new ClassPathResource("db/migration/auth_security_hardening.sql"));
 
             try (ResultSet account = sql.executeQuery("SELECT username, token_version FROM auth_accounts WHERE id = 7")) {
                 account.next();

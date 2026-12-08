@@ -7,6 +7,7 @@ import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
 
 enum AuthTab { signIn, createHospital }
 
@@ -252,6 +253,48 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
       final savedHospital = newHospital.copyWith(id: newHospId);
 
+      // 3b. If backend server is configured, also submit online hospital registration
+      String? onlineNotice;
+      bool onlineProvisioned = false;
+      final backendApi = ref.read(backendApiClientProvider);
+      if (backendApi.isConfigured) {
+        if (adminPassword.length < 12) {
+          onlineNotice =
+              'Saved locally. Online registration requires a Super Admin password of at least 12 characters.';
+        } else {
+          try {
+            final regRes = await backendApi.registerHospital(
+              name: hospName,
+              code: hospCode,
+              type: _hospType,
+              address: hospAddress,
+              phone: '',
+              email: adminEmail,
+              taxId: '',
+              adminUsername: adminUsername,
+              adminPassword: adminPassword,
+              adminFullName: adminFullName,
+            );
+            final registrationStatus =
+                (regRes['status'] ?? '').toString().toUpperCase();
+            if (registrationStatus != 'APPROVED') {
+              throw BackendApiException(
+                'Hospital registration was not fully provisioned. Status: ${registrationStatus.isEmpty ? 'UNKNOWN' : registrationStatus}.',
+              );
+            }
+            onlineProvisioned = true;
+            onlineNotice =
+                'Hospital and administrator account created successfully on the server.';
+          } on BackendConnectionException {
+            onlineNotice =
+                'Backend unreachable; hospital created in offline SQLite mode.';
+          } on BackendApiException catch (e) {
+            onlineNotice =
+                'Local hospital created; online notice: ${e.message}';
+          }
+        }
+      }
+
       // 4. Authenticate as Super Admin for this new hospital
       await ref.read(sessionProvider.notifier).login(
             adminUsername,
@@ -266,6 +309,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
       if (!mounted) return;
       setState(() => _isSubmitting = false);
+      if (onlineNotice != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(onlineNotice)),
+        );
+      }
 
       // 5. Show credentials review dialog
       await showDialog(
@@ -291,22 +339,27 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text(
-                    'All role accounts have been provisioned with their separate credentials for this hospital:',
-                    style: TextStyle(fontSize: 13),
+                  Text(
+                    onlineProvisioned
+                        ? 'Your hospital administrator account has been created and activated:'
+                        : 'Hospital and staff accounts were created in offline mode on this device:',
+                    style: const TextStyle(fontSize: 13),
                   ),
                   const Gap(12),
                   _buildCredentialRow(
-                      'Super Admin', adminUsername, adminPassword),
-                  _buildCredentialRow('Hospital Admin', cAdminUser, cAdminPass),
-                  _buildCredentialRow('Duty Doctor', cDocUser, cDocPass),
-                  _buildCredentialRow('Staff Nurse', cNurseUser, cNursePass),
-                  _buildCredentialRow(
-                      'Front Desk Staff', cStaffUser, cStaffPass),
-                  _buildCredentialRow('Lab Technician',
-                      '${hospCode.toLowerCase()}_lab', 'Lab@1234'),
-                  _buildCredentialRow('Pharmacist',
-                      '${hospCode.toLowerCase()}_pharmacy', 'Pharmacy@1234'),
+                      'Hospital Super Admin', adminUsername, adminPassword),
+                  if (!onlineProvisioned) ...[
+                    _buildCredentialRow(
+                        'Hospital Admin', cAdminUser, cAdminPass),
+                    _buildCredentialRow('Duty Doctor', cDocUser, cDocPass),
+                    _buildCredentialRow('Staff Nurse', cNurseUser, cNursePass),
+                    _buildCredentialRow(
+                        'Front Desk Staff', cStaffUser, cStaffPass),
+                    _buildCredentialRow('Lab Technician',
+                        '${hospCode.toLowerCase()}_lab', 'Lab@1234'),
+                    _buildCredentialRow('Pharmacist',
+                        '${hospCode.toLowerCase()}_pharmacy', 'Pharmacy@1234'),
+                  ],
                   const Gap(12),
                   Container(
                     padding: const EdgeInsets.all(8),
@@ -315,9 +368,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       borderRadius: BorderRadius.circular(6),
                       border: Border.all(color: Colors.blue.shade200),
                     ),
-                    child: const Text(
-                      'You are now logged in as Super Admin. You can test sign-in with any of the above credentials anytime.',
-                      style: TextStyle(fontSize: 11, color: Colors.blue),
+                    child: Text(
+                      onlineProvisioned
+                          ? 'You are signed in as the Hospital Super Admin. Other staff accounts can be created from the user and membership management screens.'
+                          : 'You are signed in using this device’s offline account. Server sign-in is not available until online registration is completed.',
+                      style: const TextStyle(fontSize: 11, color: Colors.blue),
                     ),
                   ),
                 ],
@@ -379,6 +434,84 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       _usernameController.text = username;
       _passwordController.text = password;
     });
+  }
+
+  Future<void> _configureBackendServer() async {
+    final backendApi = ref.read(backendApiClientProvider);
+    final db = ref.read(appDatabaseProvider);
+    final urlCtrl = TextEditingController(
+      text: backendApi.baseUrl ?? 'http://localhost:12223',
+    );
+    String? validationError;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.cloud_sync_rounded, color: Colors.blue),
+              Gap(8),
+              Text('Online Server Connection'),
+            ],
+          ),
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Enter the CareSync backend URL to enable online PostgreSQL authentication and automatic two-way sync, or clear it for pure offline SQLite mode.',
+                  style: TextStyle(fontSize: 12),
+                ),
+                const Gap(12),
+                TextField(
+                  controller: urlCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Backend Server URL',
+                    hintText: 'http://localhost:12223',
+                    prefixIcon: const Icon(Icons.link),
+                    errorText: validationError,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                backendApi.setBaseUrl('');
+                await db.saveSetting('backend_api_url', '');
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (mounted) setState(() {});
+              },
+              child: const Text('Use Offline SQLite'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final raw = urlCtrl.text.trim();
+                try {
+                  backendApi.setBaseUrl(raw);
+                  await db.saveSetting('backend_api_url', raw);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  if (mounted) setState(() {});
+                } on ArgumentError catch (e) {
+                  setDialogState(() {
+                    validationError = e.message?.toString() ?? 'Invalid URL';
+                  });
+                }
+              },
+              child: const Text('Connect'),
+            ),
+          ],
+        ),
+      ),
+    );
+    urlCtrl.dispose();
   }
 
   @override
@@ -615,13 +748,30 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           const Gap(16),
 
           // ── Switch to Create Hospital Link ─────────────────────────────────
-          Center(
-            child: TextButton.icon(
-              onPressed: () =>
-                  setState(() => _currentTab = AuthTab.createHospital),
-              icon: const Icon(Icons.domain_add_rounded, size: 16),
-              label: const Text('Register New Hospital (Super Admin)'),
-            ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              TextButton.icon(
+                onPressed: () =>
+                    setState(() => _currentTab = AuthTab.createHospital),
+                icon: const Icon(Icons.domain_add_rounded, size: 16),
+                label: const Text('Register Hospital'),
+              ),
+              TextButton.icon(
+                onPressed: _configureBackendServer,
+                icon: Icon(
+                  ref.read(backendApiClientProvider).isConfigured
+                      ? Icons.cloud_done_rounded
+                      : Icons.cloud_off_rounded,
+                  size: 16,
+                ),
+                label: Text(
+                  ref.read(backendApiClientProvider).isConfigured
+                      ? 'Online Server'
+                      : 'Offline SQLite',
+                ),
+              ),
+            ],
           ),
           const Gap(16),
 
@@ -977,7 +1127,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             textInputAction: TextInputAction.next,
             validator: (value) {
               if (value == null || value.isEmpty) return 'Password is required';
-              if (value.length < 6) return 'At least 6 characters required';
+              if (value.length < 12)
+                return 'At least 12 characters required for online registration';
               return null;
             },
           ),

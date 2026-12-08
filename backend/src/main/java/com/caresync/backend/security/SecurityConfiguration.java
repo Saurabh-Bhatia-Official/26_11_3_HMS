@@ -161,10 +161,10 @@ public class SecurityConfiguration {
                         ).permitAll()
 
                         // ==========================================
-                        // 3. AUTHENTICATED USER PROFILE
+                        // 3. AUTHENTICATED USER PROFILE & SYNC STATUS
                         // ==========================================
 
-                        .requestMatchers("/api/auth/me")
+                        .requestMatchers("/api/auth/me", "/api/sync/status")
                         .hasAnyAuthority(SecurityRole.allAuthorities())
 
                         // ==========================================

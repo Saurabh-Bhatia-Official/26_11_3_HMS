@@ -1,5 +1,15 @@
 package com.caresync.backend.membership.service;
 
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
 import com.caresync.backend.hospital.entity.Hospital;
 import com.caresync.backend.hospital.entity.HospitalStatus;
 import com.caresync.backend.hospital.repository.HospitalRepository;
@@ -14,15 +24,6 @@ import com.caresync.backend.security.AuthAccountRepository;
 import com.caresync.backend.security.RefreshToken;
 import com.caresync.backend.security.RefreshTokenRepository;
 import com.caresync.backend.tenant.TenantContext;
-import org.springframework.http.HttpStatus;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
-
-import java.time.Instant;
-import java.util.List;
-import java.util.Optional;
-import java.util.UUID;
 
 @Service
 public class MembershipService {
@@ -44,7 +45,7 @@ public class MembershipService {
         this.refreshTokens = refreshTokens;
     }
 
-    /** Called inside the Central Admin approval transaction; no legacy account backfill occurs. */
+    /** Called inside the hospital provisioning transaction; no legacy account backfill occurs. */
     @Transactional
     public HospitalMembership provisionHospitalSuperAdmin(AuthAccount account, Hospital hospital, long actorAccountId) {
         if (account.getId() == null || !"HOSPITAL_SUPER_ADMIN".equals(account.getRole())
@@ -58,7 +59,8 @@ public class MembershipService {
         Instant now = Instant.now();
         HospitalMembership membership = memberships.save(new HospitalMembership(
                 UUID.randomUUID(), account, hospital, MembershipRole.HOSPITAL_SUPER_ADMIN, now));
-        auditEvents.save(new MembershipAuditEvent(membership, actorAccountId, "PROVISIONED", now));
+        auditEvents.save(new MembershipAuditEvent(membership, actorAccountId,
+                actorAccountId == account.getId() ? "SELF_PROVISIONED" : "PROVISIONED", now));
         return membership;
     }
 

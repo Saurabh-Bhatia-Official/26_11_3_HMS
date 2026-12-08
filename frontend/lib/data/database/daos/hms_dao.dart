@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
@@ -480,6 +481,8 @@ class HmsDao {
     await _seedIfEmpty();
   }
 
+  void Function()? onSyncEnqueued;
+
   Future<void> enqueueSyncOperation({
     required String operationId,
     required String resourceType,
@@ -499,6 +502,10 @@ class HmsDao {
         '${DateTime.now().toUtc().toIso8601String()}'
       )
     ''');
+    final hook = onSyncEnqueued;
+    if (hook != null) {
+      unawaited(Future.microtask(hook));
+    }
   }
 
   Future<List<Map<String, dynamic>>> getPendingSyncOperations() async {
@@ -870,16 +877,14 @@ class HmsDao {
   Future<List<Map<String, dynamic>>> getAllUsers({
     int? hospitalId,
   }) async {
-    // Strict hospital-level filtering.
-    // Never include users belonging to other hospitals.
-
+    // Hospital-scoped accounts plus global Super Admin accounts (hospital_id IS NULL).
     final filter = hospitalId != null
-        ? ' WHERE hospital_id = $hospitalId AND is_deleted = 0'
-        : ' WHERE hospital_id IS NULL AND is_deleted = 0';
+        ? " WHERE (hospital_id = $hospitalId OR (hospital_id IS NULL AND LOWER(role) LIKE '%super%')) AND is_deleted = 0"
+        : ' WHERE is_deleted = 0';
 
     final rows = await db
         .customSelect(
-          'SELECT * FROM app_users$filter ORDER BY id ASC',
+          'SELECT * FROM app_users$filter ORDER BY CASE WHEN hospital_id IS NULL THEN 0 ELSE 1 END, id ASC',
         )
         .get();
 
@@ -911,13 +916,14 @@ class HmsDao {
     final filter = hospitalId != null
         ? '''
         WHERE LOWER(TRIM(username)) = '$lower'
-        AND hospital_id = $hospitalId
+        AND (hospital_id = $hospitalId OR (hospital_id IS NULL AND LOWER(role) LIKE '%super%'))
         AND is_deleted = 0
+        ORDER BY CASE WHEN hospital_id = $hospitalId THEN 0 ELSE 1 END, id ASC
       '''
         : '''
         WHERE LOWER(TRIM(username)) = '$lower'
-        AND hospital_id IS NULL
         AND is_deleted = 0
+        ORDER BY CASE WHEN hospital_id IS NULL THEN 0 ELSE 1 END, id ASC
       ''';
 
     final rows =
@@ -2056,13 +2062,21 @@ class HmsDao {
       throw StateError('Adjustment exceeds the recorded medicine stock.');
     }
     if (batchNo.isNotEmpty && batchNo != 'All Batches') {
-      final batchRows = await db.customSelect(
-        "SELECT stock_qty FROM medicine_batches WHERE medicine_id = $medicineId AND batch_no = '${_esc(batchNo)}' LIMIT 1",
+      final allMedBatches = await db.customSelect(
+        'SELECT batch_no, stock_qty FROM medicine_batches WHERE medicine_id = $medicineId',
       ).get();
-      if (batchRows.isEmpty) throw StateError('The selected stock batch was not found.');
-      final batchQty = batchRows.first.data['stock_qty'] as int? ?? 0;
-      if (adjustmentQty < 0 && adjustmentQty.abs() > batchQty) {
-        throw StateError('Adjustment exceeds the recorded batch stock.');
+      if (allMedBatches.isNotEmpty) {
+        final batchRows = allMedBatches
+            .where((row) =>
+                (row.data['batch_no']?.toString() ?? '') == batchNo)
+            .toList();
+        if (batchRows.isEmpty) {
+          throw StateError('The selected stock batch was not found.');
+        }
+        final batchQty = batchRows.first.data['stock_qty'] as int? ?? 0;
+        if (adjustmentQty < 0 && adjustmentQty.abs() > batchQty) {
+          throw StateError('Adjustment exceeds the recorded batch stock.');
+        }
       }
     }
     await db.customStatement('''

@@ -5,8 +5,8 @@ import 'package:hospital_management/data/models/hms_models.dart';
 import 'package:hospital_management/data/remote/backend_api_client.dart';
 import 'package:hospital_management/data/remote/hms_remote_repository.dart';
 import 'package:hospital_management/data/remote/opd_remote_api_client.dart';
+
 export 'package:hospital_management/features/patients/patients_provider.dart';
-import 'package:hospital_management/data/remote/hms_sync_service.dart';
 // ── Staff Providers ─────────────────────────────────────────────────────────
 
 final staffListProvider = FutureProvider<List<StaffModel>>((ref) async {
@@ -503,7 +503,7 @@ final reportsDataProvider = FutureProvider<Map<String, dynamic>>((ref) async {
 
 bool _remoteEnabled(Ref ref) =>
     ref.watch(backendApiClientProvider).isConfigured &&
-    (ref.watch(sessionProvider).user?.isRemote ?? false);
+    (ref.watch(sessionProvider).user?.isHospitalScopedRemote ?? false);
 
 bool _isNurse(Ref ref) =>
     (ref.watch(sessionProvider).user?.role.toLowerCase() ?? '') == 'nurse';
