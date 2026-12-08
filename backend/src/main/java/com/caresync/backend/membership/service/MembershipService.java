@@ -45,7 +45,7 @@ public class MembershipService {
         this.refreshTokens = refreshTokens;
     }
 
-    /** Called inside the Central Admin approval transaction; no legacy account backfill occurs. */
+    /** Called inside the hospital provisioning transaction; no legacy account backfill occurs. */
     @Transactional
     public HospitalMembership provisionHospitalSuperAdmin(AuthAccount account, Hospital hospital, long actorAccountId) {
         if (account.getId() == null || !"HOSPITAL_SUPER_ADMIN".equals(account.getRole())
@@ -59,7 +59,8 @@ public class MembershipService {
         Instant now = Instant.now();
         HospitalMembership membership = memberships.save(new HospitalMembership(
                 UUID.randomUUID(), account, hospital, MembershipRole.HOSPITAL_SUPER_ADMIN, now));
-        auditEvents.save(new MembershipAuditEvent(membership, actorAccountId, "PROVISIONED", now));
+        auditEvents.save(new MembershipAuditEvent(membership, actorAccountId,
+                actorAccountId == account.getId() ? "SELF_PROVISIONED" : "PROVISIONED", now));
         return membership;
     }
 

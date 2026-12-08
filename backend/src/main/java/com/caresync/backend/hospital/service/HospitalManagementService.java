@@ -96,8 +96,27 @@ public class HospitalManagementService {
         } catch (org.springframework.dao.DataIntegrityViolationException duplicatePendingUsername) {
             throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
         }
-        auditEvents.save(new SecurityAuditEvent("HOSPITAL_REGISTERED", null, now));
-        return new HospitalRegistrationSubmitted(registration.getId(), registration.getStatus().name(), now);
+
+        // Temporary development workflow: provision the hospital administrator immediately.
+        // The hospital, account, membership and registration transition share this transaction.
+        long hospitalId = nextUniqueHospitalId();
+        hospital.approve(hospitalId);
+        hospitals.saveAndFlush(hospital);
+        AuthAccount hospitalAdmin;
+        try {
+            hospitalAdmin = accounts.saveAndFlush(new AuthAccount(username,
+                    registration.getAdminPasswordHash(), registration.getAdminFullName(),
+                    "HOSPITAL_SUPER_ADMIN", hospitalId));
+        } catch (org.springframework.dao.DataIntegrityViolationException duplicateAccountUsername) {
+            throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
+        }
+        memberships.provisionHospitalSuperAdmin(hospitalAdmin, hospital, hospitalAdmin.getId());
+        Instant provisionedAt = Instant.now();
+        registration.completeSelfRegistration(provisionedAt);
+        registrations.save(registration);
+        auditEvents.save(new SecurityAuditEvent("HOSPITAL_SELF_REGISTERED", hospitalAdmin.getId(), provisionedAt));
+        return new HospitalRegistrationSubmitted(registration.getId(), registration.getStatus().name(),
+                now, Long.toString(hospitalId), hospital.getName(), username);
     }
 
     @Transactional(readOnly = true)

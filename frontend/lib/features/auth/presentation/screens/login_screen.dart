@@ -255,6 +255,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
       // 3b. If backend server is configured, also submit online hospital registration
       String? onlineNotice;
+      bool onlineProvisioned = false;
       final backendApi = ref.read(backendApiClientProvider);
       if (backendApi.isConfigured) {
         if (adminPassword.length < 12) {
@@ -274,13 +275,22 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               adminPassword: adminPassword,
               adminFullName: adminFullName,
             );
+            final registrationStatus =
+                (regRes['status'] ?? '').toString().toUpperCase();
+            if (registrationStatus != 'APPROVED') {
+              throw BackendApiException(
+                'Hospital registration was not fully provisioned. Status: ${registrationStatus.isEmpty ? 'UNKNOWN' : registrationStatus}.',
+              );
+            }
+            onlineProvisioned = true;
             onlineNotice =
-                'Submitted online registration (${regRes['status'] ?? 'PENDING'}) for platform approval.';
+                'Hospital and administrator account created successfully on the server.';
           } on BackendConnectionException {
             onlineNotice =
                 'Backend unreachable; hospital created in offline SQLite mode.';
           } on BackendApiException catch (e) {
-            onlineNotice = 'Local hospital created; online notice: ${e.message}';
+            onlineNotice =
+                'Local hospital created; online notice: ${e.message}';
           }
         }
       }
@@ -329,22 +339,27 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text(
-                    'All role accounts have been provisioned with their separate credentials for this hospital:',
-                    style: TextStyle(fontSize: 13),
+                  Text(
+                    onlineProvisioned
+                        ? 'Your hospital administrator account has been created and activated:'
+                        : 'Hospital and staff accounts were created in offline mode on this device:',
+                    style: const TextStyle(fontSize: 13),
                   ),
                   const Gap(12),
                   _buildCredentialRow(
-                      'Super Admin', adminUsername, adminPassword),
-                  _buildCredentialRow('Hospital Admin', cAdminUser, cAdminPass),
-                  _buildCredentialRow('Duty Doctor', cDocUser, cDocPass),
-                  _buildCredentialRow('Staff Nurse', cNurseUser, cNursePass),
-                  _buildCredentialRow(
-                      'Front Desk Staff', cStaffUser, cStaffPass),
-                  _buildCredentialRow('Lab Technician',
-                      '${hospCode.toLowerCase()}_lab', 'Lab@1234'),
-                  _buildCredentialRow('Pharmacist',
-                      '${hospCode.toLowerCase()}_pharmacy', 'Pharmacy@1234'),
+                      'Hospital Super Admin', adminUsername, adminPassword),
+                  if (!onlineProvisioned) ...[
+                    _buildCredentialRow(
+                        'Hospital Admin', cAdminUser, cAdminPass),
+                    _buildCredentialRow('Duty Doctor', cDocUser, cDocPass),
+                    _buildCredentialRow('Staff Nurse', cNurseUser, cNursePass),
+                    _buildCredentialRow(
+                        'Front Desk Staff', cStaffUser, cStaffPass),
+                    _buildCredentialRow('Lab Technician',
+                        '${hospCode.toLowerCase()}_lab', 'Lab@1234'),
+                    _buildCredentialRow('Pharmacist',
+                        '${hospCode.toLowerCase()}_pharmacy', 'Pharmacy@1234'),
+                  ],
                   const Gap(12),
                   Container(
                     padding: const EdgeInsets.all(8),
@@ -353,9 +368,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       borderRadius: BorderRadius.circular(6),
                       border: Border.all(color: Colors.blue.shade200),
                     ),
-                    child: const Text(
-                      'You are now logged in as Super Admin. You can test sign-in with any of the above credentials anytime.',
-                      style: TextStyle(fontSize: 11, color: Colors.blue),
+                    child: Text(
+                      onlineProvisioned
+                          ? 'You are signed in as the Hospital Super Admin. Other staff accounts can be created from the user and membership management screens.'
+                          : 'You are signed in using this device’s offline account. Server sign-in is not available until online registration is completed.',
+                      style: const TextStyle(fontSize: 11, color: Colors.blue),
                     ),
                   ),
                 ],
@@ -1110,7 +1127,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             textInputAction: TextInputAction.next,
             validator: (value) {
               if (value == null || value.isEmpty) return 'Password is required';
-              if (value.length < 6) return 'At least 6 characters required';
+              if (value.length < 12)
+                return 'At least 12 characters required for online registration';
               return null;
             },
           ),

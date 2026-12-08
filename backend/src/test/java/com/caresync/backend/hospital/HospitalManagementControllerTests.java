@@ -103,24 +103,29 @@ class HospitalManagementControllerTests {
     }
 
     @Test
-    void publicRegistrationPersistsPendingHospitalAndHashedFirstAdminCredentials() throws Exception {
-        String body = registrationJson("first-admin", "RegistrationPassphrase9!");
+    void publicRegistrationImmediatelyProvisionsHospitalAndFirstAdmin() throws Exception {
         String response = mvc.perform(post("/api/v1/hospital-registrations")
-                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                        .contentType(MediaType.APPLICATION_JSON).content(registrationJson("first-admin", "RegistrationPassphrase9!")))
                 .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.status").value("PENDING"))
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.hospitalId").exists())
+                .andExpect(jsonPath("$.adminUsername").value("first-admin"))
                 .andReturn().getResponse().getContentAsString();
 
         assertEquals(1, registrations.count());
         assertEquals(1, hospitals.count());
         Hospital hospital = hospitals.findAll().getFirst();
         HospitalRegistration registration = registrations.findAll().getFirst();
-        assertEquals(HospitalStatus.PENDING, hospital.getStatus());
-        assertNull(hospital.getHospitalId());
-        assertEquals("first-admin", registration.getAdminUsername());
-        assertNotNull(registration.getAdminPasswordHash());
-        assertTrue(passwordEncoder.matches("RegistrationPassphrase9!", registration.getAdminPasswordHash()));
-        assertTrue(!registration.getAdminPasswordHash().equals("RegistrationPassphrase9!"));
+        assertEquals(HospitalStatus.APPROVED, hospital.getStatus());
+        assertNotNull(hospital.getHospitalId());
+        AuthAccount admin = accounts.findByUsername("first-admin").orElseThrow();
+        assertEquals("HOSPITAL_SUPER_ADMIN", admin.getRole());
+        assertEquals(hospital.getHospitalId(), admin.getHospitalId());
+        assertTrue(passwordEncoder.matches("RegistrationPassphrase9!", admin.getPasswordHash()));
+        assertEquals(HospitalStatus.APPROVED, registration.getStatus());
+        assertNull(registration.getAdminPasswordHash());
+        assertNull(registration.getReviewedByAccountId());
+        assertTrue(memberships.findByAccount_Id(admin.getId()).isPresent());
         assertTrue(response.contains(registration.getId().toString()));
     }
 
@@ -166,7 +171,7 @@ class HospitalManagementControllerTests {
 
     @Test
     void expiredPendingRegistrationReleasesCredentialsAndWritesLifecycleAudit() throws Exception {
-        String id = registerAndGetRegistrationId("expired-admin", "HospitalPassword9!");
+        String id = createLegacyPendingRegistration("expired-admin", "HospitalPassword9!");
         HospitalRegistration pending = registrations.findById(UUID.fromString(id)).orElseThrow();
         UUID hospitalUuid = pending.getHospital().getId();
         Instant expiryTime = pending.getSubmittedAt().plus(Duration.ofHours(168));
@@ -183,7 +188,7 @@ class HospitalManagementControllerTests {
 
     @Test
     void expiredRegistrationCannotBeListedOrApprovedBeforeScheduledCleanup() throws Exception {
-        String id = registerAndGetRegistrationId("too-old-admin", "HospitalPassword9!");
+        String id = createLegacyPendingRegistration("too-old-admin", "HospitalPassword9!");
         UUID registrationUuid = UUID.fromString(id);
         HospitalRegistration pending = registrations.findById(registrationUuid).orElseThrow();
         Instant submittedTooLongAgo = Instant.now().minus(Duration.ofDays(8));
@@ -209,7 +214,7 @@ class HospitalManagementControllerTests {
 
     @Test
     void approvalFailureAfterProvisioningRollsBackHospitalAccountMembershipAndAudit() throws Exception {
-        String registrationId = registerAndGetRegistrationId("rollback-admin", "HospitalPassword9!");
+        String registrationId = createLegacyPendingRegistration("rollback-admin", "HospitalPassword9!");
         HospitalRegistration pending = registrations.findById(UUID.fromString(registrationId)).orElseThrow();
         AuthAccount reviewer = accounts.saveAndFlush(new AuthAccount("rollback-reviewer",
                 passwordEncoder.encode("StrongPassword9!"), "Central Reviewer", "SUPER_ADMIN", null));
@@ -236,7 +241,7 @@ class HospitalManagementControllerTests {
 
     @Test
     void approvalIsPlatformAdminOnlyAndAllocatesUniqueTwelveDigitId() throws Exception {
-        String firstId = registerAndGetRegistrationId("hospital-admin", "HospitalPassword9!");
+        String firstId = createLegacyPendingRegistration("hospital-admin", "HospitalPassword9!");
         Hospital collision = new Hospital(UUID.randomUUID(), "Existing", "EXIST", "Clinic", null, null,
                 null, null, Instant.now());
         collision.approve(123_456_789_012L);
@@ -586,25 +591,26 @@ class HospitalManagementControllerTests {
 
     @Test
     void exhaustedHospitalIdCollisionsReturnSafeUnavailableResponse() throws Exception {
-        for (long id : new long[] {123_456_789_012L, 123_456_789_013L}) {
+        for (int index = 0; index < 32; index++) {
+            long id = 123_456_789_012L + index;
             Hospital existing = new Hospital(UUID.randomUUID(), "Existing " + id, "EX" + id, "Clinic",
                     null, null, null, null, Instant.now());
             existing.approve(id);
             hospitals.saveAndFlush(existing);
         }
-        String registrationId = registerAndGetRegistrationId("exhausted-id-admin", "HospitalPassword9!");
-        String centralToken = createTokenAccount("exhausted-id-reviewer", "SUPER_ADMIN", null);
-        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/approve", registrationId)
-                        .header("Authorization", "Bearer " + centralToken))
+        mvc.perform(post("/api/v1/hospital-registrations").contentType(MediaType.APPLICATION_JSON)
+                        .content(registrationJson("exhausted-id-admin", "HospitalPassword9!")))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.error").value("Hospital ID allocation is temporarily unavailable"));
-        assertEquals(0, accounts.findAll().stream().filter(account -> "exhausted-id-admin".equals(account.getUsername())).count());
+        assertEquals(0, registrations.count());
+        assertEquals(32, hospitals.count());
+        assertTrue(accounts.findByUsername("exhausted-id-admin").isEmpty());
     }
 
     @Test
     void concurrentApprovalsReceiveDistinctTwelveDigitIds() throws Exception {
-        String first = registerAndGetRegistrationId("concurrent-admin-one", "HospitalPassword9!");
-        String second = registerAndGetRegistrationId("concurrent-admin-two", "HospitalPassword9!");
+        String first = createLegacyPendingRegistration("concurrent-admin-one", "HospitalPassword9!");
+        String second = createLegacyPendingRegistration("concurrent-admin-two", "HospitalPassword9!");
         String centralToken = createTokenAccount("concurrent-reviewer", "SUPER_ADMIN", null);
         CountDownLatch start = new CountDownLatch(1);
         ExecutorService executor = Executors.newFixedThreadPool(2);
@@ -653,7 +659,7 @@ class HospitalManagementControllerTests {
 
     @Test
     void rejectedRegistrationDoesNotProvisionAccountOrAppearInLoginOptions() throws Exception {
-        String registrationId = registerAndGetRegistrationId("rejected-admin", "HospitalPassword9!");
+        String registrationId = createLegacyPendingRegistration("rejected-admin", "HospitalPassword9!");
         String centralToken = createTokenAccount("central-reviewer", "SUPER_ADMIN", null);
 
         mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/reject", registrationId)
@@ -675,7 +681,7 @@ class HospitalManagementControllerTests {
 
     @Test
     void platformHospitalListingAndDetailsAreSuperAdminOnlyAndExcludeTaxData() throws Exception {
-        String pendingId = registerAndGetRegistrationId("platform-list-pending", "HospitalPassword9!");
+        String pendingId = createLegacyPendingRegistration("platform-list-pending", "HospitalPassword9!");
         Hospital approved = new Hospital(UUID.randomUUID(), "Approved Platform Clinic", "APC", "Clinic",
                 "2 Main St", "555-0100", "ops@example.test", "SENSITIVE-TAX-ID", Instant.now());
         approved.approve(456_789_012_347L);
@@ -722,12 +728,16 @@ class HospitalManagementControllerTests {
         assertNotNull(registrations.findById(UUID.fromString(pendingId)).orElseThrow());
     }
 
-    private String registerAndGetRegistrationId(String username, String password) throws Exception {
-        String response = mvc.perform(post("/api/v1/hospital-registrations")
-                        .contentType(MediaType.APPLICATION_JSON).content(registrationJson(username, password)))
-                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
-        return new tools.jackson.databind.ObjectMapper().readTree(response).path("registrationId").asText();
+    private String createLegacyPendingRegistration(String username, String password) {
+        Instant now = Instant.now();
+        String suffix = UUID.randomUUID().toString();
+        Hospital hospital = hospitals.saveAndFlush(new Hospital(UUID.randomUUID(), "North Clinic", "NC-" + suffix,
+                "Clinic", "1 Health Way", "+1 555 123 4567", "north@example.test", "TAX-123", now));
+        HospitalRegistration registration = registrations.saveAndFlush(new HospitalRegistration(UUID.randomUUID(),
+                hospital, username, "Hospital Admin", passwordEncoder.encode(password), now));
+        return registration.getId().toString();
     }
+
 
     private int submitAfter(CountDownLatch start, String username) throws Exception {
         if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("Registration test did not start");
@@ -786,7 +796,7 @@ class HospitalManagementControllerTests {
             return new HospitalIdGenerator(allocations) {
                 @Override
                 public long nextCandidate() {
-                    return candidateIndex.getAndIncrement() == 0 ? 123_456_789_012L : 123_456_789_013L;
+                    return 123_456_789_012L + candidateIndex.getAndIncrement();
                 }
             };
         }
