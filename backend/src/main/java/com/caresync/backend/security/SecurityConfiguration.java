@@ -36,7 +36,8 @@ public class SecurityConfiguration {
 
     @Bean
     CorsConfigurationSource corsConfigurationSource(
-            @Value("${caresync.security.cors.allowed-origins:}") String configuredOrigins) {
+            @Value("${caresync.security.cors.allowed-origins:}") String configuredOrigins,
+            @Value("${caresync.security.cors.allow-localhost-any-port:false}") boolean allowLocalhostAnyPort) {
 
         List<String> origins = Arrays.stream(configuredOrigins.split(","))
                 .map(String::trim)
@@ -70,6 +71,9 @@ public class SecurityConfiguration {
 
         CorsConfiguration cors = new CorsConfiguration();
         cors.setAllowedOrigins(origins);
+        if (allowLocalhostAnyPort) {
+            cors.setAllowedOriginPatterns(List.of("http://localhost:*", "http://127.0.0.1:*"));
+        }
         cors.setAllowedMethods(
                 List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         cors.setAllowedHeaders(
@@ -139,6 +143,7 @@ public class SecurityConfiguration {
                         .requestMatchers(
                                 "/api/auth/login",
                                 "/api/auth/hospital-login",
+                                "/api/auth/hospital-id-login",
                                 "/api/auth/refresh",
                                 "/api/auth/logout",
                                 "/actuator/health"
@@ -150,7 +155,9 @@ public class SecurityConfiguration {
 
                         .requestMatchers(
                                 HttpMethod.POST,
-                                "/api/v1/hospital-registrations"
+                                "/api/v1/hospital-registrations",
+                                "/api/v1/hospital-registrations/hospital",
+                                "/api/v1/hospital-registrations/*/super-admin"
                         ).permitAll()
 
                         // Public hospital selection and lookup
@@ -181,7 +188,7 @@ public class SecurityConfiguration {
                         // ==========================================
 
                         .requestMatchers("/api/v1/**")
-                        .hasAnyAuthority(SecurityRole.allAuthorities())
+                        .hasAnyAuthority(SecurityRole.operationalAuthorities())
 
                         // ==========================================
                         // 6. LEGACY PATIENT APIs

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
@@ -10,6 +11,17 @@ import 'package:hospital_management/data/models/hms_models.dart';
 import 'package:hospital_management/data/remote/backend_api_client.dart';
 
 enum AuthTab { signIn, createHospital }
+
+enum _AuthFlowStep {
+  getStarted,
+  createHospitalDetails,
+  hospitalCreated,
+  createSuperAdmin,
+  chooseLoginType,
+  superAdminLogin,
+  normalHospitalSelect,
+  normalUserLogin,
+}
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({
@@ -24,77 +36,61 @@ class LoginScreen extends ConsumerStatefulWidget {
 }
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
-  late AuthTab _currentTab;
+  late _AuthFlowStep _step;
 
-  // ── Sign In Form ────────────────────────────────────────────────────────────
+  // ── Sign In / Hospital Selection State ────────────────────────────────────
   final _signInFormKey = GlobalKey<FormState>();
+  final _loginHospitalIdController = TextEditingController();
   final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
   final _passwordFocusNode = FocusNode();
   bool _obscurePassword = true;
-  HospitalModel? _selectedHospital;
+  HospitalModel? _selectedOfflineHospital;
+  String? _selectedOnlineHospitalId;
+  String? _selectedOnlineHospitalLabel;
+  List<Map<String, String>> _onlineHospitals = const [];
+  bool _loadingOnlineHospitals = false;
+  bool _isLookingUpHospital = false;
 
-  // ── Create Hospital & Super Admin Form ──────────────────────────────────────
-  final _createFormKey = GlobalKey<FormState>();
+  // ── Step 1B: Create Hospital Form ─────────────────────────────────────────
+  final _createHospitalFormKey = GlobalKey<FormState>();
   final _hospNameController = TextEditingController();
   final _hospCodeController = TextEditingController();
   final _hospAddressController = TextEditingController();
+  final _hospPhoneController = TextEditingController();
+  final _hospEmailController = TextEditingController();
+  final _hospTaxIdController = TextEditingController();
   String _hospType = 'Multispeciality Hospital';
 
+  // ── Step 2: Backend-Generated Hospital Result ─────────────────────────────
+  String? _createdHospitalId;
+  String? _createdHospitalName;
+  String? _createdHospitalStatus;
+  String? _setupToken;
+  bool _copiedHospitalId = false;
+
+  // ── Step 2B: Create Initial Super Admin Form ──────────────────────────────
+  final _createAdminFormKey = GlobalKey<FormState>();
   final _adminFullNameController = TextEditingController();
   final _adminUsernameController = TextEditingController();
-  final _adminEmailController = TextEditingController();
   final _adminPasswordController = TextEditingController();
   final _adminConfirmPasswordController = TextEditingController();
   bool _adminObscurePassword = true;
   bool _adminObscureConfirm = true;
-
-  // ── Hospital Staff & Role Credentials ──────────────────────────────────────
-  final _adminRoleUsernameController = TextEditingController();
-  final _adminRolePasswordController =
-      TextEditingController(text: 'Admin@1234');
-  final _doctorUsernameController = TextEditingController();
-  final _doctorPasswordController = TextEditingController(text: 'Doctor@1234');
-  final _nurseUsernameController = TextEditingController();
-  final _nursePasswordController = TextEditingController(text: 'Nurse@1234');
-  final _staffUsernameController = TextEditingController();
-  final _staffPasswordController = TextEditingController(text: 'Staff@1234');
-  final bool _customStaffExpanded = false;
 
   bool _isSubmitting = false;
 
   @override
   void initState() {
     super.initState();
-    _currentTab = widget.initialTab;
-    _hospCodeController.addListener(_onHospCodeChanged);
-  }
-
-  void _onHospCodeChanged() {
-    final code = _hospCodeController.text.trim().toLowerCase();
-    if (code.isNotEmpty) {
-      if (_adminRoleUsernameController.text.isEmpty ||
-          _adminRoleUsernameController.text.endsWith('_admin')) {
-        _adminRoleUsernameController.text = '${code}_admin';
-      }
-      if (_doctorUsernameController.text.isEmpty ||
-          _doctorUsernameController.text.endsWith('_doctor')) {
-        _doctorUsernameController.text = '${code}_doctor';
-      }
-      if (_nurseUsernameController.text.isEmpty ||
-          _nurseUsernameController.text.endsWith('_nurse')) {
-        _nurseUsernameController.text = '${code}_nurse';
-      }
-      if (_staffUsernameController.text.isEmpty ||
-          _staffUsernameController.text.endsWith('_staff')) {
-        _staffUsernameController.text = '${code}_staff';
-      }
-    }
+    _step = widget.initialTab == AuthTab.createHospital
+        ? _AuthFlowStep.createHospitalDetails
+        : _AuthFlowStep.getStarted;
   }
 
   @override
   void dispose() {
-    _hospCodeController.removeListener(_onHospCodeChanged);
+    _loginHospitalIdController.dispose();
     _usernameController.dispose();
     _passwordController.dispose();
     _passwordFocusNode.dispose();
@@ -102,528 +98,542 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     _hospNameController.dispose();
     _hospCodeController.dispose();
     _hospAddressController.dispose();
+    _hospPhoneController.dispose();
+    _hospEmailController.dispose();
+    _hospTaxIdController.dispose();
 
     _adminFullNameController.dispose();
     _adminUsernameController.dispose();
-    _adminEmailController.dispose();
     _adminPasswordController.dispose();
     _adminConfirmPasswordController.dispose();
-
-    _adminRoleUsernameController.dispose();
-    _adminRolePasswordController.dispose();
-    _doctorUsernameController.dispose();
-    _doctorPasswordController.dispose();
-    _nurseUsernameController.dispose();
-    _nursePasswordController.dispose();
-    _staffUsernameController.dispose();
-    _staffPasswordController.dispose();
     super.dispose();
   }
 
-  // ── Sign In Submission ──────────────────────────────────────────────────────
-  Future<void> _submitSignIn() async {
+  // ── Load Approved Online Hospitals ────────────────────────────────────────
+  Future<void> _loadOnlineHospitals() async {
+    final api = ref.read(backendApiClientProvider);
+    if (!api.isConfigured) return;
+    setState(() => _loadingOnlineHospitals = true);
+    try {
+      final res = await api.get('/api/v1/hospitals');
+      if (res is List && mounted) {
+        setState(() {
+          _onlineHospitals = res
+              .whereType<Map>()
+              .map((m) => {
+                    'hospitalId': m['hospitalId']?.toString() ?? '',
+                    'name': m['name']?.toString() ?? 'Hospital',
+                    'type': m['type']?.toString() ?? '',
+                  })
+              .where((m) => m['hospitalId']!.isNotEmpty)
+              .toList();
+        });
+      }
+    } catch (_) {
+      // Optional list; manual 12-digit Hospital ID lookup remains available.
+    } finally {
+      if (mounted) setState(() => _loadingOnlineHospitals = false);
+    }
+  }
+
+  // ── Verify 12-Digit Hospital ID & Continue to Normal User Login ───────────
+  Future<void> _continueFromHospitalSelection() async {
+    final backendApi = ref.read(backendApiClientProvider);
+    final typedId = _loginHospitalIdController.text.trim();
+    final candidateId =
+        typedId.isNotEmpty ? typedId : (_selectedOnlineHospitalId ?? '');
+
+    if (candidateId.isNotEmpty && !RegExp(r'^\d{12}$').hasMatch(candidateId)) {
+      _showErrorSnackBar(
+        'Enter or select a valid 12-digit Hospital ID to continue.',
+      );
+      return;
+    }
+
+    if (candidateId.isNotEmpty && backendApi.isConfigured) {
+      setState(() => _isLookingUpHospital = true);
+      try {
+        final result = await backendApi.lookupHospital(candidateId);
+        if (!mounted) return;
+        final name = result['name']?.toString() ??
+            result['hospitalName']?.toString() ??
+            'Hospital';
+        final type = result['type']?.toString() ?? '';
+        setState(() {
+          _selectedOnlineHospitalId = candidateId;
+          _loginHospitalIdController.text = candidateId;
+          _selectedOnlineHospitalLabel =
+              type.isNotEmpty ? '$name ($type)' : name;
+          _isLookingUpHospital = false;
+          _step = _AuthFlowStep.normalUserLogin;
+        });
+        return;
+      } on BackendConnectionException {
+        if (!mounted) return;
+        setState(() => _isLookingUpHospital = false);
+      } on BackendApiException catch (e) {
+        if (!mounted) return;
+        setState(() => _isLookingUpHospital = false);
+        _showErrorSnackBar(e.message);
+        return;
+      }
+    }
+
+    setState(() {
+      if (candidateId.isNotEmpty) {
+        _selectedOnlineHospitalId = candidateId;
+        _loginHospitalIdController.text = candidateId;
+        _selectedOnlineHospitalLabel ??= _selectedOfflineHospital?.name;
+      } else if (_selectedOfflineHospital != null) {
+        _selectedOnlineHospitalLabel = _selectedOfflineHospital!.name;
+      }
+      _step = _AuthFlowStep.normalUserLogin;
+    });
+  }
+
+  // ── Sign In Submission ────────────────────────────────────────────────────
+  Future<void> _submitSignIn({required bool isSuperAdmin}) async {
     if (_isSubmitting) return;
     if (!(_signInFormKey.currentState?.validate() ?? false)) return;
 
+    final hospitalIdText = _loginHospitalIdController.text.trim();
     final username = _usernameController.text.trim();
     final password = _passwordController.text;
 
     setState(() => _isSubmitting = true);
 
-    final error = await ref.read(sessionProvider.notifier).login(
-          username,
-          password,
-          selectedHospitalId: _selectedHospital?.id,
-          selectedHospitalName: _selectedHospital?.name,
+    var fallbackHospital = _selectedOfflineHospital;
+    if (fallbackHospital == null) {
+      try {
+        final hospitals =
+            await ref.read(appDatabaseProvider).hmsDao.getAllHospitals();
+        if (hospitals.length == 1) {
+          fallbackHospital = hospitals.single;
+        }
+      } catch (_) {}
+    }
+
+    final error = await ref.read(sessionProvider.notifier).loginWithHospitalId(
+          hospitalId: hospitalIdText.isEmpty ? null : hospitalIdText,
+          username: username,
+          password: password,
+          loginType: isSuperAdmin ? 'SUPER_ADMIN' : 'USER',
+          offlineHospitalId: fallbackHospital?.id,
+          offlineHospitalName: fallbackHospital?.name,
         );
 
     if (!mounted) return;
     setState(() => _isSubmitting = false);
 
     if (error != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error),
-          backgroundColor: Theme.of(context).colorScheme.error,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 4),
-        ),
-      );
-    } else {
-      if (_selectedHospital != null) {
-        ref
-            .read(activeHospitalProvider.notifier)
-            .switchHospital(_selectedHospital!);
-      }
-      if (mounted) context.go(AppRoutes.dashboard);
+      _showErrorSnackBar(error);
+      return;
     }
+
+    final sessionUser = ref.read(sessionProvider).user;
+    if (sessionUser != null &&
+        !sessionUser.isRemote &&
+        fallbackHospital != null) {
+      await ref
+          .read(activeHospitalProvider.notifier)
+          .switchHospital(fallbackHospital);
+    }
+    if (mounted) context.go(AppRoutes.dashboard);
   }
 
-  // ── Create Hospital & Super Admin Submission ────────────────────────────────
-  Future<void> _submitCreateHospitalAndSuperAdmin() async {
+  // ── Step 1B: Register Hospital ────────────────────────────────────────────
+  Future<void> _submitHospitalRegistration() async {
     if (_isSubmitting) return;
-    if (!(_createFormKey.currentState?.validate() ?? false)) return;
+    if (!(_createHospitalFormKey.currentState?.validate() ?? false)) return;
 
-    setState(() => _isSubmitting = true);
-
-    final db = ref.read(appDatabaseProvider);
-    final hospName = _hospNameController.text.trim();
-    final hospCode = _hospCodeController.text.trim().toUpperCase();
-    final hospAddress = _hospAddressController.text.trim();
-
-    final adminUsername = _adminUsernameController.text.trim();
-    final adminFullName = _adminFullNameController.text.trim();
-    final adminEmail = _adminEmailController.text.trim();
-    final adminPassword = _adminPasswordController.text;
-
-    // 1. Verify superadmin username is available
-    final isTaken = await db.isUsernameTaken(adminUsername);
-    if (isTaken) {
-      if (!mounted) return;
-      setState(() => _isSubmitting = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-              'Username "$adminUsername" is already in use. Please select another.'),
-          backgroundColor: Theme.of(context).colorScheme.error,
-          behavior: SnackBarBehavior.floating,
-        ),
+    final backendApi = ref.read(backendApiClientProvider);
+    if (!backendApi.isConfigured) {
+      _showErrorSnackBar(
+        'Unable to reach the CareSync server. Please check your connection and try again.',
       );
       return;
     }
 
+    setState(() => _isSubmitting = true);
     try {
-      // 2. Prepare new Hospital Entity
-      final newHospital = HospitalModel(
-        id: 0,
-        uuid: 'hosp-${DateTime.now().millisecondsSinceEpoch}',
-        name: hospName,
-        code: hospCode,
+      final response = await backendApi.registerHospitalOnly(
+        name: _hospNameController.text.trim(),
+        code: _hospCodeController.text.trim().toUpperCase(),
         type: _hospType,
-        address: hospAddress,
-        phone: '',
-        email: adminEmail,
-        status: 'Active',
+        address: _hospAddressController.text.trim(),
+        phone: _hospPhoneController.text.trim(),
+        email: _hospEmailController.text.trim(),
+        taxId: _hospTaxIdController.text.trim(),
       );
 
-      final cAdminUser = _adminRoleUsernameController.text.trim().isNotEmpty
-          ? _adminRoleUsernameController.text.trim()
-          : '${hospCode.toLowerCase()}_admin';
-      final cAdminPass = _adminRolePasswordController.text.isNotEmpty
-          ? _adminRolePasswordController.text
-          : 'Admin@1234';
-
-      final cDocUser = _doctorUsernameController.text.trim().isNotEmpty
-          ? _doctorUsernameController.text.trim()
-          : '${hospCode.toLowerCase()}_doctor';
-      final cDocPass = _doctorPasswordController.text.isNotEmpty
-          ? _doctorPasswordController.text
-          : 'Doctor@1234';
-
-      final cNurseUser = _nurseUsernameController.text.trim().isNotEmpty
-          ? _nurseUsernameController.text.trim()
-          : '${hospCode.toLowerCase()}_nurse';
-      final cNursePass = _nursePasswordController.text.isNotEmpty
-          ? _nursePasswordController.text
-          : 'Nurse@1234';
-
-      final cStaffUser = _staffUsernameController.text.trim().isNotEmpty
-          ? _staffUsernameController.text.trim()
-          : '${hospCode.toLowerCase()}_staff';
-      final cStaffPass = _staffPasswordController.text.isNotEmpty
-          ? _staffPasswordController.text
-          : 'Staff@1234';
-
-      // 3. Create hospital and provision all roles with separate credentials
-      final newHospId = await db.hmsDao.createHospitalWithDefaultStaff(
-        hospital: newHospital,
-        superAdminUsername: adminUsername,
-        superAdminFullName: adminFullName,
-        superAdminEmail: adminEmail,
-        superAdminPassword: adminPassword,
-        adminUsername: cAdminUser,
-        adminPassword: cAdminPass,
-        doctorUsername: cDocUser,
-        doctorPassword: cDocPass,
-        nurseUsername: cNurseUser,
-        nursePassword: cNursePass,
-        staffUsername: cStaffUser,
-        staffPassword: cStaffPass,
-      );
-
-      final savedHospital = newHospital.copyWith(id: newHospId);
-
-      // 3b. If backend server is configured, also submit online hospital registration
-      String? onlineNotice;
-      bool onlineProvisioned = false;
-      final backendApi = ref.read(backendApiClientProvider);
-      if (backendApi.isConfigured) {
-        if (adminPassword.length < 12) {
-          onlineNotice =
-              'Saved locally. Online registration requires a Super Admin password of at least 12 characters.';
-        } else {
-          try {
-            final regRes = await backendApi.registerHospital(
-              name: hospName,
-              code: hospCode,
-              type: _hospType,
-              address: hospAddress,
-              phone: '',
-              email: adminEmail,
-              taxId: '',
-              adminUsername: adminUsername,
-              adminPassword: adminPassword,
-              adminFullName: adminFullName,
-            );
-            final registrationStatus =
-                (regRes['status'] ?? '').toString().toUpperCase();
-            if (registrationStatus != 'APPROVED') {
-              throw BackendApiException(
-                'Hospital registration was not fully provisioned. Status: ${registrationStatus.isEmpty ? 'UNKNOWN' : registrationStatus}.',
-              );
-            }
-            onlineProvisioned = true;
-            onlineNotice =
-                'Hospital and administrator account created successfully on the server.';
-          } on BackendConnectionException {
-            onlineNotice =
-                'Backend unreachable; hospital created in offline SQLite mode.';
-          } on BackendApiException catch (e) {
-            onlineNotice =
-                'Local hospital created; online notice: ${e.message}';
-          }
-        }
-      }
-
-      // 4. Authenticate as Super Admin for this new hospital
-      await ref.read(sessionProvider.notifier).login(
-            adminUsername,
-            adminPassword,
-            selectedHospitalId: newHospId,
-            selectedHospitalName: hospName,
-          );
-
-      // Refresh hospitals list
-      ref.invalidate(allHospitalsProvider);
-      ref.read(activeHospitalProvider.notifier).switchHospital(savedHospital);
-
-      if (!mounted) return;
-      setState(() => _isSubmitting = false);
-      if (onlineNotice != null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(onlineNotice)),
+      final hospitalId = response['hospitalId']?.toString().trim() ?? '';
+      final setupToken = response['setupToken']?.toString() ?? '';
+      if (!RegExp(r'^\d{12}$').hasMatch(hospitalId) || setupToken.isEmpty) {
+        throw const BackendApiException(
+          'Server returned an incomplete hospital registration response.',
         );
       }
 
-      // 5. Show credentials review dialog
-      await showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => AlertDialog(
-          title: Row(
-            children: [
-              const Icon(Icons.check_circle_rounded, color: Colors.green),
-              const Gap(10),
-              Expanded(
-                child: Text(
-                  'Hospital "$hospName" Created!',
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    onlineProvisioned
-                        ? 'Your hospital administrator account has been created and activated:'
-                        : 'Hospital and staff accounts were created in offline mode on this device:',
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                  const Gap(12),
-                  _buildCredentialRow(
-                      'Hospital Super Admin', adminUsername, adminPassword),
-                  if (!onlineProvisioned) ...[
-                    _buildCredentialRow(
-                        'Hospital Admin', cAdminUser, cAdminPass),
-                    _buildCredentialRow('Duty Doctor', cDocUser, cDocPass),
-                    _buildCredentialRow('Staff Nurse', cNurseUser, cNursePass),
-                    _buildCredentialRow(
-                        'Front Desk Staff', cStaffUser, cStaffPass),
-                    _buildCredentialRow('Lab Technician',
-                        '${hospCode.toLowerCase()}_lab', 'Lab@1234'),
-                    _buildCredentialRow('Pharmacist',
-                        '${hospCode.toLowerCase()}_pharmacy', 'Pharmacy@1234'),
-                  ],
-                  const Gap(12),
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.blue.shade50,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: Colors.blue.shade200),
-                    ),
-                    child: Text(
-                      onlineProvisioned
-                          ? 'You are signed in as the Hospital Super Admin. Other staff accounts can be created from the user and membership management screens.'
-                          : 'You are signed in using this device’s offline account. Server sign-in is not available until online registration is completed.',
-                      style: const TextStyle(fontSize: 11, color: Colors.blue),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Proceed to Dashboard'),
-            ),
-          ],
-        ),
+      if (!mounted) return;
+      setState(() {
+        _createdHospitalId = hospitalId;
+        _createdHospitalName = response['hospitalName']?.toString() ??
+            _hospNameController.text.trim();
+        _createdHospitalStatus = response['status']?.toString() ?? 'APPROVED';
+        _setupToken = setupToken;
+        _copiedHospitalId = false;
+        _step = _AuthFlowStep.hospitalCreated;
+        _isSubmitting = false;
+      });
+    } on BackendConnectionException {
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      _showErrorSnackBar(
+        'Cannot reach the CareSync server. Hospital registration requires backend connectivity.',
       );
-
-      if (mounted) context.go(AppRoutes.dashboard);
+    } on BackendApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      _showErrorSnackBar(e.message);
     } catch (e) {
       if (!mounted) return;
       setState(() => _isSubmitting = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to register hospital: $e'),
-          backgroundColor: Theme.of(context).colorScheme.error,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      _showErrorSnackBar('Hospital registration failed: $e');
     }
   }
 
-  static Widget _buildCredentialRow(
-      String role, String username, String password) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          Expanded(
-            flex: 4,
-            child: Text(role,
-                style:
-                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+  Future<void> _copyCreatedHospitalId() async {
+    final id = _createdHospitalId;
+    if (id == null || id.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: id));
+    if (!mounted) return;
+    setState(() => _copiedHospitalId = true);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Hospital ID copied to clipboard.'),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 3),
+      ),
+    );
+  }
+
+  // ── Step 2B: Create Initial Super Admin ───────────────────────────────────
+  Future<void> _submitCreateInitialSuperAdmin() async {
+    if (_isSubmitting) return;
+    if (!(_createAdminFormKey.currentState?.validate() ?? false)) return;
+    final hospitalId = _createdHospitalId;
+    final setupToken = _setupToken;
+    if (hospitalId == null || setupToken == null) {
+      _showErrorSnackBar('Missing hospital registration context.');
+      return;
+    }
+
+    setState(() => _isSubmitting = true);
+    final backendApi = ref.read(backendApiClientProvider);
+    final adminUsername = _adminUsernameController.text.trim();
+    final adminPassword = _adminPasswordController.text;
+    final adminFullName = _adminFullNameController.text.trim();
+
+    try {
+      await backendApi.createInitialSuperAdmin(
+        hospitalId: hospitalId,
+        setupToken: setupToken,
+        adminUsername: adminUsername,
+        adminPassword: adminPassword,
+        adminFullName: adminFullName,
+      );
+
+      final loginError =
+          await ref.read(sessionProvider.notifier).loginWithHospitalId(
+                hospitalId: hospitalId,
+                username: adminUsername,
+                password: adminPassword,
+                loginType: 'SUPER_ADMIN',
+              );
+
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+
+      if (loginError != null) {
+        setState(() {
+          _loginHospitalIdController.text = hospitalId;
+          _usernameController.text = adminUsername;
+          _passwordController.clear();
+          _setupToken = null;
+          _step = _AuthFlowStep.superAdminLogin;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Super Admin created! Sign in with Hospital ID $hospitalId.',
+            ),
           ),
-          Expanded(
-            flex: 4,
-            child: Text(username,
-                style: const TextStyle(fontSize: 12, color: Colors.blueGrey)),
+        );
+        return;
+      }
+
+      if (mounted) context.go(AppRoutes.dashboard);
+    } on BackendConnectionException {
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      _showErrorSnackBar(
+        'Unable to reach the CareSync server to create the Super Admin account.',
+      );
+    } on BackendApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      _showErrorSnackBar(e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      _showErrorSnackBar('Failed to create Super Admin: $e');
+    }
+  }
+
+  void _showErrorSnackBar(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: Theme.of(context).colorScheme.error,
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 4),
+      ),
+    );
+  }
+
+  Future<void> _showHelpDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.help_outline_rounded, color: Colors.blue),
+            Gap(8),
+            Text('CareSync Login & Hospital ID Help'),
+          ],
+        ),
+        content: const SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '1. New Hospitals: Choose "Create Account" to register your facility and receive a unique 12-digit Hospital ID.',
+                style: TextStyle(fontSize: 13),
+              ),
+              Gap(8),
+              Text(
+                '2. Sign in with your registered username or email and password. The public Hospital ID is optional and is not used for authentication.',
+                style: TextStyle(fontSize: 13),
+              ),
+              Gap(8),
+              Text(
+                '3. Forgot Password or ID? Contact your Hospital Super Admin — they can view and copy your 12-digit Hospital ID from the Dashboard or Settings.',
+                style: TextStyle(fontSize: 13),
+              ),
+            ],
           ),
-          Expanded(
-            flex: 4,
-            child: Text(password,
-                style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Got it'),
           ),
         ],
       ),
     );
   }
 
-  void _prefill(String username, String password) {
-    setState(() {
-      _usernameController.text = username;
-      _passwordController.text = password;
-    });
+  Widget _buildCareSyncBrand({double logoHeight = 64, bool centered = true}) {
+    return Column(
+      crossAxisAlignment:
+          centered ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Image.asset(
+            'assets/images/caresync_logo.png',
+            height: logoHeight,
+            fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) => Container(
+              width: logoHeight,
+              height: logoHeight,
+              decoration: BoxDecoration(
+                color: Colors.blue.shade50,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.blue.shade200),
+              ),
+              child: Icon(
+                Icons.local_hospital_rounded,
+                size: logoHeight * 0.56,
+                color: Colors.blue.shade700,
+              ),
+            ),
+          ),
+        ),
+        const Gap(8),
+        Text(
+          'CareSync',
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w800,
+            color: Colors.blue.shade900,
+            letterSpacing: -0.4,
+          ),
+          textAlign: centered ? TextAlign.center : TextAlign.start,
+        ),
+        Text(
+          'Connecting Care. Simplifying Healthcare.',
+          style: TextStyle(
+            fontSize: 12,
+            color: Colors.blueGrey.shade600,
+            fontWeight: FontWeight.w500,
+          ),
+          textAlign: centered ? TextAlign.center : TextAlign.start,
+        ),
+      ],
+    );
   }
 
-  Future<void> _configureBackendServer() async {
-    final backendApi = ref.read(backendApiClientProvider);
-    final db = ref.read(appDatabaseProvider);
-    final urlCtrl = TextEditingController(
-      text: backendApi.baseUrl ?? 'http://localhost:12223',
-    );
-    String? validationError;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Row(
-            children: [
-              Icon(Icons.cloud_sync_rounded, color: Colors.blue),
-              Gap(8),
-              Text('Online Server Connection'),
-            ],
-          ),
-          content: SizedBox(
-            width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Enter the CareSync backend URL to enable online PostgreSQL authentication and automatic two-way sync, or clear it for pure offline SQLite mode.',
-                  style: TextStyle(fontSize: 12),
-                ),
-                const Gap(12),
-                TextField(
-                  controller: urlCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'Backend Server URL',
-                    hintText: 'http://localhost:12223',
-                    prefixIcon: const Icon(Icons.link),
-                    errorText: validationError,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                backendApi.setBaseUrl('');
-                await db.saveSetting('backend_api_url', '');
-                if (ctx.mounted) Navigator.pop(ctx);
-                if (mounted) setState(() {});
-              },
-              child: const Text('Use Offline SQLite'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final raw = urlCtrl.text.trim();
-                try {
-                  backendApi.setBaseUrl(raw);
-                  await db.saveSetting('backend_api_url', raw);
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (mounted) setState(() {});
-                } on ArgumentError catch (e) {
-                  setDialogState(() {
-                    validationError = e.message?.toString() ?? 'Invalid URL';
-                  });
-                }
-              },
-              child: const Text('Connect'),
-            ),
-          ],
-        ),
-      ),
-    );
-    urlCtrl.dispose();
-  }
+  String get _stepBadgeTitle => switch (_step) {
+        _AuthFlowStep.getStarted ||
+        _AuthFlowStep.createHospitalDetails =>
+          '1. CareSync Account Setup',
+        _AuthFlowStep.hospitalCreated ||
+        _AuthFlowStep.createSuperAdmin =>
+          '2. Hospital Account Created',
+        _AuthFlowStep.chooseLoginType => '3. Choose Login Type',
+        _AuthFlowStep.superAdminLogin => '4A. Super Admin Login',
+        _AuthFlowStep.normalHospitalSelect ||
+        _AuthFlowStep.normalUserLogin =>
+          '6. Normal Login',
+      };
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final hospitalsAsync = ref.watch(allHospitalsProvider);
-    final activeHospital = ref.watch(activeHospitalProvider);
-
     final hospitals = hospitalsAsync.valueOrNull ?? [];
 
-    // Ensure default selected hospital
-    if (hospitals.isNotEmpty) {
-      _selectedHospital ??= activeHospital ?? hospitals.first;
-    }
+    final maxCardWidth = (_step == _AuthFlowStep.superAdminLogin ||
+            _step == _AuthFlowStep.normalHospitalSelect)
+        ? 720.0
+        : 540.0;
 
     return Scaffold(
-      backgroundColor: colorScheme.surfaceContainerLowest,
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 36),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 500),
-            child: Card(
-              elevation: 2,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-                side: BorderSide(color: colorScheme.outlineVariant),
-              ),
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 36, vertical: 32),
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              const Color(0xFFF4F8FD),
+              Colors.blue.shade50,
+              Colors.white,
+            ],
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+          ),
+        ),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxCardWidth),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // ── CareSync Brand Logo ──────────────────────────────────
-                    Center(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(16),
-                        child: Image.asset(
-                          'assets/images/caresync_logo.png',
-                          height: 88,
-                          fit: BoxFit.contain,
-                          errorBuilder: (_, __, ___) => Container(
-                            width: 72,
-                            height: 72,
-                            decoration: BoxDecoration(
-                              color: colorScheme.primaryContainer,
-                              shape: BoxShape.circle,
+                    // Top Note Pill matching workflow banner
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(30),
+                        border: Border.all(color: Colors.blue.shade200),
+                      ),
+                      child: Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 6,
+                        children: [
+                          Icon(Icons.info_rounded,
+                              size: 18, color: Colors.blue.shade700),
+                          const Text(
+                            'NOTE: If a Hospital account already exists, you can directly go to',
+                            style: TextStyle(fontSize: 12),
+                            textAlign: TextAlign.center,
+                          ),
+                          InkWell(
+                            onTap: () => setState(
+                                () => _step = _AuthFlowStep.chooseLoginType),
+                            child: Text(
+                              'Step 3.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.blue.shade800,
+                                decoration: TextDecoration.underline,
+                              ),
                             ),
-                            child: Icon(
-                              Icons.local_hospital_rounded,
-                              size: 40,
-                              color: colorScheme.onPrimaryContainer,
-                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Gap(14),
+
+                    // Step Header Tab + Card
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 6),
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF0E4A86),
+                          borderRadius: BorderRadius.only(
+                            topLeft: Radius.circular(12),
+                            topRight: Radius.circular(12),
+                          ),
+                        ),
+                        child: Text(
+                          _stepBadgeTitle,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
                           ),
                         ),
                       ),
                     ),
-                    const Gap(12),
-
-                    // ── App Header ───────────────────────────────────────────
-                    Text(
-                      'CareSync',
-                      style: textTheme.headlineMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        color: colorScheme.onSurface,
-                        letterSpacing: -0.5,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const Gap(2),
-                    Text(
-                      'Connecting Care. Simplifying Healthcare.',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w500,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const Gap(22),
-
-                    // ── Segmented Tab Switcher ───────────────────────────────
-                    SegmentedButton<AuthTab>(
-                      segments: const [
-                        ButtonSegment(
-                          value: AuthTab.signIn,
-                          icon: Icon(Icons.login_rounded, size: 18),
-                          label: Text('Sign In',
-                              style: TextStyle(fontWeight: FontWeight.w600)),
+                    Card(
+                      margin: EdgeInsets.zero,
+                      elevation: 3,
+                      color: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: const BorderRadius.only(
+                          topRight: Radius.circular(18),
+                          bottomLeft: Radius.circular(18),
+                          bottomRight: Radius.circular(18),
                         ),
-                        ButtonSegment(
-                          value: AuthTab.createHospital,
-                          icon: Icon(Icons.domain_add_rounded, size: 18),
-                          label: Text('Create Hospital',
-                              style: TextStyle(fontWeight: FontWeight.w600)),
+                        side:
+                            BorderSide(color: Colors.blue.shade200, width: 1.2),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 28, vertical: 26),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildStepContent(
+                                context, colorScheme, textTheme, hospitals),
+                          ],
                         ),
-                      ],
-                      selected: {_currentTab},
-                      onSelectionChanged: (newSelection) {
-                        setState(() => _currentTab = newSelection.first);
-                      },
+                      ),
                     ),
-                    const Gap(22),
-
-                    // ── Tab View Content ─────────────────────────────────────
-                    if (_currentTab == AuthTab.signIn)
-                      _buildSignInForm(
-                          context, colorScheme, textTheme, hospitals)
-                    else
-                      _buildCreateHospitalForm(context, colorScheme, textTheme),
                   ],
                 ),
               ),
@@ -634,330 +644,198 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     );
   }
 
-  // ── Sign In View ────────────────────────────────────────────────────────────
-  Widget _buildSignInForm(
+  Widget _buildStepContent(
     BuildContext context,
     ColorScheme colorScheme,
     TextTheme textTheme,
     List<HospitalModel> hospitals,
   ) {
-    return Form(
-      key: _signInFormKey,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // ── Hospital Selector ──────────────────────────────────────────────
-          if (hospitals.isNotEmpty) ...[
-            DropdownButtonFormField<HospitalModel>(
-              initialValue: hospitals.any((h) => h.id == _selectedHospital?.id)
-                  ? hospitals.firstWhere((h) => h.id == _selectedHospital?.id)
-                  : hospitals.first,
-              decoration: const InputDecoration(
-                labelText: 'Select Hospital / Branch',
-                prefixIcon: Icon(Icons.local_hospital_outlined),
-                helperText: 'Branch to access for this work session',
+    return switch (_step) {
+      _AuthFlowStep.getStarted => _buildGetStartedView(textTheme),
+      _AuthFlowStep.createHospitalDetails =>
+        _buildHospitalDetailsStep(context, textTheme),
+      _AuthFlowStep.hospitalCreated =>
+        _buildHospitalCreatedStep(context, textTheme),
+      _AuthFlowStep.createSuperAdmin =>
+        _buildCreateSuperAdminStep(context, textTheme),
+      _AuthFlowStep.chooseLoginType => _buildChooseLoginTypeView(textTheme),
+      _AuthFlowStep.superAdminLogin =>
+        _buildSuperAdminLoginView(context, textTheme),
+      _AuthFlowStep.normalHospitalSelect =>
+        _buildNormalHospitalSelectView(context, textTheme, hospitals),
+      _AuthFlowStep.normalUserLogin =>
+        _buildNormalUserLoginView(context, textTheme),
+    };
+  }
+
+  // ── 1. CareSync Account Setup ("Get Started") ─────────────────────────────
+  Widget _buildGetStartedView(TextTheme textTheme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildCareSyncBrand(),
+        const Gap(18),
+        Text(
+          'Get Started',
+          style: textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w700,
+            color: Colors.blue.shade900,
+          ),
+          textAlign: TextAlign.center,
+        ),
+        const Gap(16),
+        Row(
+          children: [
+            Expanded(
+              child: _buildBigActionCard(
+                icon: Icons.dialpad_rounded,
+                label: 'Enter 12-Digit\nCode',
+                onTap: () =>
+                    setState(() => _step = _AuthFlowStep.chooseLoginType),
               ),
-              items: hospitals.map((h) {
-                return DropdownMenuItem(
-                  value: h,
-                  child: Text(
-                    h.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w500),
-                  ),
-                );
-              }).toList(),
-              onChanged: (val) {
-                if (val != null) setState(() => _selectedHospital = val);
-              },
             ),
-            const Gap(16),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Text(
+                'OR',
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: Colors.blueGrey.shade500,
+                ),
+              ),
+            ),
+            Expanded(
+              child: _buildBigActionCard(
+                icon: Icons.person_add_alt_1_rounded,
+                label: 'Create\nAccount',
+                onTap: () =>
+                    setState(() => _step = _AuthFlowStep.createHospitalDetails),
+              ),
+            ),
           ],
-
-          // ── Username Field ─────────────────────────────────────────────────
-          TextFormField(
-            controller: _usernameController,
-            decoration: const InputDecoration(
-              labelText: 'Username',
-              hintText: 'e.g. admin or staff ID',
-              prefixIcon: Icon(Icons.person_outline_rounded),
+        ),
+        const Gap(14),
+        Center(
+          child: TextButton(
+            onPressed: _showHelpDialog,
+            child: const Text(
+              'Need Help?',
+              style: TextStyle(decoration: TextDecoration.underline),
             ),
-            textInputAction: TextInputAction.next,
-            autocorrect: false,
-            onFieldSubmitted: (_) => _passwordFocusNode.requestFocus(),
-            validator: (value) {
-              if (value == null || value.trim().isEmpty) {
-                return 'Username is required';
-              }
-              return null;
-            },
           ),
-          const Gap(16),
+        ),
+      ],
+    );
+  }
 
-          // ── Password Field ─────────────────────────────────────────────────
-          TextFormField(
-            controller: _passwordController,
-            focusNode: _passwordFocusNode,
-            decoration: InputDecoration(
-              labelText: 'Password',
-              prefixIcon: const Icon(Icons.lock_outline_rounded),
-              suffixIcon: IconButton(
-                icon: Icon(
-                  _obscurePassword
-                      ? Icons.visibility_off_outlined
-                      : Icons.visibility_outlined,
-                ),
-                onPressed: () =>
-                    setState(() => _obscurePassword = !_obscurePassword),
-                tooltip: _obscurePassword ? 'Show password' : 'Hide password',
+  Widget _buildBigActionCard({
+    required IconData icon,
+    required String label,
+    String? subtitle,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF9FBFF),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.blue.shade200, width: 1.3),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.blue.shade50,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 30, color: const Color(0xFF0E4A86)),
+            ),
+            const Gap(10),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: Colors.blue.shade900,
               ),
             ),
-            obscureText: _obscurePassword,
-            textInputAction: TextInputAction.done,
-            onFieldSubmitted: (_) => _submitSignIn(),
-            validator: (value) {
-              if (value == null || value.isEmpty) {
-                return 'Password is required';
-              }
-              return null;
-            },
-          ),
-          const Gap(22),
-
-          // ── Submit Button ──────────────────────────────────────────────────
-          FilledButton.icon(
-            onPressed: _isSubmitting ? null : _submitSignIn,
-            icon: _isSubmitting
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                        strokeWidth: 2, color: Colors.white),
-                  )
-                : const Icon(Icons.login_rounded),
-            label: Text(
-              _isSubmitting ? 'Signing in…' : 'Sign In',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10)),
-            ),
-          ),
-          const Gap(16),
-
-          // ── Switch to Create Hospital Link ─────────────────────────────────
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              TextButton.icon(
-                onPressed: () =>
-                    setState(() => _currentTab = AuthTab.createHospital),
-                icon: const Icon(Icons.domain_add_rounded, size: 16),
-                label: const Text('Register Hospital'),
-              ),
-              TextButton.icon(
-                onPressed: _configureBackendServer,
-                icon: Icon(
-                  ref.read(backendApiClientProvider).isConfigured
-                      ? Icons.cloud_done_rounded
-                      : Icons.cloud_off_rounded,
-                  size: 16,
-                ),
-                label: Text(
-                  ref.read(backendApiClientProvider).isConfigured
-                      ? 'Online Server'
-                      : 'Offline SQLite',
+            if (subtitle != null) ...[
+              const Gap(4),
+              Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: Colors.blueGrey.shade600,
                 ),
               ),
             ],
-          ),
-          const Gap(16),
-
-          // ── Demo credentials selector ──────────────────────────────────────
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color:
-                  colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: colorScheme.outlineVariant),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.badge_outlined,
-                        size: 16, color: colorScheme.primary),
-                    const Gap(6),
-                    Expanded(
-                      child: Text(
-                        'Credentials for ${_selectedHospital?.name ?? "CareSync"} (Click to prefill):',
-                        style: textTheme.labelMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                          color: colorScheme.primary,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-                const Gap(8),
-                FutureBuilder<List<Map<String, dynamic>>>(
-                  future: ref
-                      .read(appDatabaseProvider)
-                      .hmsDao
-                      .getAllUsers(hospitalId: _selectedHospital?.id),
-                  builder: (context, snapshot) {
-                    final users = snapshot.data ?? [];
-                    if (users.isEmpty) {
-                      return Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          ActionChip(
-                            label: const Text('Super Admin',
-                                style: TextStyle(fontSize: 11)),
-                            onPressed: () =>
-                                _prefill('superadmin', 'superadmin@1234'),
-                          ),
-                          ActionChip(
-                            label: const Text('Admin',
-                                style: TextStyle(fontSize: 11)),
-                            onPressed: () => _prefill('admin', 'admin@1234'),
-                          ),
-                          ActionChip(
-                            label: const Text('Doctor',
-                                style: TextStyle(fontSize: 11)),
-                            onPressed: () => _prefill('doctor', 'doctor@1234'),
-                          ),
-                          ActionChip(
-                            label: const Text('Nurse',
-                                style: TextStyle(fontSize: 11)),
-                            onPressed: () => _prefill('nurse', 'nurse@1234'),
-                          ),
-                          ActionChip(
-                            label: const Text('Staff',
-                                style: TextStyle(fontSize: 11)),
-                            onPressed: () => _prefill('staff', 'staff@1234'),
-                          ),
-                          ActionChip(
-                            label: const Text('Reception',
-                                style: TextStyle(fontSize: 11)),
-                            onPressed: () =>
-                                _prefill('reception', 'reception@1234'),
-                          ),
-                        ],
-                      );
-                    }
-                    return Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: users.map((u) {
-                        final uname = u['username'] as String;
-                        final role = u['role'] as String;
-                        final defaultPass = switch (role.toLowerCase()) {
-                          'super admin' => 'superadmin@1234',
-                          'admin' => 'admin@1234',
-                          'doctor' => 'doctor@1234',
-                          'nurse' => 'nurse@1234',
-                          'receptionist' => 'reception@1234',
-                          'staff' => 'staff@1234',
-                          'pharmacist' => 'pharmacy@1234',
-                          'lab technician' => 'lab@1234',
-                          _ => '${role.toLowerCase()}@1234',
-                        };
-                        return ActionChip(
-                          label: Text('$uname ($role)',
-                              style: const TextStyle(fontSize: 11)),
-                          onPressed: () => _prefill(uname, defaultPass),
-                        );
-                      }).toList(),
-                    );
-                  },
-                ),
-              ],
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
-  // ── Create Hospital & Super Admin View ──────────────────────────────────────
-  Widget _buildCreateHospitalForm(
-    BuildContext context,
-    ColorScheme colorScheme,
-    TextTheme textTheme,
-  ) {
+  // ── 1B. Create Account (Hospital Details Form) ────────────────────────────
+  Widget _buildHospitalDetailsStep(BuildContext context, TextTheme textTheme) {
     return Form(
-      key: _createFormKey,
+      key: _createHospitalFormKey,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // ── Information Note ───────────────────────────────────────────────
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: colorScheme.primaryContainer.withValues(alpha: 0.4),
-              borderRadius: BorderRadius.circular(10),
-              border:
-                  Border.all(color: colorScheme.primary.withValues(alpha: 0.3)),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.shield_outlined,
-                    size: 20, color: colorScheme.primary),
-                const Gap(8),
-                Expanded(
-                  child: Text(
-                    'Creating a hospital registers the master Super Admin account. Other staff (Doctors, Nurses, Receptionists, Pharmacists) are provisioned securely through Super Admin Settings.',
-                    style: textTheme.bodySmall
-                        ?.copyWith(color: colorScheme.onPrimaryContainer),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const Gap(16),
-
-          // ── Hospital Section Header ────────────────────────────────────────
           Row(
             children: [
-              Icon(Icons.domain_rounded, size: 18, color: colorScheme.primary),
-              const Gap(6),
-              Text(
-                'Hospital Information',
-                style: textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.bold, color: colorScheme.primary),
+              IconButton(
+                tooltip: 'Back to Get Started',
+                onPressed: () =>
+                    setState(() => _step = _AuthFlowStep.getStarted),
+                icon: const Icon(Icons.arrow_back_rounded),
+              ),
+              Expanded(
+                child: Text(
+                  'Create New Hospital Account',
+                  style: textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: Colors.blue.shade900,
+                  ),
+                ),
               ),
             ],
           ),
-          const Divider(height: 16),
-
-          // ── Hospital Name ──────────────────────────────────────────────────
+          const Gap(8),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.blue.shade50,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.blue.shade200),
+            ),
+            child: Text(
+              'Register your hospital details below. The CareSync backend will generate your unique 12-digit Hospital ID.',
+              style: textTheme.bodySmall?.copyWith(color: Colors.blue.shade900),
+            ),
+          ),
+          const Gap(14),
           TextFormField(
             controller: _hospNameController,
             decoration: const InputDecoration(
               labelText: 'Hospital / Facility Name *',
-              hintText: 'e.g. St. Jude Memorial Hospital',
+              hintText: 'e.g. CareSync Memorial Hospital',
               prefixIcon: Icon(Icons.local_hospital_outlined),
             ),
             textCapitalization: TextCapitalization.words,
             textInputAction: TextInputAction.next,
-            validator: (value) {
-              if (value == null || value.trim().isEmpty) {
-                return 'Hospital name is required';
-              }
-              return null;
-            },
+            validator: (v) => v == null || v.trim().isEmpty
+                ? 'Hospital name is required'
+                : null,
           ),
           const Gap(12),
-
-          // ── Hospital Code & Facility Type ──────────────────────────────────
           Row(
             children: [
               Expanded(
@@ -965,42 +843,44 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   controller: _hospCodeController,
                   decoration: const InputDecoration(
                     labelText: 'Branch Code *',
-                    hintText: 'e.g. SJH-CENTRAL',
+                    hintText: 'e.g. CMH-01',
                     prefixIcon: Icon(Icons.tag),
                   ),
                   textCapitalization: TextCapitalization.characters,
                   textInputAction: TextInputAction.next,
-                  validator: (value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return 'Code required';
-                    }
-                    return null;
-                  },
+                  validator: (v) =>
+                      v == null || v.trim().isEmpty ? 'Code is required' : null,
                 ),
               ),
               const Gap(12),
               Expanded(
                 child: DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: _hospType,
                   decoration: const InputDecoration(
-                    labelText: 'Type',
+                    labelText: 'Facility Type',
                     prefixIcon: Icon(Icons.category_outlined),
                   ),
                   items: const [
                     DropdownMenuItem(
                         value: 'Multispeciality Hospital',
-                        child: Text('Multispeciality')),
+                        child: Text('Multispeciality',
+                            overflow: TextOverflow.ellipsis)),
                     DropdownMenuItem(
                         value: 'General Hospital',
-                        child: Text('General Hospital')),
+                        child: Text('General Hospital',
+                            overflow: TextOverflow.ellipsis)),
                     DropdownMenuItem(
-                        value: 'Clinic / Outpatient', child: Text('Clinic')),
+                        value: 'Clinic / Outpatient',
+                        child: Text('Clinic', overflow: TextOverflow.ellipsis)),
                     DropdownMenuItem(
                         value: 'Trauma & Emergency Center',
-                        child: Text('Trauma Center')),
+                        child: Text('Trauma Center',
+                            overflow: TextOverflow.ellipsis)),
                     DropdownMenuItem(
                         value: 'Diagnostic Clinic',
-                        child: Text('Diagnostic Clinic')),
+                        child: Text('Diagnostic Clinic',
+                            overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (val) {
                     if (val != null) setState(() => _hospType = val);
@@ -1010,35 +890,287 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             ],
           ),
           const Gap(12),
-
-          // ── Hospital Address ───────────────────────────────────────────────
           TextFormField(
             controller: _hospAddressController,
             decoration: const InputDecoration(
               labelText: 'Address & City',
-              hintText: 'e.g. 100 Medical Blvd, City Center',
+              hintText: 'e.g. 100 Medical Blvd, Pune',
               prefixIcon: Icon(Icons.location_on_outlined),
             ),
             textInputAction: TextInputAction.next,
           ),
-          const Gap(20),
-
-          // ── Super Admin Section Header ─────────────────────────────────────
+          const Gap(12),
           Row(
             children: [
-              Icon(Icons.admin_panel_settings_outlined,
-                  size: 18, color: colorScheme.primary),
-              const Gap(6),
-              Text(
-                'Super Admin Account Credentials',
-                style: textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.bold, color: colorScheme.primary),
+              Expanded(
+                child: TextFormField(
+                  controller: _hospPhoneController,
+                  decoration: const InputDecoration(
+                    labelText: 'Phone',
+                    prefixIcon: Icon(Icons.phone_outlined),
+                  ),
+                  textInputAction: TextInputAction.next,
+                ),
+              ),
+              const Gap(12),
+              Expanded(
+                child: TextFormField(
+                  controller: _hospEmailController,
+                  decoration: const InputDecoration(
+                    labelText: 'Official Email',
+                    prefixIcon: Icon(Icons.alternate_email_rounded),
+                  ),
+                  keyboardType: TextInputType.emailAddress,
+                  validator: (v) {
+                    final trimmed = v?.trim() ?? '';
+                    if (trimmed.isNotEmpty &&
+                        (!trimmed.contains('@') || !trimmed.contains('.'))) {
+                      return 'Enter a valid email';
+                    }
+                    return null;
+                  },
+                ),
               ),
             ],
           ),
-          const Divider(height: 16),
+          const Gap(12),
+          TextFormField(
+            controller: _hospTaxIdController,
+            decoration: const InputDecoration(
+              labelText: 'Tax ID / GSTIN (optional)',
+              prefixIcon: Icon(Icons.receipt_long_outlined),
+            ),
+          ),
+          const Gap(18),
+          FilledButton.icon(
+            onPressed: _isSubmitting ? null : _submitHospitalRegistration,
+            icon: _isSubmitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white),
+                  )
+                : const Icon(Icons.domain_add_rounded),
+            label: Text(
+              _isSubmitting
+                  ? 'Registering Hospital…'
+                  : 'Register Hospital & Generate ID',
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF0E4A86),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
-          // ── Super Admin Full Name ──────────────────────────────────────────
+  // ── 2. Hospital Account Created Successfully ──────────────────────────────
+  Widget _buildHospitalCreatedStep(BuildContext context, TextTheme textTheme) {
+    final hospitalId = _createdHospitalId ?? '';
+    final hospitalName = _createdHospitalName ?? '';
+    final status = _createdHospitalStatus ?? 'APPROVED';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildCareSyncBrand(logoHeight: 54),
+        const Gap(14),
+        Center(
+          child: Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.green.shade500,
+              shape: BoxShape.circle,
+            ),
+            child:
+                const Icon(Icons.check_rounded, size: 32, color: Colors.white),
+          ),
+        ),
+        const Gap(12),
+        Text(
+          'Hospital Account Created Successfully!',
+          style: textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w800,
+            color: Colors.blue.shade900,
+          ),
+          textAlign: TextAlign.center,
+        ),
+        const Gap(4),
+        Text(
+          'Now create your Super Admin account to manage this hospital.',
+          style:
+              textTheme.bodyMedium?.copyWith(color: Colors.blueGrey.shade700),
+          textAlign: TextAlign.center,
+        ),
+        const Gap(16),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: Colors.blue.shade50,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: Colors.blue.shade200),
+          ),
+          child: Column(
+            children: [
+              Text(
+                '$hospitalName · Status: $status',
+                style: textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: Colors.blue.shade900,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const Gap(10),
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.blue.shade300),
+                ),
+                child: Column(
+                  children: [
+                    Text(
+                      'YOUR 12-DIGIT HOSPITAL ID',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.0,
+                        color: Colors.blue.shade700,
+                      ),
+                    ),
+                    const Gap(4),
+                    SelectableText(
+                      hospitalId,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 24,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 2.0,
+                        color: Colors.blue.shade900,
+                      ),
+                    ),
+                    const Gap(8),
+                    FilledButton.tonalIcon(
+                      onPressed: _copyCreatedHospitalId,
+                      icon: Icon(
+                        _copiedHospitalId
+                            ? Icons.check_rounded
+                            : Icons.copy_rounded,
+                        size: 16,
+                      ),
+                      label: Text(_copiedHospitalId
+                          ? 'Hospital ID Copied'
+                          : 'Copy Hospital ID'),
+                    ),
+                  ],
+                ),
+              ),
+              const Gap(10),
+              Text(
+                'This public Hospital ID is for reference and lookup. It is not required for login.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Colors.amber.shade900,
+                  fontWeight: FontWeight.w600,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+        const Gap(18),
+        FilledButton(
+          onPressed: () =>
+              setState(() => _step = _AuthFlowStep.createSuperAdmin),
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF0E4A86),
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+          child: const Text(
+            'Create Super Admin Account',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ── 2B. Create Initial Super Admin Account ────────────────────────────────
+  Widget _buildCreateSuperAdminStep(BuildContext context, TextTheme textTheme) {
+    return Form(
+      key: _createAdminFormKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              IconButton(
+                tooltip: 'Back to Hospital ID',
+                onPressed: () =>
+                    setState(() => _step = _AuthFlowStep.hospitalCreated),
+                icon: const Icon(Icons.arrow_back_rounded),
+              ),
+              Expanded(
+                child: Text(
+                  'Create Super Admin Account',
+                  style: textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: Colors.blue.shade900,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const Gap(10),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.blue.shade50,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.blue.shade200),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.admin_panel_settings_outlined,
+                    color: Colors.blue.shade800),
+                const Gap(10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _createdHospitalName ?? 'Registered Hospital',
+                        style: textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: Colors.blue.shade900,
+                        ),
+                      ),
+                      Text(
+                        'Hospital ID: ${_createdHospitalId ?? ''}',
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Gap(14),
           TextFormField(
             controller: _adminFullNameController,
             decoration: const InputDecoration(
@@ -1048,70 +1180,35 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             ),
             textCapitalization: TextCapitalization.words,
             textInputAction: TextInputAction.next,
-            validator: (value) {
-              if (value == null || value.trim().isEmpty) {
-                return 'Full name is required';
+            validator: (v) =>
+                v == null || v.trim().isEmpty ? 'Full name is required' : null,
+          ),
+          const Gap(12),
+          TextFormField(
+            controller: _adminUsernameController,
+            decoration: const InputDecoration(
+              labelText: 'Super Admin Username *',
+              hintText: 'e.g. arthur_superadmin',
+              prefixIcon: Icon(Icons.person_outline_rounded),
+              helperText: '3–64 characters: letters, numbers, ., _, -',
+            ),
+            textInputAction: TextInputAction.next,
+            autocorrect: false,
+            validator: (v) {
+              final trimmed = v?.trim() ?? '';
+              if (trimmed.isEmpty) return 'Username is required';
+              if (!RegExp(r'^[A-Za-z0-9._-]{3,64}$').hasMatch(trimmed)) {
+                return 'Use 3–64 valid characters (A-Z, 0-9, ., _, -)';
               }
               return null;
             },
           ),
           const Gap(12),
-
-          // ── Super Admin Username & Email ───────────────────────────────────
-          Row(
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: _adminUsernameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Username *',
-                    hintText: 'e.g. arthur_superadmin',
-                    prefixIcon: Icon(Icons.person_outline_rounded),
-                  ),
-                  textInputAction: TextInputAction.next,
-                  autocorrect: false,
-                  validator: (value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return 'Username required';
-                    }
-                    if (value.trim().contains(' ')) return 'No spaces allowed';
-                    if (value.trim().length < 3) return 'Min 3 chars';
-                    return null;
-                  },
-                ),
-              ),
-              const Gap(12),
-              Expanded(
-                child: TextFormField(
-                  controller: _adminEmailController,
-                  decoration: const InputDecoration(
-                    labelText: 'Official Email *',
-                    hintText: 'admin@stjude.org',
-                    prefixIcon: Icon(Icons.alternate_email_rounded),
-                  ),
-                  keyboardType: TextInputType.emailAddress,
-                  textInputAction: TextInputAction.next,
-                  validator: (value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return 'Email required';
-                    }
-                    if (!value.contains('@') || !value.contains('.')) {
-                      return 'Invalid email';
-                    }
-                    return null;
-                  },
-                ),
-              ),
-            ],
-          ),
-          const Gap(12),
-
-          // ── Super Admin Password ───────────────────────────────────────────
           TextFormField(
             controller: _adminPasswordController,
             decoration: InputDecoration(
-              labelText: 'Super Admin Password *',
-              hintText: 'Min 6 characters',
+              labelText: 'Password *',
+              helperText: 'Minimum 12 characters required',
               prefixIcon: const Icon(Icons.lock_outline_rounded),
               suffixIcon: IconButton(
                 icon: Icon(_adminObscurePassword
@@ -1119,22 +1216,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     : Icons.visibility_outlined),
                 onPressed: () => setState(
                     () => _adminObscurePassword = !_adminObscurePassword),
-                tooltip:
-                    _adminObscurePassword ? 'Show password' : 'Hide password',
               ),
             ),
             obscureText: _adminObscurePassword,
             textInputAction: TextInputAction.next,
-            validator: (value) {
-              if (value == null || value.isEmpty) return 'Password is required';
-              if (value.length < 12)
-                return 'At least 12 characters required for online registration';
+            validator: (v) {
+              if (v == null || v.isEmpty) return 'Password is required';
+              if (v.length < 12) return 'At least 12 characters required';
               return null;
             },
           ),
           const Gap(12),
-
-          // ── Confirm Password ───────────────────────────────────────────────
           TextFormField(
             controller: _adminConfirmPasswordController,
             decoration: InputDecoration(
@@ -1146,189 +1238,550 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     : Icons.visibility_outlined),
                 onPressed: () => setState(
                     () => _adminObscureConfirm = !_adminObscureConfirm),
-                tooltip:
-                    _adminObscureConfirm ? 'Show password' : 'Hide password',
               ),
             ),
             obscureText: _adminObscureConfirm,
             textInputAction: TextInputAction.done,
-            onFieldSubmitted: (_) => _submitCreateHospitalAndSuperAdmin(),
-            validator: (value) {
-              if (value == null || value.isEmpty) {
-                return 'Please confirm password';
-              }
-              if (value != _adminPasswordController.text) {
+            onFieldSubmitted: (_) => _submitCreateInitialSuperAdmin(),
+            validator: (v) {
+              if (v == null || v.isEmpty) return 'Confirm password';
+              if (v != _adminPasswordController.text) {
                 return 'Passwords do not match';
               }
               return null;
             },
           ),
-          const Gap(20),
-
-          // ── Branch Staff & Role Accounts Header ────────────────────────────
-          Row(
-            children: [
-              Icon(Icons.badge_outlined, size: 18, color: colorScheme.primary),
-              const Gap(6),
-              Text(
-                'Branch Staff & Role Accounts',
-                style: textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.bold, color: colorScheme.primary),
-              ),
-            ],
-          ),
-          const Divider(height: 16),
-          Text(
-            'Separate role accounts (Admin, Doctor, Nurse, Staff) are provisioned for this hospital with individual passwords:',
-            style: textTheme.bodySmall
-                ?.copyWith(color: colorScheme.onSurfaceVariant),
-          ),
-          const Gap(12),
-
-          // Admin Credentials
-          Row(
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: _adminRoleUsernameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Admin Username',
-                    prefixIcon: Icon(Icons.manage_accounts_outlined),
-                    isDense: true,
-                  ),
-                ),
-              ),
-              const Gap(12),
-              Expanded(
-                child: TextFormField(
-                  controller: _adminRolePasswordController,
-                  decoration: const InputDecoration(
-                    labelText: 'Admin Password',
-                    prefixIcon: Icon(Icons.lock_outline),
-                    isDense: true,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const Gap(12),
-
-          // Doctor Credentials
-          Row(
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: _doctorUsernameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Doctor Username',
-                    prefixIcon: Icon(Icons.medical_services_outlined),
-                    isDense: true,
-                  ),
-                ),
-              ),
-              const Gap(12),
-              Expanded(
-                child: TextFormField(
-                  controller: _doctorPasswordController,
-                  decoration: const InputDecoration(
-                    labelText: 'Doctor Password',
-                    prefixIcon: Icon(Icons.lock_outline),
-                    isDense: true,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const Gap(12),
-
-          // Nurse Credentials
-          Row(
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: _nurseUsernameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Nurse Username',
-                    prefixIcon: Icon(Icons.local_hospital_outlined),
-                    isDense: true,
-                  ),
-                ),
-              ),
-              const Gap(12),
-              Expanded(
-                child: TextFormField(
-                  controller: _nursePasswordController,
-                  decoration: const InputDecoration(
-                    labelText: 'Nurse Password',
-                    prefixIcon: Icon(Icons.lock_outline),
-                    isDense: true,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const Gap(12),
-
-          // Staff / Reception Credentials
-          Row(
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: _staffUsernameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Staff / Receptionist Username',
-                    prefixIcon: Icon(Icons.person_outline),
-                    isDense: true,
-                  ),
-                ),
-              ),
-              const Gap(12),
-              Expanded(
-                child: TextFormField(
-                  controller: _staffPasswordController,
-                  decoration: const InputDecoration(
-                    labelText: 'Staff Password',
-                    prefixIcon: Icon(Icons.lock_outline),
-                    isDense: true,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const Gap(22),
-
-          // ── Submit Button ──────────────────────────────────────────────────
+          const Gap(18),
           FilledButton.icon(
-            onPressed:
-                _isSubmitting ? null : _submitCreateHospitalAndSuperAdmin,
+            onPressed: _isSubmitting ? null : _submitCreateInitialSuperAdmin,
             icon: _isSubmitting
                 ? const SizedBox(
-                    width: 20,
-                    height: 20,
+                    width: 18,
+                    height: 18,
                     child: CircularProgressIndicator(
                         strokeWidth: 2, color: Colors.white),
                   )
-                : const Icon(Icons.domain_add_rounded),
+                : const Icon(Icons.admin_panel_settings_rounded),
             label: Text(
               _isSubmitting
-                  ? 'Registering Hospital & Admin…'
-                  : 'Register Hospital & Super Admin',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ? 'Provisioning Super Admin…'
+                  : 'Create Super Admin Account',
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
             ),
             style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF0E4A86),
               padding: const EdgeInsets.symmetric(vertical: 14),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
           ),
-          const Gap(16),
+        ],
+      ),
+    );
+  }
 
-          // ── Switch to Sign In Link ─────────────────────────────────────────
-          Center(
-            child: TextButton.icon(
-              onPressed: () => setState(() => _currentTab = AuthTab.signIn),
-              icon: const Icon(Icons.arrow_back, size: 16),
-              label: const Text('Back to Sign In'),
+  // ── 3. Choose Login Type ──────────────────────────────────────────────────
+  Widget _buildChooseLoginTypeView(TextTheme textTheme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildCareSyncBrand(logoHeight: 58),
+        const Gap(16),
+        Text(
+          'Select Login Type',
+          style: textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w700,
+            color: Colors.blue.shade900,
+          ),
+          textAlign: TextAlign.center,
+        ),
+        const Gap(16),
+        Row(
+          children: [
+            Expanded(
+              child: _buildBigActionCard(
+                icon: Icons.admin_panel_settings_rounded,
+                label: 'Super Admin\nLogin',
+                subtitle: 'Manage hospital & users',
+                onTap: () =>
+                    setState(() => _step = _AuthFlowStep.superAdminLogin),
+              ),
+            ),
+            const Gap(14),
+            Expanded(
+              child: _buildBigActionCard(
+                icon: Icons.person_rounded,
+                label: 'Normal\nLogin',
+                subtitle: 'Access hospital services',
+                onTap: () {
+                  setState(() => _step = _AuthFlowStep.normalHospitalSelect);
+                  _loadOnlineHospitals();
+                },
+              ),
+            ),
+          ],
+        ),
+        const Gap(12),
+        Center(
+          child: TextButton.icon(
+            onPressed: () => setState(() => _step = _AuthFlowStep.getStarted),
+            icon: const Icon(Icons.arrow_back_rounded, size: 16),
+            label: const Text('Back to Account Setup'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ── 4A. Super Admin Login (Two-Pane Layout) ───────────────────────────────
+  Widget _buildSuperAdminLoginView(
+    BuildContext context,
+    TextTheme textTheme,
+  ) {
+    final formColumn = Form(
+      key: _signInFormKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildCareSyncBrand(logoHeight: 48),
+          const Gap(14),
+          Text(
+            'Super Admin Login',
+            style: textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: Colors.blue.shade900,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const Gap(14),
+          TextFormField(
+            controller: _loginHospitalIdController,
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(12),
+            ],
+            decoration: const InputDecoration(
+              labelText: '12-Digit Hospital ID (optional)',
+              hintText: 'e.g. 100000000000',
+              prefixIcon: Icon(Icons.local_hospital_outlined),
+            ),
+            validator: (v) {
+              final trimmed = v?.trim() ?? '';
+              if (trimmed.isNotEmpty &&
+                  !RegExp(r'^\d{12}$').hasMatch(trimmed)) {
+                return 'Hospital ID must be 12 digits';
+              }
+              return null;
+            },
+          ),
+          const Gap(12),
+          TextFormField(
+            controller: _usernameController,
+            decoration: const InputDecoration(
+              labelText: 'Username or email',
+              prefixIcon: Icon(Icons.person_outline_rounded),
+            ),
+            textInputAction: TextInputAction.next,
+            autocorrect: false,
+            onFieldSubmitted: (_) => _passwordFocusNode.requestFocus(),
+            validator: (v) =>
+                v == null || v.trim().isEmpty ? 'Username is required' : null,
+          ),
+          const Gap(12),
+          TextFormField(
+            controller: _passwordController,
+            focusNode: _passwordFocusNode,
+            decoration: InputDecoration(
+              labelText: 'Password',
+              prefixIcon: const Icon(Icons.lock_outline_rounded),
+              suffixIcon: IconButton(
+                icon: Icon(_obscurePassword
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined),
+                onPressed: () =>
+                    setState(() => _obscurePassword = !_obscurePassword),
+              ),
+            ),
+            obscureText: _obscurePassword,
+            textInputAction: TextInputAction.done,
+            onFieldSubmitted: (_) => _submitSignIn(isSuperAdmin: true),
+            validator: (v) =>
+                v == null || v.isEmpty ? 'Password is required' : null,
+          ),
+          const Gap(16),
+          FilledButton.icon(
+            onPressed:
+                _isSubmitting ? null : () => _submitSignIn(isSuperAdmin: true),
+            icon: _isSubmitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white),
+                  )
+                : const Icon(Icons.arrow_forward_rounded),
+            label: Text(_isSubmitting ? 'Signing in…' : 'Login'),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF0E4A86),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+          const Gap(8),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            children: [
+              TextButton(
+                onPressed: () =>
+                    setState(() => _step = _AuthFlowStep.chooseLoginType),
+                child: const Text('Change Login Type'),
+              ),
+              TextButton(
+                onPressed: _showHelpDialog,
+                child: const Text('Forgot Password?'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 540) return formColumn;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              flex: 4,
+              child: Container(
+                padding: const EdgeInsets.all(24),
+                decoration: BoxDecoration(
+                  color: Colors.blue.shade50.withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.manage_accounts_rounded,
+                        size: 76, color: Color(0xFF0E4A86)),
+                    const Gap(12),
+                    Text(
+                      'Super Admin\nAccess',
+                      textAlign: TextAlign.center,
+                      style: textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: Colors.blue.shade900,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const Gap(24),
+            Expanded(flex: 6, child: formColumn),
+          ],
+        );
+      },
+    );
+  }
+
+  // ── 6A. Normal Login: Select Hospital / Enter 12-Digit ID ─────────────────
+  Widget _buildNormalHospitalSelectView(
+    BuildContext context,
+    TextTheme textTheme,
+    List<HospitalModel> offlineHospitals,
+  ) {
+    final selectorColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Text(
+                'Select Hospital / Project',
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: Colors.blue.shade900,
+                ),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _showHelpDialog,
+              icon: const Icon(Icons.person_outline_rounded, size: 16),
+              label: const Text('Help'),
+            ),
+          ],
+        ),
+        const Gap(10),
+        TextFormField(
+          controller: _loginHospitalIdController,
+          keyboardType: TextInputType.number,
+          inputFormatters: [
+            FilteringTextInputFormatter.digitsOnly,
+            LengthLimitingTextInputFormatter(12),
+          ],
+          decoration: const InputDecoration(
+            labelText: '12-Digit Hospital ID (optional)',
+            hintText: 'Optional: use to look up a hospital',
+            prefixIcon: Icon(Icons.pin_outlined),
+          ),
+        ),
+        const Gap(10),
+        if (_loadingOnlineHospitals)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+          )
+        else if (_onlineHospitals.isNotEmpty) ...[
+          for (final h in _onlineHospitals.take(4))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _buildHospitalChoiceTile(
+                name: h['name']!,
+                subtitle: 'Hospital ID: ${h['hospitalId']}',
+                selected:
+                    _loginHospitalIdController.text.trim() == h['hospitalId'],
+                onTap: () {
+                  setState(() {
+                    _selectedOnlineHospitalId = h['hospitalId'];
+                    _loginHospitalIdController.text = h['hospitalId']!;
+                  });
+                },
+              ),
+            ),
+        ] else if (offlineHospitals.isNotEmpty) ...[
+          for (final h in offlineHospitals.take(4))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _buildHospitalChoiceTile(
+                name: h.name,
+                subtitle: h.code,
+                selected: _selectedOfflineHospital?.id == h.id,
+                onTap: () => setState(() => _selectedOfflineHospital = h),
+              ),
+            ),
+        ],
+        const Gap(12),
+        FilledButton.icon(
+          onPressed:
+              _isLookingUpHospital ? null : _continueFromHospitalSelection,
+          icon: _isLookingUpHospital
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Colors.white),
+                )
+              : const Icon(Icons.arrow_forward_rounded),
+          label: Text(_isLookingUpHospital ? 'Verifying…' : 'Continue'),
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF0E4A86),
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+        const Gap(8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () =>
+                setState(() => _step = _AuthFlowStep.chooseLoginType),
+            icon: const Icon(Icons.arrow_back_rounded, size: 16),
+            label: const Text('Back to Login Type'),
+          ),
+        ),
+      ],
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 540) return selectorColumn;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              flex: 4,
+              child: _buildCareSyncBrand(logoHeight: 72),
+            ),
+            const Gap(24),
+            Expanded(flex: 6, child: selectorColumn),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildHospitalChoiceTile({
+    required String name,
+    required String subtitle,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: selected ? Colors.blue.shade50 : Colors.white,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? Colors.blue.shade700 : Colors.blue.shade200,
+            width: selected ? 1.6 : 1.0,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.domain_rounded, size: 20, color: Colors.blue.shade800),
+            const Gap(10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                      color: Colors.blue.shade900,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Colors.blueGrey.shade600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── 6B. Normal User Credentials ───────────────────────────────────────────
+  Widget _buildNormalUserLoginView(
+    BuildContext context,
+    TextTheme textTheme,
+  ) {
+    final activeLabel = _selectedOnlineHospitalLabel ??
+        (_loginHospitalIdController.text.trim().isNotEmpty
+            ? 'Hospital ID: ${_loginHospitalIdController.text.trim()}'
+            : _selectedOfflineHospital?.name ?? 'CareSync Hospital');
+
+    return Form(
+      key: _signInFormKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.blue.shade50,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.blue.shade200),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.verified_outlined, color: Colors.blue.shade800),
+                const Gap(10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        activeLabel,
+                        style: textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: Colors.blue.shade900,
+                        ),
+                      ),
+                      if (_loginHospitalIdController.text.trim().isNotEmpty)
+                        Text(
+                          'Hospital ID: ${_loginHospitalIdController.text.trim()}',
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => setState(
+                      () => _step = _AuthFlowStep.normalHospitalSelect),
+                  child: const Text('Change'),
+                ),
+              ],
+            ),
+          ),
+          const Gap(16),
+          TextFormField(
+            controller: _usernameController,
+            decoration: const InputDecoration(
+              labelText: 'Username / Email *',
+              hintText: 'e.g. doctor@hospital.org',
+              prefixIcon: Icon(Icons.person_outline_rounded),
+            ),
+            textInputAction: TextInputAction.next,
+            autocorrect: false,
+            onFieldSubmitted: (_) => _passwordFocusNode.requestFocus(),
+            validator: (v) =>
+                v == null || v.trim().isEmpty ? 'Username is required' : null,
+          ),
+          const Gap(14),
+          TextFormField(
+            controller: _passwordController,
+            focusNode: _passwordFocusNode,
+            decoration: InputDecoration(
+              labelText: 'Password *',
+              prefixIcon: const Icon(Icons.lock_outline_rounded),
+              suffixIcon: IconButton(
+                icon: Icon(_obscurePassword
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined),
+                onPressed: () =>
+                    setState(() => _obscurePassword = !_obscurePassword),
+              ),
+            ),
+            obscureText: _obscurePassword,
+            textInputAction: TextInputAction.done,
+            onFieldSubmitted: (_) => _submitSignIn(isSuperAdmin: false),
+            validator: (v) =>
+                v == null || v.isEmpty ? 'Password is required' : null,
+          ),
+          const Gap(18),
+          FilledButton.icon(
+            onPressed:
+                _isSubmitting ? null : () => _submitSignIn(isSuperAdmin: false),
+            icon: _isSubmitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white),
+                  )
+                : const Icon(Icons.login_rounded),
+            label: Text(_isSubmitting ? 'Signing in…' : 'Sign In to Hospital'),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF0E4A86),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
             ),
           ),
         ],

@@ -8,6 +8,7 @@ import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
+import 'package:hospital_management/core/widgets/hospital_identity_card.dart';
 import 'package:hospital_management/core/widgets/kpi_card.dart';
 import 'package:hospital_management/core/widgets/section_header.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
@@ -43,9 +44,27 @@ class DashboardStats {
   final int lowStockMedicines;
 
   double get bedOccupancyRate => totalBeds == 0 ? 0.0 : bedOccupancyPercentage;
+
+  static const empty = DashboardStats(
+    todayOpdPatients: 0,
+    todayOpdVisits: 0,
+    todayAppointments: 0,
+    currentAdmissions: 0,
+    todayRevenuePaise: 0,
+    availableBeds: 0,
+    totalBeds: 0,
+    occupiedBeds: 0,
+    bedOccupancyPercentage: 0,
+    pendingLabOrders: 0,
+    lowStockMedicines: 0,
+  );
 }
 
 final dashboardStatsProvider = FutureProvider<DashboardStats>((ref) async {
+  final user = ref.watch(sessionProvider).user;
+  if (user?.isRemote == true && !_canViewHospitalDashboard(user!.role)) {
+    return DashboardStats.empty;
+  }
   final db = ref.watch(appDatabaseProvider);
   final today = DateTime.now().toIso8601String().substring(0, 10);
 
@@ -105,6 +124,12 @@ final dashboardStatsProvider = FutureProvider<DashboardStats>((ref) async {
   );
 });
 
+bool _canViewHospitalDashboard(String role) => const {
+      'ADMIN',
+      'HOSPITAL_ADMIN',
+      'HOSPITAL_SUPER_ADMIN',
+    }.contains(role.trim().toUpperCase().replaceAll(' ', '_'));
+
 class DashboardScreen extends ConsumerWidget {
   const DashboardScreen({super.key});
 
@@ -116,6 +141,17 @@ class DashboardScreen extends ConsumerWidget {
     final bedsAsync = ref.watch(bedsListProvider);
     final queueAsync = ref.watch(opdQueueProvider);
     final checker = ref.watch(permissionCheckerProvider);
+    final user = ref.watch(currentUserProvider);
+    final activeHospital = ref.watch(activeHospitalProvider);
+    final hospitalName = user?.hospitalName ??
+        activeHospital?.name ??
+        ref.watch(hospitalNameProvider).value ??
+        'CareSync Hospital';
+    final publicHospitalId = user?.publicHospitalId ??
+        (user?.hospitalId?.toString()) ??
+        activeHospital?.id.toString();
+    final hospitalStatus =
+        user?.hospitalStatus ?? activeHospital?.status ?? 'Active';
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -135,6 +171,18 @@ class DashboardScreen extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (publicHospitalId != null) ...[
+                    HospitalIdentityCard(
+                      hospitalName: hospitalName,
+                      hospitalId: publicHospitalId,
+                      status: hospitalStatus,
+                      subtitle: user != null
+                          ? 'Signed in as ${user.fullName} (${user.role})'
+                          : null,
+                      compact: true,
+                    ),
+                    const Gap(20),
+                  ],
                   // ── Welcome Banner ─────────────────────────────────────────
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,

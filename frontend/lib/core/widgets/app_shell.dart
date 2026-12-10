@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
@@ -428,7 +429,8 @@ class _AppShellState extends ConsumerState<AppShell> {
     );
   }
 
-  void _showSyncDialog(BuildContext context, WidgetRef ref, SyncStatusInfo status) {
+  void _showSyncDialog(
+      BuildContext context, WidgetRef ref, SyncStatusInfo status) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -459,7 +461,8 @@ class _AppShellState extends ConsumerState<AppShell> {
                     Expanded(
                       child: Text(
                         'Local SQLite (Drift) ⇄ Cloud PostgreSQL\nAutomatic Two-Way Synchronization (Active)',
-                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                        style: TextStyle(
+                            fontWeight: FontWeight.w600, fontSize: 13),
                       ),
                     ),
                   ],
@@ -474,7 +477,8 @@ class _AppShellState extends ConsumerState<AppShell> {
                     status.isConfigured
                         ? 'Automatic Two-Way (12s + on-save)'
                         : 'Offline Local SQLite (Auto-sync when online)',
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w600, fontSize: 12),
                   ),
                 ],
               ),
@@ -488,7 +492,8 @@ class _AppShellState extends ConsumerState<AppShell> {
                       status.backendPeerConnected
                           ? '${status.backendPrimaryDb} ⇄ ${status.backendPeerDb}'
                           : '${status.backendPrimaryDb} (peer ${status.backendPeerDb ?? "none"})',
-                      style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w500, fontSize: 12),
                     ),
                   ],
                 ),
@@ -499,16 +504,21 @@ class _AppShellState extends ConsumerState<AppShell> {
                 children: [
                   const Text('Pending Local Mutations:'),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
-                      color: status.pendingCount > 0 ? Colors.amber.shade100 : Colors.green.shade100,
+                      color: status.pendingCount > 0
+                          ? Colors.amber.shade100
+                          : Colors.green.shade100,
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
                       '${status.pendingCount} records',
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        color: status.pendingCount > 0 ? Colors.amber.shade900 : Colors.green.shade900,
+                        color: status.pendingCount > 0
+                            ? Colors.amber.shade900
+                            : Colors.green.shade900,
                       ),
                     ),
                   ),
@@ -520,16 +530,21 @@ class _AppShellState extends ConsumerState<AppShell> {
                 children: [
                   const Text('Failed Sync Operations:'),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
-                      color: status.failedCount > 0 ? Colors.red.shade100 : Colors.grey.shade100,
+                      color: status.failedCount > 0
+                          ? Colors.red.shade100
+                          : Colors.grey.shade100,
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
                       '${status.failedCount} records',
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        color: status.failedCount > 0 ? Colors.red.shade900 : Colors.grey.shade700,
+                        color: status.failedCount > 0
+                            ? Colors.red.shade900
+                            : Colors.grey.shade700,
                       ),
                     ),
                   ),
@@ -541,8 +556,11 @@ class _AppShellState extends ConsumerState<AppShell> {
                 children: [
                   const Text('Last Synchronized:'),
                   Text(
-                    status.lastSyncedAt != null && status.lastSyncedAt!.isNotEmpty
-                        ? status.lastSyncedAt!.replaceFirst('T', ' ').substring(0, 19)
+                    status.lastSyncedAt != null &&
+                            status.lastSyncedAt!.isNotEmpty
+                        ? status.lastSyncedAt!
+                            .replaceFirst('T', ' ')
+                            .substring(0, 19)
                         : 'Never',
                     style: const TextStyle(fontWeight: FontWeight.w500),
                   ),
@@ -560,12 +578,14 @@ class _AppShellState extends ConsumerState<AppShell> {
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.error_outline, size: 18, color: Colors.red),
+                      const Icon(Icons.error_outline,
+                          size: 18, color: Colors.red),
                       const Gap(8),
                       Expanded(
                         child: Text(
                           status.lastError!,
-                          style: TextStyle(fontSize: 12, color: Colors.red.shade800),
+                          style: TextStyle(
+                              fontSize: 12, color: Colors.red.shade800),
                         ),
                       ),
                     ],
@@ -589,15 +609,18 @@ class _AppShellState extends ConsumerState<AppShell> {
   Widget build(BuildContext context) {
     final location = GoRouterState.of(context).matchedLocation;
     final checker = ref.watch(permissionCheckerProvider);
+    final user = ref.watch(currentUserProvider);
     final visibleDestinations = kNavDestinations
-        .where((d) => checker.canAccessModule(d.module))
+        .where((d) => user?.isRemote == true
+            ? remoteRoleCanAccessModule(user!.role, d.module)
+            : checker.canAccessModule(d.module))
         .toList();
-    final effectiveDestinations =
-        visibleDestinations.isEmpty ? kNavDestinations : visibleDestinations;
+    final effectiveDestinations = visibleDestinations.isEmpty
+        ? kNavDestinations.where((d) => d.module == Modules.dashboard).toList()
+        : visibleDestinations;
     final selectedIndex = _getSelectedIndex(location, effectiveDestinations);
     final isDesktop = MediaQuery.sizeOf(context).width >= 900;
     final colorScheme = Theme.of(context).colorScheme;
-    final user = ref.watch(currentUserProvider);
     final hospitalName = ref.watch(hospitalNameProvider).value ?? 'CareSync';
     final themeMode = ref.watch(themeModeProvider);
 
@@ -641,7 +664,10 @@ class _AppShellState extends ConsumerState<AppShell> {
                     ),
                   ),
                   Text(
-                    'CareSync • Connecting Care. Simplifying Healthcare.',
+                    (user?.publicHospitalId != null &&
+                            user!.publicHospitalId!.isNotEmpty)
+                        ? 'CareSync • Hospital ID: ${user.publicHospitalId}'
+                        : 'CareSync • Connecting Care. Simplifying Healthcare.',
                     style: TextStyle(
                       fontSize: 11,
                       color: colorScheme.onSurfaceVariant,
@@ -650,11 +676,36 @@ class _AppShellState extends ConsumerState<AppShell> {
                   ),
                 ],
               ),
+              if (user?.publicHospitalId != null &&
+                  user!.publicHospitalId!.isNotEmpty) ...[
+                const Gap(8),
+                Tooltip(
+                  message: 'Copy 12-digit Hospital ID',
+                  child: IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.copy_rounded,
+                        size: 16, color: colorScheme.primary),
+                    onPressed: () async {
+                      await Clipboard.setData(
+                          ClipboardData(text: user.publicHospitalId!));
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Hospital ID copied to clipboard.'),
+                          behavior: SnackBarBehavior.floating,
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
             ],
           ),
           actions: [
             // Super Admin Multi-Hospital Switcher
-            if (user?.role.toLowerCase().contains('super') ?? false)
+            if ((user?.role.toLowerCase().contains('super') ?? false) &&
+                user?.isRemote != true)
               Consumer(
                 builder: (context, ref, _) {
                   final activeHosp = ref.watch(activeHospitalProvider);
@@ -993,12 +1044,15 @@ class _AppShellState extends ConsumerState<AppShell> {
                     borderRadius: BorderRadius.circular(20),
                     onTap: () => _showSyncDialog(context, ref, status),
                     child: Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      margin: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 10),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
                         color: badgeColor.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: badgeColor.withValues(alpha: 0.4)),
+                        border: Border.all(
+                            color: badgeColor.withValues(alpha: 0.4)),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -1243,23 +1297,93 @@ class _AppShellState extends ConsumerState<AppShell> {
         body: Row(
           children: [
             if (isDesktop)
-              NavigationRail(
-                selectedIndex: selectedIndex,
-                extended: true,
-                minExtendedWidth: 210,
-                leading: const Gap(8),
-                destinations: [
-                  for (final item in effectiveDestinations)
-                    NavigationRailDestination(
-                      icon: Icon(item.icon),
-                      selectedIcon: Icon(item.selectedIcon),
-                      label: Text(item.label),
+              Builder(
+                builder: (context) {
+                  final isLight =
+                      Theme.of(context).brightness == Brightness.light;
+                  return NavigationRail(
+                    selectedIndex: selectedIndex,
+                    extended: true,
+                    minExtendedWidth: 210,
+                    backgroundColor: isLight ? const Color(0xFF0E3B6C) : null,
+                    indicatorColor: isLight ? const Color(0xFF1B5599) : null,
+                    selectedIconTheme: isLight
+                        ? const IconThemeData(color: Colors.white)
+                        : null,
+                    unselectedIconTheme: isLight
+                        ? const IconThemeData(color: Color(0xFFDCE8F7))
+                        : null,
+                    selectedLabelTextStyle: isLight
+                        ? const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          )
+                        : null,
+                    unselectedLabelTextStyle: isLight
+                        ? const TextStyle(
+                            color: Color(0xFFDCE8F7),
+                            fontWeight: FontWeight.w500,
+                          )
+                        : null,
+                    leading: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                      child: SizedBox(
+                        width: 186,
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: isLight
+                                    ? const Color(0xFF1B5599)
+                                    : Theme.of(context)
+                                        .colorScheme
+                                        .primaryContainer,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Icon(
+                                Icons.health_and_safety_rounded,
+                                size: 20,
+                                color: isLight
+                                    ? Colors.white
+                                    : Theme.of(context)
+                                        .colorScheme
+                                        .onPrimaryContainer,
+                              ),
+                            ),
+                            const Gap(10),
+                            Expanded(
+                              child: Text(
+                                'CareSync HMS',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: isLight
+                                      ? Colors.white
+                                      : Theme.of(context).colorScheme.onSurface,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 15,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                ],
-                onDestinationSelected: (index) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    context.go(effectiveDestinations[index].route);
-                  });
+                    destinations: [
+                      for (final item in effectiveDestinations)
+                        NavigationRailDestination(
+                          icon: Icon(item.icon),
+                          selectedIcon: Icon(item.selectedIcon),
+                          label: Text(item.label),
+                        ),
+                    ],
+                    onDestinationSelected: (index) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        context.go(effectiveDestinations[index].route);
+                      });
+                    },
+                  );
                 },
               ),
             if (isDesktop) const VerticalDivider(thickness: 1, width: 1),

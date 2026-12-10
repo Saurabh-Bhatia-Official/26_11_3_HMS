@@ -19,6 +19,25 @@ void main() {
       await db.close();
     });
 
+    test('remote platform and hospital super-admin roles stay separate', () {
+      expect(
+          remoteRoleCanAccessModule('SUPER_ADMIN', Modules.hospitals), isTrue);
+      expect(
+          remoteRoleCanAccessModule('SUPER_ADMIN', Modules.patients), isFalse);
+      expect(
+          remoteRoleCanAccessModule('HOSPITAL_SUPER_ADMIN', Modules.hospitals),
+          isFalse);
+      expect(
+          remoteRoleCanAccessModule('HOSPITAL_SUPER_ADMIN', Modules.patients),
+          isTrue);
+    });
+
+    test('remote STAFF is limited to the neutral dashboard', () {
+      expect(remoteModulesForRole('STAFF'), {Modules.dashboard});
+      expect(remoteRoleCanAccessModule('STAFF', Modules.patients), isFalse);
+      expect(remoteRoleCanAccessModule('STAFF', Modules.staff), isFalse);
+    });
+
     test(
         '1. Super Admin role receives full permissions across all modules including hospitals',
         () async {

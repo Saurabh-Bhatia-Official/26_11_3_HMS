@@ -397,6 +397,62 @@ void main() {
       expect(reports['totalRevenuePaise'], equals(10000));
       expect(reports['totalDuePaise'], equals(5000));
       expect(reports['departments'], hasLength(1));
+      expect((reports['departments'] as List).single['transactionDate'], today);
+    });
+
+    test('today pharmacy sales count paid pharmacy invoices only', () async {
+      await db.hmsDao.insertInvoice(const InvoiceModel(
+        id: 0, invoiceNo: 'PHARM-PAID', patientName: 'Patient', uhid: 'U1',
+        billType: 'Pharmacy POS Sale', subtotalPaise: 1200, taxPaise: 0,
+        totalPaise: 1200, paidPaise: 1200, duePaise: 0,
+        paymentMode: 'Cash', status: 'Paid', dateTime: 'Today, 10:00 AM', items: [],
+      ));
+      await db.hmsDao.insertInvoice(const InvoiceModel(
+        id: 0, invoiceNo: 'PHARM-VOID', patientName: 'Patient', uhid: 'U1',
+        billType: 'Pharmacy POS Sale', subtotalPaise: 900, taxPaise: 0,
+        totalPaise: 900, paidPaise: 900, duePaise: 0,
+        paymentMode: 'Cash', status: 'Cancelled', dateTime: 'Today, 10:05 AM', items: [],
+      ));
+      await db.hmsDao.insertInvoice(const InvoiceModel(
+        id: 0, invoiceNo: 'OPD-PAID', patientName: 'Patient', uhid: 'U1',
+        billType: 'OPD Consultation', subtotalPaise: 500, taxPaise: 0,
+        totalPaise: 500, paidPaise: 500, duePaise: 0,
+        paymentMode: 'Cash', status: 'Paid', dateTime: 'Today, 10:10 AM', items: [],
+      ));
+
+      final today = DateTime.now().toIso8601String().substring(0, 10);
+      final stats = await db.hmsDao.getDashboardStats(targetDate: today);
+      expect(stats['pharmacySalesPaise'], 1200);
+      expect(stats['pharmacy_sales_formatted'], '₹12.00');
+    });
+
+    test('supplier updates persist and stock inward is atomic and idempotent', () async {
+      await db.hmsDao.insertSupplier(const SupplierModel(
+        id: 0, uuid: 'supplier-test', name: 'Old Supplier', phone: '111',
+      ));
+      final supplier = (await db.hmsDao.getAllSuppliers()).single;
+      await db.hmsDao.updateSupplier(supplier.copyWith(name: 'Updated Supplier', phone: '222'));
+      expect((await db.hmsDao.getAllSuppliers()).single.name, 'Updated Supplier');
+
+      final medicineId = await db.hmsDao.insertMedicine(const MedicineModel(
+        id: 0, uuid: 'medicine-inward-test', name: 'Test Medicine',
+        genericName: '', category: 'Test', stockQty: 2, reorderLevel: 1,
+        unit: 'tablet', supplier: '', mrpPaise: 100,
+      ));
+      final order = PurchaseOrderModel(
+        id: 0, uuid: 'grn-test', supplierId: supplier.id,
+        supplierName: 'Updated Supplier', invoiceNo: 'GRN-UNIQUE-1',
+        invoiceDate: '2026-11-29', totalAmountPaise: 500, items: [
+          PurchaseItemModel(id: 0, medicineId: medicineId, medicineName: 'Test Medicine',
+            batchNo: 'B-1', expiryDate: '2027-12-01', qty: 5,
+            unitPricePaise: 100, mrpPaise: 150, totalPaise: 500),
+        ],
+      );
+      await db.hmsDao.recordStockInward(order);
+      expect((await db.hmsDao.getAllMedicines()).single.stockQty, 7);
+      expect((await db.hmsDao.getAllBatches()).single.stockQty, 5);
+      await expectLater(db.hmsDao.recordStockInward(order), throwsStateError);
+      expect((await db.hmsDao.getAllMedicines()).single.stockQty, 7);
     });
 
     test('medicine insertion rejects negative stock, reorder, and MRP values',
@@ -1048,6 +1104,18 @@ void main() {
         reorderLevel: 10,
         mrpPaise: 2000,
       ));
+      await db.hmsDao.insertBatch(MedicineBatchModel(
+        id: 0,
+        medicineId: targetId,
+        medicineName: 'Tab. Adjustment Test',
+        batchNo: 'PCM-890',
+        expiryDate: '2027-12-31',
+        stockQty: 50,
+        mrpPaise: 2000,
+        costPaise: 1000,
+      ));
+      final batch = (await db.hmsDao.getAllBatches())
+          .firstWhere((item) => item.medicineId == targetId);
       final medsBefore = await db.hmsDao.getAllMedicines();
       final target = medsBefore.firstWhere((m) => m.id == targetId);
       final initialStock = target.stockQty;
@@ -1055,8 +1123,8 @@ void main() {
       // Deduct 5 units due to breakage
       await db.hmsDao.recordStockAdjustment(
         medicineId: target.id,
+        batchId: batch.id,
         medicineName: target.name,
-        batchNo: 'PCM-890',
         adjustmentQty: -5,
         reason: 'Broken ampoules during ward transit',
         adjustedBy: 'Senior Pharmacist',
@@ -1071,6 +1139,45 @@ void main() {
           adjustments.any((a) =>
               a.reason.contains('Broken ampoules') && a.adjustmentQty == -5),
           isTrue);
+    });
+
+    test('stock adjustment rejects a stale or unrelated batch identifier',
+        () async {
+      final targetId = await db.hmsDao.insertMedicine(const MedicineModel(
+        id: 0,
+        name: 'Batch Validation Test',
+        genericName: 'Batch Validation',
+        category: 'Analgesic',
+        form: 'Tablet',
+        strength: '250mg',
+        unit: 'Strip',
+        supplier: 'Test Supplier',
+        manufacturer: 'Test Manufacturer',
+        stockQty: 10,
+        reorderLevel: 5,
+        mrpPaise: 2000,
+      ));
+
+      await expectLater(
+        db.hmsDao.recordStockAdjustment(
+          medicineId: targetId,
+          batchId: -1,
+          medicineName: 'Batch Validation Test',
+          adjustmentQty: -1,
+          reason: 'Stale batch regression check',
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      final medicine =
+          (await db.hmsDao.getAllMedicines()).firstWhere((m) => m.id == targetId);
+      expect(medicine.stockQty, 10);
+      expect(
+        (await db.hmsDao.getAllStockAdjustments()).any(
+          (adjustment) => adjustment.reason == 'Stale batch regression check',
+        ),
+        isFalse,
+      );
     });
   });
 }

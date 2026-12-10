@@ -35,6 +35,17 @@ public class AuthController {
                         .body(new AuthDtos.ErrorResponse("Invalid username or password")));
     }
 
+    /** Strict hospital-ID-validated login for Super Admin and Normal User login flows. */
+    @PostMapping("/hospital-id-login")
+    public ResponseEntity<?> hospitalIdLogin(@RequestBody(required = false) AuthDtos.HospitalIdLoginRequest request) {
+        if (request == null || !request.isValid()) {
+            return ResponseEntity.badRequest().body(new AuthDtos.ErrorResponse("Invalid request"));
+        }
+        return authService.hospitalIdLogin(request).<ResponseEntity<?>>map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                        .body(new AuthDtos.ErrorResponse("Invalid hospital ID, username, or password")));
+    }
+
     @PostMapping("/refresh")
     public ResponseEntity<?> refresh(@RequestBody(required = false) AuthDtos.RefreshRequest request) {
         if (request == null || !request.isValid()) {

@@ -12,6 +12,20 @@ import 'package:http/testing.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test(
+      'new offline password hashes use PBKDF2 and legacy hashes remain readable',
+      () {
+    const password = 'StrongOfflinePassword9!';
+    final modernHash = createPasswordHash(password);
+    expect(modernHash, startsWith('pbkdf2-sha256\$'));
+    expect(verifyPassword(password, modernHash), isTrue);
+    expect(verifyPassword('incorrect-password', modernHash), isFalse);
+    expect(verifyPassword(password, 'pbkdf2-sha256\$1\$bad\$bad'), isFalse);
+
+    final legacyHash = hashPassword(password, 'legacy-salt');
+    expect(verifyPassword(password, legacyHash), isTrue);
+  });
+
   late AppDatabase db;
   late SessionNotifier sessionNotifier;
 
@@ -66,7 +80,8 @@ void main() {
         () async {
       final error =
           await sessionNotifier.login('unknown_user', 'SomePassword123');
-      expect(error, equals('Invalid username or password for the selected hospital.'));
+      expect(error,
+          equals('Invalid username or password for the selected hospital.'));
       expect(sessionNotifier.state.isAuthenticated, isFalse);
     });
 
@@ -284,8 +299,7 @@ void main() {
               200,
             );
           }
-          return http.Response(
-              '{"error":"Invalid username or password"}', 401);
+          return http.Response('{"error":"Invalid username or password"}', 401);
         }
         if (request.url.path == '/api/v1/hospitals/me') {
           return http.Response(
@@ -339,8 +353,8 @@ void main() {
 
     test('16. Session unlock works for accounts persisted in app_users',
         () async {
-      final loginErr = await sessionNotifier.login('superadmin', 'superadmin@1234',
-          selectedHospitalId: 1);
+      final loginErr = await sessionNotifier
+          .login('superadmin', 'superadmin@1234', selectedHospitalId: 1);
       expect(loginErr, isNull);
       sessionNotifier.lock();
       expect(sessionNotifier.state.isLocked, isTrue);

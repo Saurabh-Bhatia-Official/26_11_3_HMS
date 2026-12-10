@@ -24,8 +24,10 @@ class SessionUser {
     required this.email,
     this.avatarPath,
     this.hospitalId,
+    this.publicHospitalId,
     this.hospitalUuid,
     this.hospitalName,
+    this.hospitalStatus,
     this.backendRole,
     this.isRemote = false,
   });
@@ -38,8 +40,10 @@ class SessionUser {
   final String email;
   final String? avatarPath;
   final int? hospitalId;
+  final String? publicHospitalId;
   final String? hospitalUuid;
   final String? hospitalName;
+  final String? hospitalStatus;
   final String? backendRole;
   final bool isRemote;
 
@@ -57,8 +61,10 @@ class SessionUser {
     String? email,
     String? avatarPath,
     int? hospitalId,
+    String? publicHospitalId,
     String? hospitalUuid,
     String? hospitalName,
+    String? hospitalStatus,
     String? backendRole,
     bool? isRemote,
   }) {
@@ -71,8 +77,10 @@ class SessionUser {
       email: email ?? this.email,
       avatarPath: avatarPath ?? this.avatarPath,
       hospitalId: hospitalId ?? this.hospitalId,
+      publicHospitalId: publicHospitalId ?? this.publicHospitalId,
       hospitalUuid: hospitalUuid ?? this.hospitalUuid,
       hospitalName: hospitalName ?? this.hospitalName,
+      hospitalStatus: hospitalStatus ?? this.hospitalStatus,
       backendRole: backendRole ?? this.backendRole,
       isRemote: isRemote ?? this.isRemote,
     );
@@ -126,13 +134,6 @@ class SessionState {
 // Password hashing helpers
 // ---------------------------------------------------------------------------
 
-/// Generates a cryptographically random hex salt of [length] bytes.
-String _generateSalt({int length = 16}) {
-  final rng = Random.secure();
-  final bytes = List<int>.generate(length, (_) => rng.nextInt(256));
-  return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-}
-
 /// Hashes [password] with [salt] using SHA-256.
 ///
 /// Storage format: `"<salt>:<sha256(salt + password)>"`
@@ -144,13 +145,38 @@ String hashPassword(String password, String salt) {
 
 /// Creates a new salted hash for [password] (use when creating/resetting).
 String createPasswordHash(String password) {
-  final salt = _generateSalt();
-  return hashPassword(password, salt);
+  const iterations = 60000;
+  final salt = base64Url.encode(_generateSaltBytes()).replaceAll('=', '');
+  final saltBytes = base64Url.decode(base64Url.normalize(salt));
+  final derived = _pbkdf2Sha256(password, saltBytes, iterations);
+  final encodedDerived = base64Url.encode(derived).replaceAll('=', '');
+  return 'pbkdf2-sha256\$$iterations\$$salt\$$encodedDerived';
 }
 
 /// Verifies [plainPassword] against a stored [storedHash] of the form
 /// `"<salt>:<sha256>"`.
 bool verifyPassword(String plainPassword, String storedHash) {
+  if (storedHash.startsWith('pbkdf2-sha256\$')) {
+    final parts = storedHash.split('\$');
+    if (parts.length != 4) {
+      return false;
+    }
+    final iterations = int.tryParse(parts[1]);
+    if (iterations == null || iterations < 10000 || iterations > 200000) {
+      return false;
+    }
+    try {
+      final salt = base64Url.decode(base64Url.normalize(parts[2]));
+      final expected = base64Url.decode(base64Url.normalize(parts[3]));
+      final actual = _pbkdf2Sha256(plainPassword, salt, iterations);
+      return _constantTimeBytesEqual(actual, expected);
+    } on FormatException {
+      return false;
+    }
+  }
+
+  // Read legacy salted SHA-256 values for existing offline-only accounts.
+  // Newly created local credentials always use PBKDF2 above.
   final parts = storedHash.split(':');
   if (parts.length != 2) return false;
   final salt = parts[0];
@@ -171,12 +197,45 @@ bool verifyPassword(String plainPassword, String storedHash) {
   for (final alt in [lower, capitalized]) {
     if (alt != plainPassword && alt.isNotEmpty) {
       final altHash = hashPassword(alt, salt);
-      if (altHash == storedHash) return true;
+      if (_constantTimeStringEqual(altHash, storedHash)) return true;
     }
   }
 
   return false;
 }
+
+List<int> _generateSaltBytes({int length = 16}) {
+  final rng = Random.secure();
+  return List<int>.generate(length, (_) => rng.nextInt(256));
+}
+
+List<int> _pbkdf2Sha256(String password, List<int> salt, int iterations) {
+  final mac = Hmac(sha256, utf8.encode(password));
+  final firstBlock = [...salt, 0, 0, 0, 1];
+  var u = mac.convert(firstBlock).bytes;
+  final output = List<int>.from(u);
+  for (var i = 1; i < iterations; i++) {
+    u = mac.convert(u).bytes;
+    for (var j = 0; j < output.length; j++) {
+      output[j] ^= u[j];
+    }
+  }
+  return output;
+}
+
+bool _constantTimeBytesEqual(List<int> left, List<int> right) {
+  var difference = left.length ^ right.length;
+  final maxLength = left.length > right.length ? left.length : right.length;
+  for (var i = 0; i < maxLength; i++) {
+    final leftByte = i < left.length ? left[i] : 0;
+    final rightByte = i < right.length ? right[i] : 0;
+    difference |= leftByte ^ rightByte;
+  }
+  return difference == 0;
+}
+
+bool _constantTimeStringEqual(String left, String right) =>
+    _constantTimeBytesEqual(utf8.encode(left), utf8.encode(right));
 
 // ---------------------------------------------------------------------------
 // Notifier
@@ -216,9 +275,9 @@ class SessionNotifier extends StateNotifier<SessionState> {
           }
           state = SessionState(
               user: sessionUser, isAuthenticated: true, isLocked: false);
-          if (sessionUser.isHospitalScopedRemote) {
-            unawaited(
-                HmsSyncService(_db, _backendApi).syncAll().then((errors) {
+          if (sessionUser.isHospitalScopedRemote &&
+              sessionUser.backendRole != 'STAFF') {
+            unawaited(HmsSyncService(_db, _backendApi).syncAll().then((errors) {
               if (errors.isNotEmpty) {
                 debugPrint(
                     'Backend sync has ${errors.length} pending issue(s).');
@@ -306,6 +365,32 @@ class SessionNotifier extends StateNotifier<SessionState> {
       state = state.copyWith(isLoading: false);
       return 'An unexpected error occurred. Please try again.';
     }
+  }
+
+  /// Compatibility wrapper for the legacy login form. Hospital IDs are not
+  /// sent to or used by the server to authenticate or select tenant scope.
+  Future<String?> loginWithHospitalId({
+    String? hospitalId,
+    required String username,
+    required String password,
+    required String loginType,
+    int? offlineHospitalId,
+    String? offlineHospitalName,
+  }) async {
+    final error = await login(username, password,
+        selectedHospitalId: offlineHospitalId,
+        selectedHospitalName: offlineHospitalName);
+    if (error != null) return error;
+    final role = state.user?.role.trim().toUpperCase().replaceAll(' ', '_');
+    final expectsPlatform = loginType.trim().toUpperCase() == 'SUPER_ADMIN';
+    if ((expectsPlatform && role != 'SUPER_ADMIN') ||
+        (!expectsPlatform && role == 'SUPER_ADMIN')) {
+      logout();
+      return expectsPlatform
+          ? 'Platform Super Admin credentials are required.'
+          : 'Use the platform administrator sign-in for this account.';
+    }
+    return null;
   }
 
   // ── Register ───────────────────────────────────────────────────────────────
@@ -485,21 +570,32 @@ class SessionNotifier extends StateNotifier<SessionState> {
       return null;
     }
     final remoteHospitalId = (remoteUser['hospitalId'] as num?)?.toInt();
+    var publicHospitalId = remoteHospitalId?.toString();
     var hospitalUuid = remoteUser['hospitalUuid']?.toString();
     var effectiveHospitalName = fallbackHospitalName;
+    var hospitalStatus = remoteHospitalId != null ? 'APPROVED' : null;
 
-    if (remoteHospitalId != null) {
+    if (remoteHospitalId != null && role != 'STAFF') {
       try {
         final profile = await _backendApi.currentHospital();
+        final profileId = profile['hospitalId']?.toString();
+        if (profileId != null && profileId.isNotEmpty) {
+          publicHospitalId = profileId;
+        }
         hospitalUuid ??= profile['hospitalUuid']?.toString();
         final serverName = profile['name']?.toString();
         if (serverName != null && serverName.isNotEmpty) {
           effectiveHospitalName = serverName;
           await _db.settingsDao.upsertSetting('hospital_name', serverName);
         }
+        final serverStatus = profile['status']?.toString();
+        if (serverStatus != null && serverStatus.isNotEmpty) {
+          hospitalStatus = serverStatus;
+        }
       } catch (_) {}
     } else if (role == 'SUPER_ADMIN') {
       effectiveHospitalName ??= 'CareSync Platform';
+      hospitalStatus = 'PLATFORM';
     }
 
     return SessionUser(
@@ -510,8 +606,10 @@ class SessionNotifier extends StateNotifier<SessionState> {
       role: _displayRole(role),
       email: '',
       hospitalId: remoteHospitalId,
+      publicHospitalId: publicHospitalId,
       hospitalUuid: hospitalUuid,
       hospitalName: effectiveHospitalName,
+      hospitalStatus: hospitalStatus,
       backendRole: role,
       isRemote: true,
     );
@@ -527,7 +625,8 @@ class SessionNotifier extends StateNotifier<SessionState> {
       if (sessionUser == null) return false;
       state = SessionState(
           user: sessionUser, isAuthenticated: true, isLocked: false);
-      if (sessionUser.isHospitalScopedRemote) {
+      if (sessionUser.isHospitalScopedRemote &&
+          sessionUser.backendRole != 'STAFF') {
         unawaited(HmsSyncService(_db, _backendApi).syncAll());
       }
       return true;

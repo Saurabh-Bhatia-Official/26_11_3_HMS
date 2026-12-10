@@ -1,6 +1,7 @@
 package com.caresync.backend.membership.service;
 
 import java.time.Instant;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -23,7 +24,10 @@ import com.caresync.backend.security.AuthAccount;
 import com.caresync.backend.security.AuthAccountRepository;
 import com.caresync.backend.security.RefreshToken;
 import com.caresync.backend.security.RefreshTokenRepository;
+import com.caresync.backend.security.SecurityAuditEvent;
+import com.caresync.backend.security.SecurityAuditEventRepository;
 import com.caresync.backend.tenant.TenantContext;
+import org.springframework.security.crypto.password.PasswordEncoder;
 
 @Service
 public class MembershipService {
@@ -32,17 +36,23 @@ public class MembershipService {
     private final AuthAccountRepository accounts;
     private final HospitalRepository hospitals;
     private final RefreshTokenRepository refreshTokens;
+    private final PasswordEncoder passwordEncoder;
+    private final SecurityAuditEventRepository securityAuditEvents;
 
     public MembershipService(HospitalMembershipRepository memberships,
                              MembershipAuditEventRepository auditEvents,
                              AuthAccountRepository accounts,
                              HospitalRepository hospitals,
-                             RefreshTokenRepository refreshTokens) {
+                             RefreshTokenRepository refreshTokens,
+                             PasswordEncoder passwordEncoder,
+                             SecurityAuditEventRepository securityAuditEvents) {
         this.memberships = memberships;
         this.auditEvents = auditEvents;
         this.accounts = accounts;
         this.hospitals = hospitals;
         this.refreshTokens = refreshTokens;
+        this.passwordEncoder = passwordEncoder;
+        this.securityAuditEvents = securityAuditEvents;
     }
 
     /** Called inside the hospital provisioning transaction; no legacy account backfill occurs. */
@@ -64,6 +74,45 @@ public class MembershipService {
         return membership;
     }
 
+    /** Creates an account and its sole active membership atomically for the actor's hospital. */
+    @Transactional
+    public HospitalMembership provisionAccount(long actorAccountId, String rawUsername, String rawPassword,
+                                               String rawFullName, MembershipRole role) {
+        if (role == null || !MembershipRole.isGrantableByHospitalAdmin(role)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Role cannot be granted by a Hospital administrator");
+        }
+        TenantContext actor = requireMembershipAdmin(actorAccountId);
+        if (actor.membershipRole() == MembershipRole.HOSPITAL_ADMIN && isPrivilegedAdminRole(role)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Hospital Admin cannot grant another Hospital Admin role");
+        }
+
+        String username = rawUsername == null ? "" : rawUsername.trim().toLowerCase(java.util.Locale.ROOT);
+        String fullName = rawFullName == null ? "" : rawFullName.trim();
+        if (username.isBlank() || username.length() > 64 || username.chars().anyMatch(Character::isWhitespace)
+                || fullName.isBlank() || fullName.length() > 160 || rawPassword == null || rawPassword.isBlank()
+                || rawPassword.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid account details");
+        }
+        if (accounts.existsByUsername(username)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Username is already in use");
+        }
+
+        Hospital hospital = hospitals.findById(actor.hospitalUuid())
+                .filter(value -> value.getStatus() == HospitalStatus.APPROVED)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN,
+                        "Active Hospital is unavailable"));
+        AuthAccount account = accounts.saveAndFlush(new AuthAccount(username,
+                passwordEncoder.encode(rawPassword), fullName, role.name(), actor.hospitalId()));
+        Instant now = Instant.now();
+        HospitalMembership membership = memberships.saveAndFlush(new HospitalMembership(
+                UUID.randomUUID(), account, hospital, role, now));
+        auditEvents.save(new MembershipAuditEvent(membership, actorAccountId, "ACCOUNT_PROVISIONED", now));
+        securityAuditEvents.save(new SecurityAuditEvent("HOSPITAL_ACCOUNT_PROVISIONED", actorAccountId, now));
+        return membership;
+    }
+
     /** Hospital administrators may grant scoped roles; only the Hospital Super Admin may delegate the admin role. */
     @Transactional
     public HospitalMembership grant(long actorAccountId, long targetAccountId, MembershipRole role) {
@@ -71,8 +120,7 @@ public class MembershipService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Role cannot be granted by a Hospital administrator");
         }
         TenantContext actorContext = requireMembershipAdmin(actorAccountId);
-        if (actorContext.membershipRole() == MembershipRole.HOSPITAL_ADMIN
-                && role == MembershipRole.HOSPITAL_ADMIN) {
+        if (actorContext.membershipRole() == MembershipRole.HOSPITAL_ADMIN && isPrivilegedAdminRole(role)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Hospital Admin cannot grant another Hospital Admin role");
         }
         AuthAccount target = accounts.findByIdForUpdate(targetAccountId)
@@ -115,6 +163,10 @@ public class MembershipService {
         TenantContext actor = requireMembershipAdmin(actorAccountId);
         HospitalMembership membership = memberships.findByIdAndHospitalIdForUpdate(membershipId, actor.hospitalUuid())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Membership not found"));
+        if (actor.membershipRole() == MembershipRole.HOSPITAL_ADMIN && isPrivilegedAdminRole(role)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Hospital Admin cannot grant another Hospital Admin role");
+        }
         if (membership.getRole() == MembershipRole.HOSPITAL_SUPER_ADMIN
                 || (actor.membershipRole() == MembershipRole.HOSPITAL_ADMIN
                     && membership.getRole() == MembershipRole.HOSPITAL_ADMIN)
@@ -203,5 +255,9 @@ public class MembershipService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Hospital administrator membership required");
         }
         return context.get();
+    }
+
+    private static boolean isPrivilegedAdminRole(MembershipRole role) {
+        return role == MembershipRole.HOSPITAL_ADMIN || role == MembershipRole.ADMIN;
     }
 }

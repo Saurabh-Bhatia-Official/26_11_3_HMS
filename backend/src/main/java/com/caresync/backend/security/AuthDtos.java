@@ -23,6 +23,32 @@ public final class AuthDtos {
         }
         @Override public String toString() { return "HospitalLoginRequest[credentials=<redacted>]"; }
     }
+    public record HospitalIdLoginRequest(@Size(max = 32) String hospitalId,
+                                         @NotBlank @Size(max = 64) String username,
+                                         @NotBlank @Size(max = 256) String password,
+                                         @Size(max = 32) String loginType) {
+        public boolean isSuperAdminLogin() {
+            return loginType != null && "SUPER_ADMIN".equalsIgnoreCase(loginType.trim());
+        }
+        public boolean isValid() {
+            if (username == null || username.isBlank() || username.length() > 64
+                    || password == null || password.isBlank() || password.length() > 256) {
+                return false;
+            }
+            String normalizedType = loginType == null || loginType.isBlank()
+                    ? "USER"
+                    : loginType.trim().toUpperCase(java.util.Locale.ROOT);
+            if (!"USER".equals(normalizedType) && !"SUPER_ADMIN".equals(normalizedType)) {
+                return false;
+            }
+            String trimmedHospitalId = hospitalId == null ? "" : hospitalId.trim();
+            if ("USER".equals(normalizedType)) {
+                return trimmedHospitalId.matches("[0-9]{12}");
+            }
+            return trimmedHospitalId.isEmpty() || trimmedHospitalId.matches("[0-9]{12}");
+        }
+        @Override public String toString() { return "HospitalIdLoginRequest[credentials=<redacted>]"; }
+    }
     public record RefreshRequest(@NotBlank @Size(max = 128) String refreshToken) {
         public boolean isValid() { return refreshToken != null && !refreshToken.isBlank() && refreshToken.length() <= 128; }
         @Override public String toString() { return "RefreshRequest[refreshToken=<redacted>]"; }

@@ -1,14 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
-import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/auth/online_hospital_session.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
-import 'package:hospital_management/data/models/hms_models.dart';
-import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/core/theme/theme_provider.dart';
+import 'package:hospital_management/core/widgets/hospital_identity_card.dart';
 import 'package:hospital_management/data/database/app_database.dart';
+import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -541,6 +543,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   }
 
   Widget _buildIdentityTab(ColorScheme colorScheme) {
+    final user = ref.watch(currentUserProvider);
+    final activeHospital = ref.watch(activeHospitalProvider);
+    final displayHospitalName = user?.hospitalName ??
+        activeHospital?.name ??
+        (_nameController.text.trim().isNotEmpty
+            ? _nameController.text.trim()
+            : 'CareSync Hospital');
+    final displayHospitalId = user?.publicHospitalId ??
+        user?.hospitalId?.toString() ??
+        activeHospital?.id.toString();
+    final displayStatus =
+        user?.hospitalStatus ?? activeHospital?.status ?? 'Active';
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Center(
@@ -553,6 +568,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  HospitalIdentityCard(
+                    hospitalName: displayHospitalName,
+                    hospitalId: displayHospitalId,
+                    status: displayStatus,
+                    subtitle:
+                        'Public 12-digit Hospital ID for staff & admin login',
+                  ),
+                  const Gap(24),
                   Row(
                     children: [
                       CircleAvatar(
@@ -1377,6 +1400,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   // ── Tab 7: Staff & User Accounts Provisioning (Super Admin) ───────────────
   Widget _buildStaffAndUsersTab(ColorScheme colorScheme) {
     final textTheme = Theme.of(context).textTheme;
+    final currentUser = ref.watch(currentUserProvider);
+    if (currentUser?.isRemote == true) {
+      final isHospitalAdmin = const {
+        'HOSPITAL_SUPER_ADMIN',
+        'HOSPITAL_ADMIN',
+      }.contains(currentUser!.role.trim().toUpperCase().replaceAll(' ', '_'));
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: isHospitalAdmin
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'New accounts are created for the hospital selected by your active membership.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const Gap(16),
+                    FilledButton.icon(
+                      onPressed: () => _showProvisionStaffDialog(const []),
+                      icon: const Icon(Icons.person_add_alt_1),
+                      label: const Text('Create hospital account'),
+                    ),
+                  ],
+                )
+              : const Text(
+                  'Hospital account provisioning is restricted to hospital administrators.'),
+        ),
+      );
+    }
     final usersAsync = ref.watch(allUsersProvider);
     final hospitalsAsync = ref.watch(allHospitalsProvider);
 
@@ -1654,6 +1707,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
 
   void _showProvisionStaffDialog(List<HospitalModel> hospitals) {
     final formKey = GlobalKey<FormState>();
+    final currentUser = ref.read(currentUserProvider);
+    final isRemote = currentUser?.isRemote == true;
+    final isHospitalSuperAdmin =
+        currentUser?.role.trim().toUpperCase().replaceAll(' ', '_') ==
+            'HOSPITAL_SUPER_ADMIN';
     final fullNameCtrl = TextEditingController();
     final usernameCtrl = TextEditingController();
     final emailCtrl = TextEditingController();
@@ -1661,7 +1719,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     final confirmPasswordCtrl = TextEditingController();
     String selectedRole = 'Doctor';
     HospitalModel? selectedHospital =
-        hospitals.isNotEmpty ? hospitals.first : null;
+        !isRemote && hospitals.isNotEmpty ? hospitals.first : null;
 
     showDialog(
       context: context,
@@ -1682,7 +1740,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (hospitals.isNotEmpty) ...[
+                    if (!isRemote && hospitals.isNotEmpty) ...[
                       DropdownButtonFormField<HospitalModel>(
                         initialValue: selectedHospital,
                         isExpanded: true,
@@ -1721,10 +1779,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                         Expanded(
                           child: TextFormField(
                             controller: usernameCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Username *',
-                              hintText: 'e.g. amiller',
-                              prefixIcon: Icon(Icons.person_outline),
+                            decoration: InputDecoration(
+                              labelText: isRemote
+                                  ? 'Login username or email *'
+                                  : 'Username *',
+                              hintText: isRemote
+                                  ? 'Used to sign in to the backend'
+                                  : 'e.g. amiller',
+                              prefixIcon: const Icon(Icons.person_outline),
                             ),
                             validator: (v) {
                               if (v == null || v.trim().isEmpty) {
@@ -1744,26 +1806,31 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                               labelText: 'System Role *',
                               prefixIcon: Icon(Icons.security),
                             ),
-                            items: const [
-                              DropdownMenuItem(
+                            items: [
+                              const DropdownMenuItem(
                                   value: 'Doctor', child: Text('Doctor')),
-                              DropdownMenuItem(
+                              const DropdownMenuItem(
                                   value: 'Nurse', child: Text('Nurse')),
-                              DropdownMenuItem(
+                              const DropdownMenuItem(
                                   value: 'Receptionist',
                                   child: Text('Receptionist')),
-                              DropdownMenuItem(
+                              const DropdownMenuItem(
                                   value: 'Pharmacist',
                                   child: Text('Pharmacist')),
-                              DropdownMenuItem(
+                              const DropdownMenuItem(
                                   value: 'Lab Technician',
                                   child: Text('Lab Tech')),
-                              DropdownMenuItem(
+                              const DropdownMenuItem(
                                   value: 'Accounts', child: Text('Accounts')),
-                              DropdownMenuItem(
-                                  value: 'Admin',
-                                  child: Text('Hospital Admin')),
-                              DropdownMenuItem(
+                              if (isRemote && isHospitalSuperAdmin)
+                                const DropdownMenuItem(
+                                    value: 'Hospital Admin',
+                                    child: Text('Hospital Admin')),
+                              if (!isRemote)
+                                const DropdownMenuItem(
+                                    value: 'Admin',
+                                    child: Text('Hospital Admin')),
+                              const DropdownMenuItem(
                                   value: 'Staff', child: Text('Staff')),
                             ],
                             onChanged: (v) {
@@ -1776,18 +1843,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                       ],
                     ),
                     const Gap(12),
-                    TextFormField(
-                      controller: emailCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Email Address *',
-                        hintText: 'amiller@hospital.org',
-                        prefixIcon: Icon(Icons.email_outlined),
+                    if (!isRemote) ...[
+                      TextFormField(
+                        controller: emailCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Email Address *',
+                          hintText: 'amiller@hospital.org',
+                          prefixIcon: Icon(Icons.email_outlined),
+                        ),
+                        validator: (v) => v == null || !v.contains('@')
+                            ? 'Valid email required'
+                            : null,
                       ),
-                      validator: (v) => v == null || !v.contains('@')
-                          ? 'Valid email required'
-                          : null,
-                    ),
-                    const Gap(12),
+                      const Gap(12),
+                    ],
                     Row(
                       children: [
                         Expanded(
@@ -1833,41 +1902,85 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               label: const Text('Provision Account'),
               onPressed: () async {
                 if (!(formKey.currentState?.validate() ?? false)) return;
-                final db = ref.read(appDatabaseProvider);
                 final uname = usernameCtrl.text.trim();
-                final isTaken = await db.isUsernameTaken(uname);
-                if (isTaken) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Username "$uname" is already taken.'),
-                      backgroundColor: Colors.red,
-                    ),
-                  );
-                  return;
-                }
+                if (isRemote) {
+                  final role = switch (selectedRole) {
+                    'Doctor' => 'DOCTOR',
+                    'Nurse' => 'NURSE',
+                    'Receptionist' => 'RECEPTIONIST',
+                    'Pharmacist' => 'PHARMACIST',
+                    'Lab Technician' => 'LAB_TECHNICIAN',
+                    'Accounts' => 'ACCOUNTS',
+                    'Hospital Admin' => 'HOSPITAL_ADMIN',
+                    'Staff' => 'STAFF',
+                    _ => null,
+                  };
+                  if (role == null) return;
+                  try {
+                    await ref
+                        .read(backendApiClientProvider)
+                        .createHospitalAccount(
+                          username: uname,
+                          password: passwordCtrl.text,
+                          fullName: fullNameCtrl.text.trim(),
+                          role: role,
+                        );
+                  } on BackendApiException catch (error) {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(error.message),
+                        backgroundColor: Colors.red,
+                      ),
+                    );
+                    return;
+                  } on BackendConnectionException {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                            'Cannot reach the hospital server. The account was not created.'),
+                        backgroundColor: Colors.red,
+                      ),
+                    );
+                    return;
+                  }
+                } else {
+                  final db = ref.read(appDatabaseProvider);
+                  final isTaken = await db.isUsernameTaken(uname);
+                  if (!context.mounted) return;
+                  if (isTaken) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Username "$uname" is already taken.'),
+                        backgroundColor: Colors.red,
+                      ),
+                    );
+                    return;
+                  }
 
-                final hash = createPasswordHash(passwordCtrl.text);
-                await db.createRegularUser(
-                  username: uname,
-                  passwordHash: hash,
-                  fullName: fullNameCtrl.text.trim(),
-                  role: selectedRole,
-                  email: emailCtrl.text.trim(),
-                  hospitalId: selectedHospital?.id,
-                  hospitalName: selectedHospital?.name,
-                );
+                  final hash = createPasswordHash(passwordCtrl.text);
+                  await db.createRegularUser(
+                    username: uname,
+                    passwordHash: hash,
+                    fullName: fullNameCtrl.text.trim(),
+                    role: selectedRole,
+                    email: emailCtrl.text.trim(),
+                    hospitalId: selectedHospital?.id,
+                    hospitalName: selectedHospital?.name,
+                  );
+                }
 
                 ref.invalidate(allUsersProvider);
-                if (mounted) {
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                          'Provisioned $selectedRole account for "${fullNameCtrl.text.trim()}" successfully!'),
-                      backgroundColor: Colors.teal.shade800,
-                    ),
-                  );
-                }
+                if (!context.mounted || !mounted) return;
+                Navigator.pop(context);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                        'Provisioned $selectedRole account for "${fullNameCtrl.text.trim()}" successfully!'),
+                    backgroundColor: Colors.teal.shade800,
+                  ),
+                );
               },
             ),
           ],

@@ -2,18 +2,23 @@ package com.caresync.backend.hospital.service;
 
 import com.caresync.backend.hospital.dto.HospitalApprovalResponse;
 import com.caresync.backend.hospital.dto.HospitalLoginOption;
+import com.caresync.backend.hospital.dto.HospitalOnlyRegistrationRequest;
 import com.caresync.backend.hospital.dto.HospitalRegistrationRequest;
 import com.caresync.backend.hospital.dto.HospitalRegistrationReviewResponse;
 import com.caresync.backend.hospital.dto.HospitalRegistrationSubmitted;
+import com.caresync.backend.hospital.dto.HospitalStepRegistrationResponse;
 import com.caresync.backend.hospital.dto.HospitalProfileResponse;
 import com.caresync.backend.hospital.dto.HospitalProfileUpdateRequest;
 import com.caresync.backend.hospital.dto.HospitalTimeZoneRequest;
 import com.caresync.backend.hospital.dto.PlatformHospitalResponse;
+import com.caresync.backend.hospital.dto.SuperAdminProvisionedResponse;
+import com.caresync.backend.hospital.dto.SuperAdminSetupRequest;
 import com.caresync.backend.hospital.entity.Hospital;
 import com.caresync.backend.hospital.entity.HospitalRegistration;
 import com.caresync.backend.hospital.entity.HospitalStatus;
 import com.caresync.backend.hospital.repository.HospitalRegistrationRepository;
 import com.caresync.backend.hospital.repository.HospitalRepository;
+import com.caresync.backend.membership.repository.HospitalMembershipRepository;
 import com.caresync.backend.membership.service.MembershipService;
 import com.caresync.backend.membership.entity.MembershipRole;
 import com.caresync.backend.security.AuthAccount;
@@ -33,9 +38,14 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.DateTimeException;
 import java.time.ZoneId;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -49,8 +59,10 @@ public class HospitalManagementService {
     private final SecurityAuditEventRepository auditEvents;
     private final PasswordEncoder passwordEncoder;
     private final MembershipService memberships;
+    private final HospitalMembershipRepository membershipRepository;
     private final TenantContextHolder tenantContext;
     private final java.time.Duration pendingRegistrationTtl;
+    private final SecureRandom secureRandom = new SecureRandom();
 
     public HospitalManagementService(HospitalRepository hospitals,
                                      HospitalRegistrationRepository registrations,
@@ -59,6 +71,7 @@ public class HospitalManagementService {
                                      PasswordEncoder passwordEncoder,
                                      HospitalIdGenerator hospitalIds,
                                      MembershipService memberships,
+                                     HospitalMembershipRepository membershipRepository,
                                      TenantContextHolder tenantContext,
                                      @Value("${caresync.hospital.registration.pending-ttl:PT168H}")
                                      java.time.Duration pendingRegistrationTtl) {
@@ -69,6 +82,7 @@ public class HospitalManagementService {
         this.passwordEncoder = passwordEncoder;
         this.hospitalIds = hospitalIds;
         this.memberships = memberships;
+        this.membershipRepository = membershipRepository;
         this.tenantContext = tenantContext;
         if (pendingRegistrationTtl.isZero() || pendingRegistrationTtl.isNegative()) {
             throw new IllegalArgumentException("Pending registration TTL must be positive");
@@ -119,12 +133,101 @@ public class HospitalManagementService {
                 now, Long.toString(hospitalId), hospital.getName(), username);
     }
 
+    /** Step 1: Registers a new hospital, generates a unique backend 12-digit ID, and returns a one-time setup token. */
+    @Transactional
+    public HospitalStepRegistrationResponse submitHospitalOnly(HospitalOnlyRegistrationRequest request) {
+        Instant now = Instant.now();
+        Hospital hospital = new Hospital(UUID.randomUUID(), request.name().trim(),
+                request.code().trim().toUpperCase(Locale.ROOT),
+                request.type().trim(), request.address(), request.phone(), request.email(), request.taxId(), now);
+        long hospitalId = nextUniqueHospitalId();
+        hospital.approve(hospitalId);
+        hospitals.saveAndFlush(hospital);
+
+        byte[] tokenBytes = new byte[32];
+        secureRandom.nextBytes(tokenBytes);
+        String setupToken = Base64.getUrlEncoder().withoutPadding().encodeToString(tokenBytes);
+
+        HospitalRegistration registration = HospitalRegistration.awaitingInitialSuperAdmin(
+                UUID.randomUUID(), hospital, sha256Hex(setupToken), now);
+        registrations.saveAndFlush(registration);
+        auditEvents.save(new SecurityAuditEvent("HOSPITAL_REGISTERED", null, now));
+        return new HospitalStepRegistrationResponse(
+                registration.getId(),
+                hospital.getStatus().name(),
+                now,
+                Long.toString(hospitalId),
+                hospital.getName(),
+                setupToken);
+    }
+
+    /** Step 2: Provisions the sole initial Hospital Super Admin for a newly registered hospital. */
+    @Transactional
+    public SuperAdminProvisionedResponse provisionInitialSuperAdmin(String hospitalIdParam,
+                                                                    SuperAdminSetupRequest request) {
+        if (hospitalIdParam == null || !hospitalIdParam.matches("[0-9]{12}")) {
+            throw new HospitalApiException(HttpStatus.NOT_FOUND, "Hospital not found");
+        }
+        long hospitalId = Long.parseLong(hospitalIdParam);
+        Hospital hospital = hospitals.findByHospitalIdAndStatus(hospitalId, HospitalStatus.APPROVED)
+                .orElseThrow(() -> new HospitalApiException(HttpStatus.NOT_FOUND, "Hospital not found"));
+
+        HospitalRegistration registration = registrations.findByHospitalIdForUpdate(hospital.getId())
+                .orElseThrow(() -> new HospitalApiException(HttpStatus.CONFLICT,
+                        "Hospital is not eligible for initial administrator setup"));
+        if (registration.getStatus() != HospitalStatus.PENDING || registration.getSetupTokenHash() == null) {
+            throw new HospitalApiException(HttpStatus.CONFLICT,
+                    "Initial Super Admin has already been created for this hospital");
+        }
+        if (!registration.getSubmittedAt().isAfter(Instant.now().minus(pendingRegistrationTtl))) {
+            throw new HospitalApiException(HttpStatus.CONFLICT, "Hospital setup window has expired");
+        }
+        if (!constantTimeEquals(sha256Hex(request.setupToken()), registration.getSetupTokenHash())) {
+            throw new HospitalApiException(HttpStatus.FORBIDDEN, "Invalid hospital setup token");
+        }
+        if (membershipRepository.existsByHospital_IdAndRole(hospital.getId(), MembershipRole.HOSPITAL_SUPER_ADMIN)) {
+            throw new HospitalApiException(HttpStatus.CONFLICT,
+                    "Initial Super Admin has already been created for this hospital");
+        }
+
+        String username = request.adminUsername().trim().toLowerCase(Locale.ROOT);
+        if (accounts.existsByUsername(username)
+                || registrations.existsByAdminUsernameIgnoreCaseAndStatus(username, HospitalStatus.PENDING)) {
+            throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
+        }
+
+        AuthAccount hospitalAdmin;
+        try {
+            hospitalAdmin = accounts.saveAndFlush(new AuthAccount(
+                    username,
+                    passwordEncoder.encode(request.adminPassword()),
+                    request.adminFullName().trim(),
+                    "HOSPITAL_SUPER_ADMIN",
+                    hospitalId));
+        } catch (org.springframework.dao.DataIntegrityViolationException duplicateAccountUsername) {
+            throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
+        }
+
+        memberships.provisionHospitalSuperAdmin(hospitalAdmin, hospital, hospitalAdmin.getId());
+        Instant now = Instant.now();
+        registration.completeInitialSuperAdminSetup(username, request.adminFullName().trim(), now);
+        registrations.save(registration);
+        auditEvents.save(new SecurityAuditEvent("HOSPITAL_SUPER_ADMIN_CREATED", hospitalAdmin.getId(), now));
+        return new SuperAdminProvisionedResponse(
+                registration.getId(),
+                registration.getStatus().name(),
+                Long.toString(hospitalId),
+                hospital.getName(),
+                username);
+    }
+
     @Transactional(readOnly = true)
     public List<HospitalRegistrationReviewResponse> pendingRegistrations(BearerTokenFilter.AuthPrincipal actor) {
         requirePlatformAdministrator(actor);
         Instant pendingCutoff = Instant.now().minus(pendingRegistrationTtl);
         return registrations.findAllByStatusAndSubmittedAtAfterOrderBySubmittedAtAsc(
                         HospitalStatus.PENDING, pendingCutoff).stream()
+                .filter(registration -> registration.getAdminPasswordHash() != null)
                 .map(this::toReviewResponse).toList();
     }
 
@@ -143,9 +246,15 @@ public class HospitalManagementService {
             throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
         }
 
-        long hospitalId = nextUniqueHospitalId();
         Hospital hospital = registration.getHospital();
-        hospital.approve(hospitalId);
+        long hospitalId = (hospital.getHospitalId() != null && isTwelveDigitHospitalId(hospital.getHospitalId()))
+                ? hospital.getHospitalId()
+                : nextUniqueHospitalId();
+        if (hospital.getHospitalId() == null) {
+            hospital.approve(hospitalId);
+        } else if (hospital.getStatus() == HospitalStatus.PENDING) {
+            hospital.approve(hospitalId);
+        }
         hospitals.saveAndFlush(hospital);
         AuthAccount hospitalAdmin = accounts.saveAndFlush(new AuthAccount(registration.getAdminUsername(),
                 registration.getAdminPasswordHash(), registration.getAdminFullName(), "HOSPITAL_SUPER_ADMIN", hospitalId));
@@ -313,7 +422,20 @@ public class HospitalManagementService {
     private HospitalProfileResponse toProfileResponse(Hospital hospital) {
         return new HospitalProfileResponse(Long.toString(hospital.getHospitalId()), hospital.getName(),
                 hospital.getCode(), hospital.getType(), hospital.getAddress(), hospital.getPhone(), hospital.getEmail(),
-                hospital.getTimeZone(), hospital.getId());
+                hospital.getTimeZone(), hospital.getId(), hospital.getStatus().name());
+    }
+
+    private static String sha256Hex(String raw) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static boolean constantTimeEquals(String a, String b) {
+        return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
     }
 
     private long nextUniqueHospitalId() {

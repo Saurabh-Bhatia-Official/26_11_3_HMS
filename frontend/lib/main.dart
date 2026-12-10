@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show SemanticsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hospital_management/app.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
@@ -25,4 +27,7 @@ Future<void> main() async {
       child: const HospitalApp(),
     ),
   );
+  if (kIsWeb && const bool.fromEnvironment('CARESYNC_E2E')) {
+    SemanticsBinding.instance.ensureSemantics();
+  }
 }

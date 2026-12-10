@@ -802,9 +802,8 @@ class _PharmacyDashboardScreenState
     }
 
     int selectedSupplierId = suppliers.isNotEmpty ? suppliers.first.id : 0;
-    String selectedSupplierName = suppliers.isNotEmpty
-        ? suppliers.first.name
-        : 'General Supplier';
+    String selectedSupplierName =
+        suppliers.isNotEmpty ? suppliers.first.name : 'General Supplier';
     int selectedMedId = medicines.first.id;
     final invoiceCtrl = TextEditingController();
     final batchCtrl = TextEditingController();
@@ -864,9 +863,10 @@ class _PharmacyDashboardScreenState
                                 setModalState(() {
                                   selectedSupplierId = v;
                                   selectedSupplierName = suppliers
-                                      .where((s) => s.id == v)
-                                      .map((s) => s.name)
-                                      .firstOrNull ?? 'General Supplier';
+                                          .where((s) => s.id == v)
+                                          .map((s) => s.name)
+                                          .firstOrNull ??
+                                      'General Supplier';
                                 });
                               }
                             },
@@ -1047,9 +1047,8 @@ class _PharmacyDashboardScreenState
                         quantity: qty,
                         purchasePricePaise: cost,
                         mrpPaise: mrp,
-                        supplierId: selectedSupplierId > 0
-                            ? selectedSupplierId
-                            : null,
+                        supplierId:
+                            selectedSupplierId > 0 ? selectedSupplierId : null,
                       );
                     } else {
                       await db.hmsDao.recordStockInward(po);
@@ -1085,7 +1084,7 @@ class _PharmacyDashboardScreenState
 
   // ── Stock Adjustment (Wastage / Audit) Dialog ──────────────────────────────
 
-  void _showStockAdjustmentDialog() {
+  Future<void> _showStockAdjustmentDialog() async {
     final medicines = ref.read(medicinesListProvider).value ?? [];
     if (medicines.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1094,10 +1093,26 @@ class _PharmacyDashboardScreenState
       return;
     }
 
+    List<MedicineBatchModel> batches;
+    try {
+      batches = await ref.read(allBatchesProvider.future);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not load stock batches: $error')),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+
     int selectedMedId = medicines.first.id;
+    final initialBatches =
+        batches.where((batch) => batch.medicineId == selectedMedId).toList();
+    int? selectedBatchId =
+        initialBatches.isEmpty ? null : initialBatches.first.id;
     String reason = 'Damaged / Broken in handling';
     final qtyCtrl = TextEditingController();
-    final batchCtrl = TextEditingController();
     final reasonNotesCtrl = TextEditingController();
 
     final reasons = [
@@ -1109,12 +1124,15 @@ class _PharmacyDashboardScreenState
       'Sample / Clinical Quality Audit',
     ];
 
-    showDialog(
+    await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) {
           final med = medicines.firstWhere((m) => m.id == selectedMedId,
               orElse: () => medicines.first);
+          final medicineBatches = batches
+              .where((batch) => batch.medicineId == selectedMedId)
+              .toList();
           final isDeduction = !reason.contains('Surplus');
 
           return AlertDialog(
@@ -1144,7 +1162,16 @@ class _PharmacyDashboardScreenState
                                   '${m.name} • Stock: ${m.stockQty} ${m.unit}s')))
                           .toList(),
                       onChanged: (id) {
-                        if (id != null) setModalState(() => selectedMedId = id);
+                        if (id != null) {
+                          setModalState(() {
+                            selectedMedId = id;
+                            final available = batches
+                                .where((batch) => batch.medicineId == id)
+                                .toList();
+                            selectedBatchId =
+                                available.isEmpty ? null : available.first.id;
+                          });
+                        }
                       },
                     ),
                     const Gap(12),
@@ -1167,11 +1194,28 @@ class _PharmacyDashboardScreenState
                     Row(
                       children: [
                         Expanded(
-                          child: TextFormField(
-                            controller: batchCtrl,
+                          child: DropdownButtonFormField<int>(
+                            initialValue: selectedBatchId,
+                            isExpanded: true,
                             decoration: const InputDecoration(
-                                labelText: 'Batch Number',
+                                labelText: 'Select Batch *',
                                 prefixIcon: Icon(Icons.tag)),
+                            hint: Text(medicineBatches.isEmpty
+                                ? 'No batches available'
+                                : 'Select a batch'),
+                            items: medicineBatches
+                                .map((batch) => DropdownMenuItem(
+                                      value: batch.id,
+                                      child: Text(
+                                        '${batch.batchNo} • ${batch.stockQty} units • Exp ${batch.expiryDate}',
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ))
+                                .toList(),
+                            onChanged: medicineBatches.isEmpty
+                                ? null
+                                : (id) =>
+                                    setModalState(() => selectedBatchId = id),
                           ),
                         ),
                         const Gap(12),
@@ -1225,41 +1269,39 @@ class _PharmacyDashboardScreenState
                       ? '$reason (${reasonNotesCtrl.text.trim()})'
                       : reason;
 
+                  final selectedBatch = selectedBatchId == null
+                      ? null
+                      : batches
+                          .where((batch) =>
+                              batch.id == selectedBatchId &&
+                              batch.medicineId == med.id)
+                          .firstOrNull;
                   final db = ref.read(appDatabaseProvider);
                   try {
+                    if (selectedBatch == null) {
+                      throw StateError('Select an available stock batch.');
+                    }
                     if (ref.read(sessionProvider).user?.isRemote ?? false) {
                       final repository = HmsRemoteRepository(
                         ref.read(backendApiClientProvider),
                       );
-                      final batchNo = batchCtrl.text.trim();
-                      if (batchNo.isEmpty) {
-                        throw StateError(
-                            'Select a batch before adjusting online stock.');
-                      }
-                      final batches = await repository.batches();
-                      final batch = batches.where((item) =>
-                          item.medicineId == med.id && item.batchNo == batchNo)
-                          .firstOrNull;
-                      if (batch == null) {
-                        throw StateError('The selected batch was not found.');
-                      }
                       await repository.adjustStock(
-                        batchId: batch.id,
+                        batchId: selectedBatch.id,
                         adjustmentQuantity: finalQty,
                         reason: fullReason,
                       );
                     } else {
                       await db.hmsDao.recordStockAdjustment(
                         medicineId: med.id,
+                        batchId: selectedBatch.id,
                         medicineName: med.name,
-                        batchNo: batchCtrl.text.trim(),
                         adjustmentQty: finalQty,
                         reason: fullReason,
                       );
                     }
                   } catch (error) {
                     if (ctx.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
+                      ScaffoldMessenger.of(ctx).showSnackBar(
                         SnackBar(content: Text('Adjustment failed: $error')),
                       );
                     }
@@ -1295,7 +1337,8 @@ class _PharmacyDashboardScreenState
   void _showSupplierDialog({SupplierModel? supplier}) {
     final isEditing = supplier != null;
     final nameCtrl = TextEditingController(text: supplier?.name ?? '');
-    final contactCtrl = TextEditingController(text: supplier?.contactPerson ?? '');
+    final contactCtrl =
+        TextEditingController(text: supplier?.contactPerson ?? '');
     final phoneCtrl = TextEditingController(text: supplier?.phone ?? '');
     final emailCtrl = TextEditingController(text: supplier?.email ?? '');
     final gstCtrl = TextEditingController(text: supplier?.gstNo ?? '');
@@ -1396,7 +1439,8 @@ class _PharmacyDashboardScreenState
               }
               final sup = SupplierModel(
                 id: supplier?.id ?? 0,
-                uuid: supplier?.uuid ?? 'sup-${DateTime.now().millisecondsSinceEpoch}',
+                uuid: supplier?.uuid ??
+                    'sup-${DateTime.now().millisecondsSinceEpoch}',
                 name: name,
                 contactPerson: contactCtrl.text.trim(),
                 phone: phone,
@@ -1405,14 +1449,21 @@ class _PharmacyDashboardScreenState
                 gstNo: gstCtrl.text.trim(),
               );
               try {
-                final isRemote = ref.read(sessionProvider).user?.isRemote ?? false;
+                final isRemote =
+                    ref.read(sessionProvider).user?.isRemote ?? false;
                 if (isRemote) {
                   await HmsRemoteRepository(ref.read(backendApiClientProvider))
                       .saveSupplier(sup);
                 } else if (isEditing) {
-                  await ref.read(appDatabaseProvider).hmsDao.updateSupplier(sup);
+                  await ref
+                      .read(appDatabaseProvider)
+                      .hmsDao
+                      .updateSupplier(sup);
                 } else {
-                  await ref.read(appDatabaseProvider).hmsDao.insertSupplier(sup);
+                  await ref
+                      .read(appDatabaseProvider)
+                      .hmsDao
+                      .insertSupplier(sup);
                 }
               } catch (error) {
                 if (mounted) {

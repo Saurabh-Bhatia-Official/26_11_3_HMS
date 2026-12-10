@@ -52,10 +52,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             : AppRoutes.onlineSessionLoading;
       }
       if (online.isAuthenticated) {
-        return state.matchedLocation == AppRoutes.onlineHospital ||
-                state.matchedLocation == AppRoutes.onlineClinical
-            ? null
+        final role =
+            online.user?.role.trim().toUpperCase().replaceAll(' ', '_');
+        final onlineLanding = const {'DOCTOR', 'RECEPTIONIST'}.contains(role)
+            ? AppRoutes.onlineClinical
             : AppRoutes.onlineHospital;
+        return state.matchedLocation == onlineLanding ? null : onlineLanding;
       }
       if (state.matchedLocation == AppRoutes.onlineHospital ||
           state.matchedLocation == AppRoutes.onlineClinical ||
@@ -72,6 +74,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       final goingToLogin = state.matchedLocation == AppRoutes.login ||
           state.matchedLocation == AppRoutes.register;
       final goingToLock = state.matchedLocation == AppRoutes.lock;
+      final user = session.user;
+      final roleLanding = user == null
+          ? AppRoutes.dashboard
+          : _roleLanding(
+              user.role, user.isRemote, ref.read(permissionCheckerProvider));
 
       // 1. Not authenticated → /login
       if (!session.isAuthenticated) {
@@ -85,25 +92,32 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 
       // 3. Authenticated + unlocked: don't let them linger on auth screens.
       if (goingToLogin || goingToLock) {
-        return AppRoutes.dashboard;
+        return goingToLock ? null : roleLanding;
       }
 
       // 4. Root redirect
       if (state.matchedLocation == AppRoutes.root) {
-        return AppRoutes.dashboard;
+        return roleLanding;
+      }
+
+      if (state.matchedLocation == AppRoutes.dashboard &&
+          roleLanding != AppRoutes.dashboard) {
+        return roleLanding;
       }
 
       // 5. Role-based module access check
-      final user = session.user;
       if (user != null) {
         final loc = state.matchedLocation;
         final module = _routeToModule(loc);
         if (module != null && module != Modules.dashboard) {
           final checker = ref.read(permissionCheckerProvider);
           // When permissions are loaded, ensure the user has access to this module
-          if (checker.canAccessModule(Modules.dashboard) &&
-              !checker.canAccessModule(module)) {
-            return AppRoutes.dashboard;
+          final moduleAllowed = user.isRemote
+              ? remoteRoleCanAccessModule(user.role, module)
+              : checker.canAccessModule(module);
+          if ((user.isRemote || checker.canAccessModule(Modules.dashboard)) &&
+              !moduleAllowed) {
+            return roleLanding;
           }
         }
       }
@@ -413,6 +427,24 @@ String? _routeToModule(String location) {
   if (location.startsWith('/hospitals')) return Modules.hospitals;
   if (location.startsWith('/dashboard')) return Modules.dashboard;
   return null;
+}
+
+String _roleLanding(String role, bool isRemote, PermissionChecker checker) {
+  final normalized = role.trim().toUpperCase().replaceAll(' ', '_');
+  final candidate = switch (normalized) {
+    'SUPER_ADMIN' => AppRoutes.hospitals,
+    'DOCTOR' || 'RECEPTIONIST' => AppRoutes.appointments,
+    'NURSE' => AppRoutes.ipd,
+    'ACCOUNTS' => AppRoutes.billing,
+    'PHARMACIST' => AppRoutes.pharmacy,
+    'LAB_TECHNICIAN' => AppRoutes.lab,
+    _ => AppRoutes.dashboard,
+  };
+  if (candidate == AppRoutes.dashboard || isRemote) return candidate;
+  final module = _routeToModule(candidate);
+  return module != null && checker.canAccessModule(module)
+      ? candidate
+      : AppRoutes.dashboard;
 }
 
 class _RouterNotifier extends ChangeNotifier {

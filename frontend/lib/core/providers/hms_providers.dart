@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
+import 'package:hospital_management/core/permissions/permission_service.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
 import 'package:hospital_management/data/remote/backend_api_client.dart';
@@ -57,6 +58,11 @@ final appointmentsListProvider =
 // ── OPD Visits Providers ────────────────────────────────────────────────────
 
 final opdQueueProvider = FutureProvider<List<OpdVisitModel>>((ref) async {
+  final user = ref.watch(sessionProvider).user;
+  if (user?.isRemote == true &&
+      !remoteRoleCanAccessModule(user!.role, Modules.opd)) {
+    return const [];
+  }
   final db = ref.watch(appDatabaseProvider);
   final local = await db.hmsDao.getAllOpdVisits();
   if (!_remoteEnabled(ref)) return local;
@@ -292,6 +298,11 @@ final medicinesListProvider = FutureProvider<List<MedicineModel>>((ref) async {
 
 final lowStockMedicinesProvider =
     FutureProvider<List<MedicineModel>>((ref) async {
+  final user = ref.watch(sessionProvider).user;
+  if (user?.isRemote == true &&
+      !remoteRoleCanAccessModule(user!.role, Modules.pharmacy)) {
+    return const [];
+  }
   final db = ref.watch(appDatabaseProvider);
   if (_remoteEnabled(ref)) {
     try {
@@ -306,6 +317,11 @@ final lowStockMedicinesProvider =
 
 final nearExpiryBatchesProvider =
     FutureProvider<List<MedicineBatchModel>>((ref) async {
+  final user = ref.watch(sessionProvider).user;
+  if (user?.isRemote == true &&
+      !remoteRoleCanAccessModule(user!.role, Modules.pharmacy)) {
+    return const [];
+  }
   final db = ref.watch(appDatabaseProvider);
   if (_remoteEnabled(ref)) {
     try {
@@ -413,6 +429,12 @@ final auditLogsProvider = FutureProvider<List<AuditLogModel>>((ref) async {
 
 final dashboardStatsProvider =
     FutureProvider<Map<String, dynamic>>((ref) async {
+  final user = ref.watch(sessionProvider).user;
+  if (user?.isRemote == true &&
+      !const {'ADMIN', 'HOSPITAL_ADMIN', 'HOSPITAL_SUPER_ADMIN'}
+          .contains(user!.role.trim().toUpperCase().replaceAll(' ', '_'))) {
+    return const {};
+  }
   final db = ref.watch(appDatabaseProvider);
   final today = DateTime.now().toIso8601String().substring(0, 10);
   final local = await db.hmsDao.getDashboardStats(targetDate: today);
@@ -451,6 +473,12 @@ final dashboardStatsProvider =
 // ── Reports Aggregates Provider ─────────────────────────────────────────────
 
 final reportsDataProvider = FutureProvider<Map<String, dynamic>>((ref) async {
+  final user = ref.watch(sessionProvider).user;
+  if (user?.isRemote == true &&
+      !const {'ADMIN', 'HOSPITAL_ADMIN', 'HOSPITAL_SUPER_ADMIN', 'ACCOUNTS'}
+          .contains(user!.role.trim().toUpperCase().replaceAll(' ', '_'))) {
+    return const {};
+  }
   final db = ref.watch(appDatabaseProvider);
   final now = DateTime.now();
   final firstOfMonth = DateTime(now.year, now.month, 1);

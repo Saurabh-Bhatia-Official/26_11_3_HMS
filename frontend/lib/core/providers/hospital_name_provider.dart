@@ -1,8 +1,10 @@
 // lib/core/providers/hospital_name_provider.dart
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
 
 /// Provides all hospital identity details from the `settings` table.
 final hospitalInfoProvider = FutureProvider<Map<String, String>>((ref) async {
@@ -60,8 +62,39 @@ class HospitalNameNotifier extends StateNotifier<String> {
   }
 }
 
-/// Provides all registered hospitals in CareSync (for Super Admin multi-hospital management).
+final remoteCurrentHospitalProvider =
+    FutureProvider<HospitalModel?>((ref) async {
+  final user = ref.watch(currentUserProvider);
+  if (user?.isHospitalScopedRemote != true || user?.backendRole == 'STAFF') {
+    return null;
+  }
+
+  final profile = await ref.watch(backendApiClientProvider).currentHospital();
+  final hospitalId =
+      profile['hospitalId']?.toString() ?? user?.publicHospitalId ?? '';
+  return HospitalModel(
+    id: 0,
+    uuid: profile['hospitalUuid']?.toString() ??
+        user?.hospitalUuid ??
+        'backend-${user?.id}',
+    name: profile['name']?.toString() ?? user?.hospitalName ?? 'Hospital',
+    code: profile['code']?.toString() ?? hospitalId,
+    type: profile['type']?.toString() ?? '',
+    address: profile['address']?.toString() ?? '',
+    phone: profile['phone']?.toString() ?? '',
+    email: profile['email']?.toString() ?? '',
+    status: profile['status']?.toString() ?? 'APPROVED',
+  );
+});
+
+/// Provides hospitals visible to the current session.
 final allHospitalsProvider = FutureProvider<List<HospitalModel>>((ref) async {
+  final user = ref.watch(currentUserProvider);
+  if (user?.isHospitalScopedRemote == true && user?.backendRole != 'STAFF') {
+    final hospital = await ref.watch(remoteCurrentHospitalProvider.future);
+    return hospital == null ? const [] : [hospital];
+  }
+
   final db = ref.watch(appDatabaseProvider);
   return db.hmsDao.getAllHospitals();
 });

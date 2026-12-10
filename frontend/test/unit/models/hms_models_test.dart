@@ -153,7 +153,7 @@ void main() {
         spo2: '99',
         weight: '72',
         height: '172',
-        medications: const [
+        medications: [
           {'name': 'Tab. Aspirin 75mg', 'dose': '1 Tab', 'frequency': 'OD'}
         ],
       );
@@ -195,10 +195,10 @@ void main() {
         diagnosis: 'Acute Gastroenteritis',
         status: 'Admitted',
         depositPaise: 1000000,
-        notes: const [
+        notes: [
           {'time': '08:00', 'note': 'Patient comfortable, hydration maintained'}
         ],
-        medications: const [
+        medications: [
           {'medicine': 'IV DNS 500ml', 'frequency': 'TDS'}
         ],
       );
@@ -239,7 +239,7 @@ void main() {
         priority: 'Routine',
         status: 'Resulted',
         orderedAt: '2026-10-31 08:30',
-        parameters: const [
+        parameters: [
           {'name': 'Hemoglobin', 'value': '14.2', 'unit': 'g/dL', 'ref': '13.0 - 17.0'}
         ],
       );
@@ -339,7 +339,7 @@ void main() {
         paymentMode: 'Cash',
         status: 'Paid',
         dateTime: '2026-10-31 10:00',
-        items: const [
+        items: [
           {'name': 'Doctor Consultation', 'qty': 1, 'rate': 500, 'total': 500}
         ],
       );
@@ -376,7 +376,7 @@ void main() {
         patientName: 'Ramesh Kumar',
         uhid: 'UHID-000001',
         prescribedAt: '2026-10-31 10:00',
-        items: const [
+        items: [
           PrescriptionItemModel(
             id: 1,
             uuid: 'rxi-1',

@@ -260,6 +260,73 @@ class MembershipControllerTests {
                 .andExpect(jsonPath("$.role").value("RECEPTIONIST"));
     }
 
+    @Test
+    void hospitalAdministratorCreatesHashedAccountAndActiveMembershipWithAudit() throws Exception {
+        mvc.perform(post("/api/v1/memberships/accounts")
+                        .header("Authorization", bearer(hospitalAdminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"new.doctor@example.test\","
+                                + "\"password\":\"A-Strong-Password-49!\","
+                                + "\"fullName\":\"New Doctor\",\"role\":\"DOCTOR\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.username").value("new.doctor@example.test"))
+                .andExpect(jsonPath("$.role").value("DOCTOR"))
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.password").doesNotExist());
+
+        AuthAccount account = accounts.findByUsername("new.doctor@example.test").orElseThrow();
+        assertEquals(HOSPITAL_ID, account.getHospitalId());
+        assertTrue(passwordEncoder.matches("A-Strong-Password-49!", account.getPasswordHash()));
+        HospitalMembership membership = memberships.findByAccount_Id(account.getId()).orElseThrow();
+        assertEquals(hospital.getId(), membership.getHospital().getId());
+        assertEquals(MembershipRole.DOCTOR, membership.getRole());
+        assertTrue(membershipAuditEvents.findAll().stream().anyMatch(event ->
+                event.getEventType().equals("ACCOUNT_PROVISIONED")
+                        && event.getActorAccountId().equals(hospitalAdmin.getId())));
+        assertTrue(securityAuditEvents.findAll().stream().anyMatch(event ->
+                event.getEventType().equals("HOSPITAL_ACCOUNT_PROVISIONED")
+                        && event.getAccountId().equals(hospitalAdmin.getId())));
+    }
+
+    @Test
+    void accountProvisioningRequiresHospitalAdministratorAndEnforcesGrantPolicy() throws Exception {
+        mvc.perform(post("/api/v1/memberships/accounts").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"anonymous\",\"password\":\"StrongPassword9!\","
+                                + "\"fullName\":\"Anonymous\",\"role\":\"NURSE\"}"))
+                .andExpect(status().isUnauthorized());
+
+        AuthAccount admin = createAccount("membership-provision-admin", "ADMIN", HOSPITAL_ID);
+        memberships.saveAndFlush(new HospitalMembership(UUID.randomUUID(), admin, hospital,
+                MembershipRole.ADMIN, Instant.now()));
+        String adminToken = login(admin.getUsername(), HOSPITAL_ID).accessToken();
+        mvc.perform(post("/api/v1/memberships/accounts")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"denied@example.test\",\"password\":\"StrongPassword9!\","
+                                + "\"fullName\":\"Denied\",\"role\":\"NURSE\"}"))
+                .andExpect(status().isForbidden());
+
+        AuthAccount hospitalAdminRole = createAccount("membership-provision-hadmin", "HOSPITAL_ADMIN", HOSPITAL_ID);
+        memberships.saveAndFlush(new HospitalMembership(UUID.randomUUID(), hospitalAdminRole, hospital,
+                MembershipRole.HOSPITAL_ADMIN, Instant.now()));
+        String hospitalAdminRoleToken = login(hospitalAdminRole.getUsername(), HOSPITAL_ID).accessToken();
+        mvc.perform(post("/api/v1/memberships/accounts")
+                        .header("Authorization", bearer(hospitalAdminRoleToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"peer-admin@example.test\",\"password\":\"StrongPassword9!\","
+                                + "\"fullName\":\"Peer Admin\",\"role\":\"HOSPITAL_ADMIN\"}"))
+                .andExpect(status().isForbidden());
+        assertTrue(accounts.findByUsername("peer-admin@example.test").isEmpty());
+
+        mvc.perform(post("/api/v1/memberships/accounts")
+                        .header("Authorization", bearer(hospitalAdminRoleToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"legacy-admin@example.test\",\"password\":\"StrongPassword9!\","
+                                + "\"fullName\":\"Legacy Admin\",\"role\":\"ADMIN\"}"))
+                .andExpect(status().isForbidden());
+        assertTrue(accounts.findByUsername("legacy-admin@example.test").isEmpty());
+    }
+
     private org.springframework.test.web.servlet.ResultActions grant(AuthAccount account, String role) throws Exception {
         return mvc.perform(post("/api/v1/memberships").header("Authorization", bearer(hospitalAdminToken))
                 .contentType(MediaType.APPLICATION_JSON)

@@ -916,20 +916,21 @@ class HmsDao {
     final filter = hospitalId != null
         ? '''
         WHERE LOWER(TRIM(username)) = '$lower'
-        AND (hospital_id = $hospitalId OR (hospital_id IS NULL AND LOWER(role) LIKE '%super%'))
+        AND (hospital_id = $hospitalId OR (hospital_id IS NULL AND REPLACE(UPPER(TRIM(role)), ' ', '_') = 'SUPER_ADMIN'))
         AND is_deleted = 0
         ORDER BY CASE WHEN hospital_id = $hospitalId THEN 0 ELSE 1 END, id ASC
       '''
         : '''
         WHERE LOWER(TRIM(username)) = '$lower'
         AND is_deleted = 0
-        ORDER BY CASE WHEN hospital_id IS NULL THEN 0 ELSE 1 END, id ASC
+        ORDER BY id ASC
       ''';
 
-    final rows =
-        await db.customSelect('SELECT * FROM app_users $filter LIMIT 1').get();
+    final rows = await db
+        .customSelect('SELECT * FROM app_users $filter LIMIT 2')
+        .get();
 
-    if (rows.isEmpty) return null;
+    if (rows.isEmpty || (hospitalId == null && rows.length != 1)) return null;
 
     final row = Map<String, dynamic>.from(rows.first.data);
 
@@ -2042,8 +2043,8 @@ class HmsDao {
 
   Future<void> recordStockAdjustment({
     required int medicineId,
+    required int batchId,
     required String medicineName,
-    required String batchNo,
     required int adjustmentQty,
     required String reason,
     String adjustedBy = 'Pharmacist',
@@ -2053,66 +2054,60 @@ class HmsDao {
     }
     final now = DateTime.now().toIso8601String();
     await db.transaction(() async {
-    final medicineRows = await db.customSelect(
-      'SELECT stock_qty FROM medicines WHERE id = $medicineId LIMIT 1',
-    ).get();
-    if (medicineRows.isEmpty) throw StateError('The selected medicine no longer exists.');
-    final medicineQty = medicineRows.first.data['stock_qty'] as int? ?? 0;
-    if (adjustmentQty < 0 && adjustmentQty.abs() > medicineQty) {
-      throw StateError('Adjustment exceeds the recorded medicine stock.');
-    }
-    if (batchNo.isNotEmpty && batchNo != 'All Batches') {
-      final allMedBatches = await db.customSelect(
-        'SELECT batch_no, stock_qty FROM medicine_batches WHERE medicine_id = $medicineId',
+      final medicineRows = await db.customSelect(
+        'SELECT stock_qty FROM medicines WHERE id = $medicineId LIMIT 1',
       ).get();
-      if (allMedBatches.isNotEmpty) {
-        final batchRows = allMedBatches
-            .where((row) =>
-                (row.data['batch_no']?.toString() ?? '') == batchNo)
-            .toList();
-        if (batchRows.isEmpty) {
-          throw StateError('The selected stock batch was not found.');
-        }
-        final batchQty = batchRows.first.data['stock_qty'] as int? ?? 0;
-        if (adjustmentQty < 0 && adjustmentQty.abs() > batchQty) {
-          throw StateError('Adjustment exceeds the recorded batch stock.');
-        }
+      if (medicineRows.isEmpty) {
+        throw StateError('The selected medicine no longer exists.');
       }
-    }
-    await db.customStatement('''
-      INSERT INTO stock_adjustments (medicine_id, medicine_name, batch_no, adjustment_qty, reason, adjusted_by, adjusted_at)
-      VALUES ($medicineId, '${_esc(medicineName)}', '${_esc(batchNo)}', $adjustmentQty, '${_esc(reason)}', '${_esc(adjustedBy)}', '$now')
-    ''');
+      final medicineQty = medicineRows.first.data['stock_qty'] as int? ?? 0;
+      if (adjustmentQty < 0 && adjustmentQty.abs() > medicineQty) {
+        throw StateError('Adjustment exceeds the recorded medicine stock.');
+      }
 
-    // Update medicines table
-    if (adjustmentQty < 0) {
-      await db.customStatement('''
-        UPDATE medicines SET stock_qty = MAX(0, stock_qty - ${adjustmentQty.abs()}), updated_at = '$now' WHERE id = $medicineId
-      ''');
-    } else {
-      await db.customStatement('''
-        UPDATE medicines SET stock_qty = stock_qty + $adjustmentQty, updated_at = '$now' WHERE id = $medicineId
-      ''');
-    }
+      final batchRows = await db.customSelect(
+        'SELECT batch_no, stock_qty FROM medicine_batches '
+        'WHERE id = $batchId AND medicine_id = $medicineId LIMIT 1',
+      ).get();
+      if (batchRows.isEmpty) {
+        throw StateError('The selected stock batch was not found.');
+      }
+      final batchNo = batchRows.first.data['batch_no'] as String? ?? '';
+      final batchQty = batchRows.first.data['stock_qty'] as int? ?? 0;
+      if (adjustmentQty < 0 && adjustmentQty.abs() > batchQty) {
+        throw StateError('Adjustment exceeds the recorded batch stock.');
+      }
 
-    // Update batch if provided
-    if (batchNo.isNotEmpty && batchNo != 'All Batches') {
+      await db.customStatement('''
+        INSERT INTO stock_adjustments (medicine_id, medicine_name, batch_no, adjustment_qty, reason, adjusted_by, adjusted_at)
+        VALUES ($medicineId, '${_esc(medicineName)}', '${_esc(batchNo)}', $adjustmentQty, '${_esc(reason)}', '${_esc(adjustedBy)}', '$now')
+      ''');
+
       if (adjustmentQty < 0) {
         await db.customStatement('''
-          UPDATE medicine_batches SET stock_qty = MAX(0, stock_qty - ${adjustmentQty.abs()}) WHERE medicine_id = $medicineId AND batch_no = '${_esc(batchNo)}'
+          UPDATE medicines SET stock_qty = MAX(0, stock_qty - ${adjustmentQty.abs()}), updated_at = '$now' WHERE id = $medicineId
         ''');
       } else {
         await db.customStatement('''
-          UPDATE medicine_batches SET stock_qty = stock_qty + $adjustmentQty WHERE medicine_id = $medicineId AND batch_no = '${_esc(batchNo)}'
+          UPDATE medicines SET stock_qty = stock_qty + $adjustmentQty, updated_at = '$now' WHERE id = $medicineId
         ''');
       }
-    }
 
-    await insertAuditLog(
-        'pharmacy',
-        'ADJUSTMENT',
-        'Stock Adjustment #$medicineName',
-        'Adjusted $adjustmentQty units of $medicineName (Batch: $batchNo). Reason: $reason');
+      if (adjustmentQty < 0) {
+        await db.customStatement('''
+          UPDATE medicine_batches SET stock_qty = MAX(0, stock_qty - ${adjustmentQty.abs()}) WHERE id = $batchId AND medicine_id = $medicineId
+        ''');
+      } else {
+        await db.customStatement('''
+          UPDATE medicine_batches SET stock_qty = stock_qty + $adjustmentQty WHERE id = $batchId AND medicine_id = $medicineId
+        ''');
+      }
+
+      await insertAuditLog(
+          'pharmacy',
+          'ADJUSTMENT',
+          'Stock Adjustment #$medicineName',
+          'Adjusted $adjustmentQty units of $medicineName (Batch: $batchNo). Reason: $reason');
     });
   }
 

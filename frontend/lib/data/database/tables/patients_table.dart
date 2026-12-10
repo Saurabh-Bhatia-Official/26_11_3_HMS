@@ -56,7 +56,6 @@ class Patients extends Table {
 
   BoolColumn get isDeleted => boolean().withDefault(const Constant(false))();
 
-  @override
   List<Index> get indexes => [
         Index('idx_patients_uhid', 'uhid'),
         Index('idx_patients_phone', 'phone'),

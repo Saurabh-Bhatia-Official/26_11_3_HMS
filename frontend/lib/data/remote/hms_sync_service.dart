@@ -36,7 +36,8 @@ class SyncStatusInfo {
 }
 
 class HmsSyncService {
-  HmsSyncService(this._database, this._api, {this.isAuthenticated = false, this.isHospitalScoped = false});
+  HmsSyncService(this._database, this._api,
+      {this.isAuthenticated = false, this.isHospitalScoped = false});
 
   static bool _isSyncing = false;
 
@@ -246,6 +247,7 @@ class HmsSyncService {
   }
 
   Future<void> retryFailedOperations() async {
+    if (!_api.isConfigured || !isAuthenticated || !isHospitalScoped) return;
     await _database.hmsDao.retryAllFailedSyncOperations();
     await syncPending();
   }
@@ -410,7 +412,8 @@ final hmsSyncServiceProvider = Provider<HmsSyncService>((ref) {
     ref.watch(appDatabaseProvider),
     ref.watch(backendApiClientProvider),
     isAuthenticated: session.isAuthenticated && (user?.isRemote ?? false),
-    isHospitalScoped: user?.isHospitalScopedRemote ?? false,
+    isHospitalScoped:
+        (user?.isHospitalScopedRemote ?? false) && user?.backendRole != 'STAFF',
   );
 });
 

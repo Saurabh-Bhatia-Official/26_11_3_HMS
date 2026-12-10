@@ -728,6 +728,114 @@ class HospitalManagementControllerTests {
         assertNotNull(registrations.findById(UUID.fromString(pendingId)).orElseThrow());
     }
 
+    @Test
+    void twoStepRegistrationGeneratesTwelveDigitIdAndProvisionsSoleSuperAdmin() throws Exception {
+        String step1Body = mvc.perform(post("/api/v1/hospital-registrations/hospital")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Sunrise Care\",\"code\":\"SUN-1\",\"type\":\"General Hospital\",\"address\":\"10 Main Rd\",\"email\":\"ops@sunrise.test\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.hospitalId").value(org.hamcrest.Matchers.matchesPattern("[0-9]{12}")))
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.setupToken").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+
+        var step1Json = new tools.jackson.databind.ObjectMapper().readTree(step1Body);
+        String hospitalId = step1Json.path("hospitalId").asText();
+        String setupToken = step1Json.path("setupToken").asText();
+        Hospital persisted = hospitals.findByHospitalIdAndStatus(Long.parseLong(hospitalId), HospitalStatus.APPROVED)
+                .orElseThrow();
+
+        // Unauthorized claim with wrong setup token is rejected
+        mvc.perform(post("/api/v1/hospital-registrations/{hospitalId}/super-admin", hospitalId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"setupToken":"wrong-token","adminUsername":"hijacker","adminPassword":"StrongPassword12!","adminFullName":"Hijacker"}
+                                """))
+                .andExpect(status().isForbidden());
+        assertTrue(accounts.findByUsername("hijacker").isEmpty());
+
+        // Valid initial Super Admin creation associates admin with hospital UUID and ID
+        mvc.perform(post("/api/v1/hospital-registrations/{hospitalId}/super-admin", hospitalId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"setupToken":"%s","adminUsername":"sunrise-admin","adminPassword":"StrongPassword12!","adminFullName":"Dr. Sunrise"}
+                                """.formatted(setupToken)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.hospitalId").value(hospitalId))
+                .andExpect(jsonPath("$.adminUsername").value("sunrise-admin"));
+
+        AuthAccount admin = accounts.findByUsername("sunrise-admin").orElseThrow();
+        assertEquals("HOSPITAL_SUPER_ADMIN", admin.getRole());
+        assertEquals(persisted.getHospitalId(), admin.getHospitalId());
+        var membership = memberships.findByAccount_Id(admin.getId()).orElseThrow();
+        assertEquals(persisted.getId(), membership.getHospital().getId());
+        assertEquals(MembershipRole.HOSPITAL_SUPER_ADMIN, membership.getRole());
+
+        // Duplicate initial Super Admin creation is rejected
+        mvc.perform(post("/api/v1/hospital-registrations/{hospitalId}/super-admin", hospitalId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"setupToken":"%s","adminUsername":"second-admin","adminPassword":"StrongPassword12!","adminFullName":"Second Admin"}
+                                """.formatted(setupToken)))
+                .andExpect(status().isConflict());
+        assertTrue(accounts.findByUsername("second-admin").isEmpty());
+
+        // Super Admin logs in with 12-digit Hospital ID and profile update preserves Hospital ID
+        String loginRes = mvc.perform(post("/api/auth/hospital-id-login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"hospitalId":"%s","username":"sunrise-admin","password":"StrongPassword12!","loginType":"SUPER_ADMIN"}
+                                """.formatted(hospitalId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.user.hospitalId").value(Long.parseLong(hospitalId)))
+                .andReturn().getResponse().getContentAsString();
+        String token = new tools.jackson.databind.ObjectMapper().readTree(loginRes).path("accessToken").asText();
+
+        mvc.perform(patch("/api/v1/hospitals/me")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Sunrise Care Updated\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hospitalId").value(hospitalId))
+                .andExpect(jsonPath("$.name").value("Sunrise Care Updated"))
+                .andExpect(jsonPath("$.status").value("APPROVED"));
+    }
+
+    @Test
+    void concurrentTwoStepHospitalRegistrationsProduceUniqueTwelveDigitIds() throws Exception {
+        int count = 4;
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(count);
+        try {
+            java.util.List<Future<String>> futures = new java.util.ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                final int idx = i;
+                futures.add(executor.submit(() -> {
+                    if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("Not started");
+                    String body = mvc.perform(post("/api/v1/hospital-registrations/hospital")
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("""
+                                            {"name":"Concurrent %d","code":"C-%d","type":"Clinic"}
+                                            """.formatted(idx, idx)))
+                            .andExpect(status().isCreated())
+                            .andReturn().getResponse().getContentAsString();
+                    return new tools.jackson.databind.ObjectMapper().readTree(body).path("hospitalId").asText();
+                }));
+            }
+            start.countDown();
+            java.util.Set<String> ids = new java.util.HashSet<>();
+            for (Future<String> future : futures) {
+                String id = future.get(30, TimeUnit.SECONDS);
+                assertTrue(id.matches("[0-9]{12}"));
+                ids.add(id);
+            }
+            assertEquals(count, ids.size());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
     private String createLegacyPendingRegistration(String username, String password) {
         Instant now = Instant.now();
         String suffix = UUID.randomUUID().toString();

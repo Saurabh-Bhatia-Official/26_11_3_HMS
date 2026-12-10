@@ -64,7 +64,7 @@ Business records carry a `hospital_id`, and repository lookups include the authe
 
 ## HTTP and management controls
 
-- CORS reads exact comma-separated HTTP(S) origins from `CARESYNC_CORS_ALLOWED_ORIGINS`. It rejects `*`, allows only configured origins, and does not allow credentials. An empty setting disables cross-origin browser access. Configure each environment separately.
+- CORS reads exact comma-separated HTTP(S) origins from `CARESYNC_CORS_ALLOWED_ORIGINS`, rejects `*`, and does not allow credentials. Only the `local` profile additionally allows `http://localhost` and `http://127.0.0.1` on any port for Flutter's dynamic development-server port; other profiles allow only explicitly configured origins. An empty setting disables cross-origin browser access outside that local-profile exception.
 - Spring Security adds frame, content-type, content-security, referrer, and permissions policy headers. TLS/HSTS must be configured at the trusted HTTPS gateway; the backend does not claim to enforce public HTTPS.
 - Request headers and Tomcat form/multipart payloads are bounded by application properties. These settings do not impose a complete JSON body limit; configure a JSON request-size limit at the gateway.
 - Only the Actuator health endpoint is exposed. Health details are hidden. The legacy H2 console is disabled.

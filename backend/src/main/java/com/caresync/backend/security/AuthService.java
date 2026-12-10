@@ -14,7 +14,9 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.caresync.backend.hospital.entity.HospitalStatus;
 import com.caresync.backend.hospital.repository.HospitalRepository;
+import com.caresync.backend.membership.entity.MembershipRole;
 import com.caresync.backend.membership.service.MembershipService;
 import com.caresync.backend.tenant.TenantContext;
 
@@ -63,6 +65,77 @@ public class AuthService {
     public Optional<AuthDtos.TokenResponse> hospitalLogin(AuthDtos.HospitalLoginRequest request) {
         // A legacy hospitalId request property is accepted by the DTO but never selects or authorizes a tenant.
         return authenticateLogin(request.username(), request.password(), true);
+    }
+
+    /** Strict hospital-ID-validated login for Super Admin and Normal User login flows. */
+    @Transactional
+    public Optional<AuthDtos.TokenResponse> hospitalIdLogin(AuthDtos.HospitalIdLoginRequest request) {
+        String trimmedHospitalId = request.hospitalId() == null ? "" : request.hospitalId().trim();
+        Long expectedHospitalId = trimmedHospitalId.isEmpty() ? null : Long.parseLong(trimmedHospitalId);
+        boolean superAdminMode = request.isSuperAdminLogin();
+
+        String username = request.username().trim().toLowerCase();
+        AuthAccount account = accounts.findByUsernameForUpdate(username).orElse(null);
+        Instant now = Instant.now();
+        if (account == null) {
+            passwordEncoder.matches(request.password(), timingHash);
+            audit(LOGIN_FAILED, null, now);
+            return Optional.empty();
+        }
+        account.resetExpiredLockout(now);
+        if (!account.isActive() || !account.hasValidHospitalScope() || !SecurityRole.supports(account.getRole())
+                || (account.getLockedUntil() != null && account.getLockedUntil().isAfter(now))) {
+            passwordEncoder.matches(request.password(), timingHash);
+            audit(LOGIN_FAILED, account.getId(), now);
+            return Optional.empty();
+        }
+        if (!passwordEncoder.matches(request.password(), account.getPasswordHash())) {
+            account.recordFailure(now);
+            audit(LOGIN_FAILED, account.getId(), now);
+            if (account.getFailedLoginAttempts() == 5) audit(ACCOUNT_LOCKED, account.getId(), now);
+            return Optional.empty();
+        }
+
+        if (expectedHospitalId != null
+                && hospitals.findByHospitalIdAndStatus(expectedHospitalId, HospitalStatus.APPROVED).isEmpty()) {
+            audit(LOGIN_FAILED, account.getId(), now);
+            return Optional.empty();
+        }
+
+        TenantContext resolvedTenant = null;
+        if ("SUPER_ADMIN".equals(account.getRole())) {
+            if (!superAdminMode || expectedHospitalId != null || account.getHospitalId() != null) {
+                audit(LOGIN_FAILED, account.getId(), now);
+                return Optional.empty();
+            }
+        } else {
+            resolvedTenant = memberships.resolveActiveContext(account.getId()).orElse(null);
+            if (resolvedTenant == null) {
+                audit(LOGIN_FAILED, account.getId(), now);
+                return Optional.empty();
+            }
+            if (expectedHospitalId != null && resolvedTenant.hospitalId() != expectedHospitalId) {
+                audit(LOGIN_FAILED, account.getId(), now);
+                return Optional.empty();
+            }
+            if (superAdminMode
+                    && resolvedTenant.membershipRole() != MembershipRole.HOSPITAL_SUPER_ADMIN
+                    && resolvedTenant.membershipRole() != MembershipRole.HOSPITAL_ADMIN
+                    && resolvedTenant.membershipRole() != MembershipRole.ADMIN) {
+                audit(LOGIN_FAILED, account.getId(), now);
+                return Optional.empty();
+            }
+        }
+        if (!memberships.allowsAuthenticationOrRefresh(account)) {
+            audit(LOGIN_FAILED, account.getId(), now);
+            return Optional.empty();
+        }
+        account.recordSuccess();
+        audit(LOGIN_SUCCESS, account.getId(), now);
+        String familyId = UUID.randomUUID().toString();
+        return Optional.of(resolvedTenant == null
+                ? issuePair(account, account.getHospitalId(), familyId)
+                : issuePair(account, resolvedTenant, familyId));
     }
 
     private Optional<AuthDtos.TokenResponse> authenticateLogin(String rawUsername, String rawPassword,

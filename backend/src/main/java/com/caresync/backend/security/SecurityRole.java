@@ -24,6 +24,10 @@ public enum SecurityRole {
     private static final String[] AUTHORITIES = Arrays.stream(values())
             .map(SecurityRole::authority)
             .toArray(String[]::new);
+    private static final String[] OPERATIONAL_AUTHORITIES = Arrays.stream(values())
+            .filter(role -> role != STAFF && role != SUPER_ADMIN)
+            .map(SecurityRole::authority)
+            .toArray(String[]::new);
 
     public String authority() {
         return "ROLE_" + name();
@@ -35,5 +39,10 @@ public enum SecurityRole {
 
     public static String[] allAuthorities() {
         return AUTHORITIES.clone();
+    }
+
+    /** Roles with an explicitly assigned operational API permission policy. */
+    public static String[] operationalAuthorities() {
+        return OPERATIONAL_AUTHORITIES.clone();
     }
 }

@@ -55,6 +55,10 @@ public class HospitalRegistration {
     @Column(name = "reviewed_by_account_id")
     private Long reviewedByAccountId;
 
+    /** SHA-256 hash of one-time setup token for two-step initial Super Admin creation. */
+    @Column(name = "setup_token_hash", length = 64)
+    private String setupTokenHash;
+
     protected HospitalRegistration() {}
 
     public HospitalRegistration(UUID id, Hospital hospital, String adminUsername, String adminFullName,
@@ -78,6 +82,38 @@ public class HospitalRegistration {
     public Instant getSubmittedAt() { return submittedAt; }
     public Instant getReviewedAt() { return reviewedAt; }
     public Long getReviewedByAccountId() { return reviewedByAccountId; }
+    public String getSetupTokenHash() { return setupTokenHash; }
+
+    /** Creates a Step 1 registration awaiting initial Super Admin provisioning via one-time setup token. */
+    public static HospitalRegistration awaitingInitialSuperAdmin(UUID id, Hospital hospital,
+                                                                   String setupTokenHash, Instant submittedAt) {
+        HospitalRegistration registration = new HospitalRegistration();
+        registration.id = id;
+        registration.hospital = hospital;
+        registration.adminUsername = "__pending__:" + id.toString().substring(0, 8);
+        registration.adminUsernameReservation = null;
+        registration.adminFullName = "Pending Super Admin";
+        registration.adminPasswordHash = null;
+        registration.setupTokenHash = setupTokenHash;
+        registration.status = HospitalStatus.PENDING;
+        registration.submittedAt = submittedAt;
+        return registration;
+    }
+
+    /** Completes Step 2 two-step provisioning once the sole initial Hospital Super Admin is created. */
+    public void completeInitialSuperAdminSetup(String adminUsername, String adminFullName, Instant now) {
+        if (status != HospitalStatus.PENDING || setupTokenHash == null) {
+            throw new IllegalStateException("Hospital registration is not awaiting initial Super Admin setup");
+        }
+        this.adminUsername = adminUsername;
+        this.adminUsernameReservation = null;
+        this.adminFullName = adminFullName;
+        this.adminPasswordHash = null;
+        this.setupTokenHash = null;
+        this.status = HospitalStatus.APPROVED;
+        this.reviewedByAccountId = null;
+        this.reviewedAt = now;
+    }
 
     public void approve(long reviewerAccountId, Instant now) {
         if (status != HospitalStatus.PENDING) throw new IllegalStateException("Only pending registrations can be approved");
@@ -115,6 +151,11 @@ public class HospitalRegistration {
         reviewedAt = now;
         adminPasswordHash = null;
         adminUsernameReservation = null;
-        hospital.reject();
+        setupTokenHash = null;
+        if (hospital.getStatus() == HospitalStatus.PENDING) {
+            hospital.reject();
+        } else if (hospital.getStatus() == HospitalStatus.APPROVED) {
+            hospital.suspend();
+        }
     }
 }

@@ -108,13 +108,11 @@ class HospitalApiClient {
   }) async {
     final response = await _client
         .post(
-          _uri('/api/auth/hospital-login'),
+          _uri('/api/auth/login'),
           headers: const {'Content-Type': 'application/json'},
           body: jsonEncode({
             'username': username,
             'password': password,
-            if (hospitalId != null && hospitalId.trim().isNotEmpty)
-              'hospitalId': hospitalId.trim(),
           }),
         )
         .timeout(const Duration(seconds: 20));

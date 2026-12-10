@@ -7,7 +7,7 @@ import 'package:hospital_management/data/remote/hospital_api_client.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
-const _hospitalId = '123456789012';
+const _hospitalUuid = '687b9939-963a-4ee0-9f0d-e4bc6b7bb7c2';
 
 void main() {
   test('does not publish restored session state after notifier disposal',
@@ -45,7 +45,6 @@ void main() {
 
     expect(
         await firstRun.login(
-          hospitalId: _hospitalId,
           username: 'hospital-admin',
           password: 'NeverStoreThisPassword9!',
         ),
@@ -61,7 +60,7 @@ void main() {
         OnlineHospitalSessionNotifier(api, tokenStore, autoRestore: false);
     await afterRestart.restore();
     expect(afterRestart.state.isAuthenticated, isTrue);
-    expect(afterRestart.state.hospital?.hospitalId, _hospitalId);
+    expect(afterRestart.state.hospital?.hospitalUuid, _hospitalUuid);
     afterRestart.dispose();
     api.close();
   });
@@ -71,8 +70,9 @@ void main() {
     final tokenStore = _MemoryTokenStore();
     final api = HospitalApiClient(
       client: MockClient((request) async {
-        if (request.url.path == '/api/auth/hospital-login')
+        if (request.url.path == '/api/auth/login') {
           return _tokenResponse('access-old', 'refresh-old');
+        }
         if (request.url.path == '/api/auth/me' &&
             request.headers['Authorization'] == 'Bearer access-old') {
           return http.Response('{"error":"Unauthorized"}', 401);
@@ -93,7 +93,6 @@ void main() {
 
     expect(
         await notifier.login(
-          hospitalId: _hospitalId,
           username: 'hospital-admin',
           password: 'NeverStoreThisPassword9!',
         ),
@@ -111,8 +110,9 @@ void main() {
       ..values['caresync.online.refresh_token'] = 'revoked-refresh';
     final api = HospitalApiClient(
       client: MockClient((request) async {
-        if (request.url.path == '/api/auth/me')
+        if (request.url.path == '/api/auth/me') {
           return http.Response('{"error":"Unauthorized"}', 401);
+        }
         if (request.url.path == '/api/auth/refresh' ||
             request.url.path == '/api/auth/logout') {
           return http.Response(
@@ -146,22 +146,23 @@ http.Response _sessionResponse(http.Request request,
           'username': 'hospital-admin',
           'fullName': 'Hospital Admin',
           'role': 'HOSPITAL_SUPER_ADMIN',
-          'hospitalId': _hospitalId,
+          'hospitalUuid': _hospitalUuid,
         }),
         200);
   }
   if (request.url.path == '/api/v1/hospitals/me') {
     return http.Response(
         jsonEncode({
-          'hospitalId': _hospitalId,
+          'hospitalUuid': _hospitalUuid,
           'name': 'North Clinic',
           'code': 'NC-1',
           'type': 'Clinic',
         }),
         200);
   }
-  if (request.url.path == '/api/auth/hospital-login')
+  if (request.url.path == '/api/auth/login') {
     return _tokenResponse(accessToken, 'refresh-one');
+  }
   if (request.url.path == '/api/auth/logout') return http.Response('', 204);
   return http.Response('{"error":"unexpected request"}', 404);
 }
@@ -178,7 +179,7 @@ http.Response _tokenResponse(String accessToken, String refreshToken) =>
             'username': 'hospital-admin',
             'fullName': 'Hospital Admin',
             'role': 'HOSPITAL_SUPER_ADMIN',
-            'hospitalId': _hospitalId,
+            'hospitalUuid': _hospitalUuid,
           },
         }),
         200);

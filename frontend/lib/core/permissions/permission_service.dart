@@ -50,6 +50,80 @@ abstract class AppActions {
 /// `{ module → Set<action> }`
 typedef PermissionMap = Map<String, Set<String>>;
 
+/// Conservative module routing for server-authenticated roles. The backend
+/// remains the authorization boundary; this prevents the web client from
+/// loading modules whose APIs reject the role.
+Set<String> remoteModulesForRole(String role) {
+  final normalized = role.trim().toUpperCase().replaceAll(' ', '_');
+  const allHospitalModules = <String>{
+    Modules.dashboard,
+    Modules.patients,
+    Modules.appointments,
+    Modules.opd,
+    Modules.ipd,
+    Modules.beds,
+    Modules.staff,
+    Modules.lab,
+    Modules.pharmacy,
+    Modules.billing,
+    Modules.reports,
+    Modules.settings,
+    Modules.audit,
+    Modules.prescriptions,
+    Modules.emr,
+  };
+  return switch (normalized) {
+    'SUPER_ADMIN' => const {Modules.hospitals},
+    'HOSPITAL_SUPER_ADMIN' || 'HOSPITAL_ADMIN' || 'ADMIN' => allHospitalModules,
+    'DOCTOR' => const {
+        Modules.dashboard,
+        Modules.patients,
+        Modules.appointments,
+        Modules.opd,
+        Modules.ipd,
+        Modules.lab,
+        Modules.prescriptions,
+        Modules.emr,
+      },
+    'NURSE' => const {
+        Modules.dashboard,
+        Modules.patients,
+        Modules.appointments,
+        Modules.opd,
+        Modules.ipd,
+      },
+    'RECEPTIONIST' => const {
+        Modules.dashboard,
+        Modules.patients,
+        Modules.appointments,
+        Modules.opd,
+        Modules.ipd,
+      },
+    'ACCOUNTS' => const {
+        Modules.dashboard,
+        Modules.patients,
+        Modules.billing,
+        Modules.reports,
+      },
+    'PHARMACIST' => const {
+        Modules.dashboard,
+        Modules.patients,
+        Modules.pharmacy,
+      },
+    'LAB_TECHNICIAN' => const {
+        Modules.dashboard,
+        Modules.patients,
+        Modules.lab,
+      },
+    // No operational permission is defined for STAFF in the server policy.
+    'STAFF' => const {Modules.dashboard},
+    _ => const {Modules.dashboard},
+  };
+}
+
+bool remoteRoleCanAccessModule(String role, String module) =>
+    remoteModulesForRole(role).contains(module);
+
 // ---------------------------------------------------------------------------
 // PermissionChecker
 // ---------------------------------------------------------------------------
@@ -102,8 +176,15 @@ final permissionsProvider = FutureProvider<PermissionMap>((ref) async {
   final rows = await db.getPermissionsForRole(user.role);
 
   final PermissionMap map = {};
+  final remoteModules = user.isRemote ? remoteModulesForRole(user.role) : null;
   for (final row in rows) {
+    if (remoteModules != null && !remoteModules.contains(row.module)) continue;
     map.putIfAbsent(row.module, () => {}).add(row.action);
+  }
+  if (user.isRemote) {
+    for (final module in remoteModules!) {
+      map.putIfAbsent(module, () => {}).add(AppActions.view);
+    }
   }
   return map;
 });

@@ -6,7 +6,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
-  test('registration sends public API request and returns pending registration', () async {
+  test('registration sends public API request and returns pending registration',
+      () async {
     final client = MockClient((request) async {
       expect(request.method, 'POST');
       expect(request.url.path, '/api/v1/hospital-registrations');
@@ -14,11 +15,16 @@ void main() {
       expect(body['adminPassword'], 'HospitalPassphrase9!');
       expect(body.containsKey('hospitalId'), isFalse);
       return http.Response(
-        jsonEncode({'registrationId': 'reg-1', 'status': 'PENDING', 'submittedAt': '2026-11-16T00:00:00Z'}),
+        jsonEncode({
+          'registrationId': 'reg-1',
+          'status': 'PENDING',
+          'submittedAt': '2026-11-16T00:00:00Z'
+        }),
         202,
       );
     });
-    final api = HospitalApiClient(client: client, baseUri: Uri.parse('https://api.test'));
+    final api = HospitalApiClient(
+        client: client, baseUri: Uri.parse('https://api.test'));
 
     final result = await api.registerHospital(
       name: 'North Clinic',
@@ -34,7 +40,28 @@ void main() {
     expect(result['status'], 'PENDING');
   });
 
-  test('approved hospitals are parsed separately from local integer IDs', () async {
+  test('hospital login sends credentials without a public Hospital ID',
+      () async {
+    final client = MockClient((request) async {
+      expect(request.method, 'POST');
+      expect(request.url.path, '/api/auth/login');
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      expect(body,
+          {'username': 'doctor@example.test', 'password': 'StrongPassword9!'});
+      return http.Response('{}', 200);
+    });
+    final api = HospitalApiClient(
+        client: client, baseUri: Uri.parse('https://api.test'));
+
+    await api.hospitalLogin(
+      hospitalId: '123456789012',
+      username: 'doctor@example.test',
+      password: 'StrongPassword9!',
+    );
+  });
+
+  test('approved hospitals are parsed separately from local integer IDs',
+      () async {
     final client = MockClient((request) async => http.Response(
           jsonEncode([
             {
@@ -45,7 +72,8 @@ void main() {
           ]),
           200,
         ));
-    final api = HospitalApiClient(client: client, baseUri: Uri.parse('https://api.test'));
+    final api = HospitalApiClient(
+        client: client, baseUri: Uri.parse('https://api.test'));
 
     final hospitals = await api.listHospitals();
 
@@ -53,9 +81,12 @@ void main() {
   });
 
   test('invalid Hospital ID is rejected before the network call', () async {
-    final client = MockClient((_) async => throw StateError('unexpected network call'));
-    final api = HospitalApiClient(client: client, baseUri: Uri.parse('https://api.test'));
+    final client =
+        MockClient((_) async => throw StateError('unexpected network call'));
+    final api = HospitalApiClient(
+        client: client, baseUri: Uri.parse('https://api.test'));
 
-    await expectLater(api.lookupHospital('1234'), throwsA(isA<HospitalApiException>()));
+    await expectLater(
+        api.lookupHospital('1234'), throwsA(isA<HospitalApiException>()));
   });
 }

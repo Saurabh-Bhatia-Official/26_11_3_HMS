@@ -40,6 +40,53 @@ void main() {
       api.close();
     });
 
+    test('loads authenticated hospital dashboard statistics', () async {
+      late http.Request captured;
+      final api = OnlineClinicalApi(
+        baseUri: Uri.parse('https://care.test/'),
+        accessToken: () async => 'hospital-session-token',
+        refreshAccessToken: () async => null,
+        client: MockClient((request) async {
+          captured = request;
+          return http.Response(
+              jsonEncode({
+                'totalPatients': 12,
+                'totalDoctors': 4,
+                'totalStaff': 18,
+                'totalAppointments': 30,
+                'todayAppointments': 5,
+                'pendingAppointments': 2,
+                'recentAppointments': [
+                  {
+                    'appointmentUuid': 'appointment-uuid',
+                    'patientName': 'Patient One',
+                    'doctorName': 'Doctor One',
+                    'startsAt': '2026-11-27T09:00:00Z',
+                    'status': 'CONFIRMED',
+                  }
+                ],
+                'appointmentStatusSummary': {'CONFIRMED': 2, 'COMPLETED': 3},
+              }),
+              200);
+        }),
+      );
+
+      final stats = await api.dashboardStats(date: '2026-11-27');
+
+      expect(captured.method, 'GET');
+      expect(captured.url.path, '/api/reports/dashboard/stats');
+      expect(captured.url.queryParameters, {'date': '2026-11-27'});
+      expect(
+          captured.headers['authorization'], 'Bearer hospital-session-token');
+      expect(stats['totalPatients'], 12);
+      expect(stats['todayAppointments'], 5);
+      expect((stats['recentAppointments'] as List).single['appointmentUuid'],
+          'appointment-uuid');
+      expect(
+          stats['appointmentStatusSummary'], {'CONFIRMED': 2, 'COMPLETED': 3});
+      api.close();
+    });
+
     test('uses the server availability slot and posts an appointment',
         () async {
       late http.Request captured;
@@ -92,7 +139,8 @@ void main() {
       api.close();
     });
 
-    test('coalesces simultaneous 401 refreshes to one token rotation', () async {
+    test('coalesces simultaneous 401 refreshes to one token rotation',
+        () async {
       var refreshes = 0;
       final api = OnlineClinicalApi(
         accessToken: () async => 'expired-token',

@@ -5,7 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
-const caresyncApiBaseUrl = String.fromEnvironment('CARESYNC_API_BASE_URL');
+const caresyncApiBaseUrl = String.fromEnvironment(
+  'CARESYNC_API_BASE_URL',
+  defaultValue: 'http://localhost:12223',
+);
 
 class BackendApiException implements Exception {
   const BackendApiException(this.message, {this.statusCode});
@@ -71,6 +74,21 @@ class BackendApiClient {
   Future<Map<String, dynamic>> currentHospital() async =>
       _asObject(await get('/api/v1/hospitals/me'));
 
+  /// Creates one account and its active membership in the authenticated
+  /// hospital. The server enforces administrator role-grant policy.
+  Future<Map<String, dynamic>> createHospitalAccount({
+    required String username,
+    required String password,
+    required String fullName,
+    required String role,
+  }) async =>
+      _asObject(await post('/api/v1/memberships/accounts', body: {
+        'username': username,
+        'password': password,
+        'fullName': fullName,
+        'role': role,
+      }));
+
   Future<Map<String, dynamic>> registerHospital({
     required String name,
     required String code,
@@ -99,6 +117,68 @@ class BackendApiClient {
         'adminPassword': adminPassword,
         'adminFullName': adminFullName,
       },
+    );
+    return _asObject(response);
+  }
+
+  /// Step 1: Registers a hospital and returns its backend-generated 12-digit Hospital ID and one-time setup token.
+  Future<Map<String, dynamic>> registerHospitalOnly({
+    required String name,
+    required String code,
+    required String type,
+    required String address,
+    required String phone,
+    required String email,
+    required String taxId,
+  }) async {
+    final response = await _send(
+      'POST',
+      '/api/v1/hospital-registrations/hospital',
+      authenticated: false,
+      body: {
+        'name': name,
+        'code': code,
+        'type': type,
+        'address': address,
+        'phone': phone,
+        'email': email,
+        'taxId': taxId,
+      },
+    );
+    return _asObject(response);
+  }
+
+  /// Step 2: Provisions the initial Hospital Super Admin for the registered 12-digit Hospital ID.
+  Future<Map<String, dynamic>> createInitialSuperAdmin({
+    required String hospitalId,
+    required String setupToken,
+    required String adminUsername,
+    required String adminPassword,
+    required String adminFullName,
+  }) async {
+    final response = await _send(
+      'POST',
+      '/api/v1/hospital-registrations/$hospitalId/super-admin',
+      authenticated: false,
+      body: {
+        'setupToken': setupToken,
+        'adminUsername': adminUsername,
+        'adminPassword': adminPassword,
+        'adminFullName': adminFullName,
+      },
+    );
+    return _asObject(response);
+  }
+
+  Future<Map<String, dynamic>> lookupHospital(String hospitalId) async {
+    final trimmed = hospitalId.trim();
+    if (!RegExp(r'^\d{12}$').hasMatch(trimmed)) {
+      throw const BackendApiException('Enter a valid 12-digit Hospital ID.');
+    }
+    final response = await _send(
+      'GET',
+      '/api/v1/hospitals/lookup/$trimmed',
+      authenticated: false,
     );
     return _asObject(response);
   }
@@ -143,6 +223,32 @@ class BackendApiClient {
   }
 
   Future<Map<String, dynamic>> login(String username, String password) async {
+    final response = await _send(
+      'POST',
+      '/api/auth/login',
+      body: {'username': username, 'password': password},
+      authenticated: false,
+    );
+    final token = _asObject(response);
+    final accessToken = token['accessToken'];
+    final refreshToken = token['refreshToken'];
+    if (accessToken is! String || refreshToken is! String) {
+      throw const BackendApiException(
+          'Backend returned an invalid sign-in response.');
+    }
+    await _storage.write(key: _accessTokenKey, value: accessToken);
+    await _storage.write(key: _refreshTokenKey, value: refreshToken);
+    return _asObject(token['user']);
+  }
+
+  /// Legacy compatibility method. Hospital ID and login type are not sent to
+  /// the server; account identity and active membership resolve tenant scope.
+  Future<Map<String, dynamic>> hospitalIdLogin({
+    String? hospitalId,
+    required String username,
+    required String password,
+    required String loginType,
+  }) async {
     final response = await _send(
       'POST',
       '/api/auth/login',
