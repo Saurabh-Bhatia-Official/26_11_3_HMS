@@ -1,0 +1,29 @@
+package com.caresync.backend.hospital.dto;
+
+import com.caresync.backend.hospital.entity.Hospital;
+
+import java.time.Instant;
+import java.util.UUID;
+
+/** Platform operations view. Excludes tax identifiers and authentication data. */
+public record PlatformHospitalResponse(
+        UUID hospitalUuid,
+        String hospitalId,
+        String name,
+        String code,
+        String type,
+        String status,
+        String address,
+        String phone,
+        String email,
+        String timeZone,
+        Instant createdAt) {
+
+    public static PlatformHospitalResponse from(Hospital hospital) {
+        return new PlatformHospitalResponse(hospital.getId(),
+                hospital.getHospitalId() == null ? null : hospital.getHospitalId().toString(),
+                hospital.getName(), hospital.getCode(), hospital.getType(), hospital.getStatus().name(),
+                hospital.getAddress(), hospital.getPhone(), hospital.getEmail(), hospital.getTimeZone(),
+                hospital.getCreatedAt());
+    }
+}
