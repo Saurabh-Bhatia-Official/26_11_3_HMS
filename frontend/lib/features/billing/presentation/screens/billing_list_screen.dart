@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/billing_models.dart';
@@ -17,10 +18,28 @@ class BillingListScreen extends ConsumerStatefulWidget {
 class _BillingListScreenState extends ConsumerState<BillingListScreen> {
   String _filterType = 'All Invoices';
 
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() => _filterType = 'All Invoices');
+      }
+    });
+  }
+
   Future<void> _markAsPaid(InvoiceModel item) async {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     final db = ref.read(appDatabaseProvider);
-    await db.hmsDao
-        .updateInvoiceStatus(item.invoiceNo, 'Paid', item.totalPaise);
+    await db.hmsDao.updateInvoiceStatus(
+      item.invoiceNo,
+      'Paid',
+      item.totalPaise,
+      hospitalKey: hospitalKey,
+    );
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
     ref.invalidate(invoicesListProvider);
     ref.invalidate(dashboardStatsProvider);
     if (mounted) {
@@ -34,6 +53,9 @@ class _BillingListScreenState extends ConsumerState<BillingListScreen> {
   }
 
   void _confirmDeleteInvoice(InvoiceModel item) {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -48,8 +70,18 @@ class _BillingListScreenState extends ConsumerState<BillingListScreen> {
             style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
             onPressed: () async {
               Navigator.pop(ctx);
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               final db = ref.read(appDatabaseProvider);
-              await db.hmsDao.deleteInvoice(item.id, item.invoiceNo);
+              await db.hmsDao.deleteInvoice(
+                item.id,
+                item.invoiceNo,
+                hospitalKey: hospitalKey,
+              );
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               ref.invalidate(invoicesListProvider);
               ref.invalidate(dashboardStatsProvider);
               if (mounted) {
@@ -259,6 +291,9 @@ class _BillingListScreenState extends ConsumerState<BillingListScreen> {
                   child: const Text('Cancel')),
               FilledButton.icon(
                 onPressed: () async {
+                  final hospitalKey = TenantScope.requireScopedHospitalKey(
+                      ref.read(activeHospitalKeyProvider));
+                  final guard = TenantRequestGuard(hospitalKey);
                   Navigator.pop(ctx);
                   final db = ref.read(appDatabaseProvider);
                   final timeStr = 'Today, ${TimeOfDay.now().format(context)}';
@@ -289,7 +324,11 @@ class _BillingListScreenState extends ConsumerState<BillingListScreen> {
                     ],
                   );
 
-                  await db.hmsDao.insertInvoice(invoice);
+                  await db.hmsDao
+                      .insertInvoice(invoice, hospitalKey: hospitalKey);
+                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                    return;
+                  }
                   ref.invalidate(invoicesListProvider);
                   ref.invalidate(dashboardStatsProvider);
 

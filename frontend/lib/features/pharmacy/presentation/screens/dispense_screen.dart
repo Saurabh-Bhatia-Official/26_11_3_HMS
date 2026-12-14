@@ -7,6 +7,7 @@ import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
 import 'package:hospital_management/features/patients/patients_provider.dart';
 
@@ -77,6 +78,22 @@ class _DispenseScreenState extends ConsumerState<DispenseScreen> {
   @override
   void initState() {
     super.initState();
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() {
+          _selectedMedicineId = null;
+          _cart.clear();
+          _discountAmount = 0.0;
+          _searchController.clear();
+          _isWalkIn = true;
+          _customerName = 'Walk-in Customer';
+          _customerUhid = 'WALK-IN';
+          _customerPhone = '';
+          _doctorName = 'Self / Counter Sale';
+        });
+        _loadInitialData();
+      }
+    });
     _loadInitialData();
   }
 
@@ -85,9 +102,13 @@ class _DispenseScreenState extends ConsumerState<DispenseScreen> {
     final pid = widget.prescriptionId;
     if (pid != 'new' && pid != 'pos' && pid != 'counter') {
       final idNum = int.tryParse(pid);
-      if (idNum != null) {
+      final hospitalKey = ref.read(activeHospitalKeyProvider);
+      if (idNum != null && TenantScope.isScopedHospitalKey(hospitalKey)) {
+        final guard = TenantRequestGuard(hospitalKey);
         final db = ref.read(appDatabaseProvider);
-        final visit = await db.hmsDao.getOpdVisitById(idNum);
+        final visit =
+            await db.hmsDao.getOpdVisitById(idNum, hospitalKey: hospitalKey);
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
         if (visit != null && mounted) {
           setState(() {
             _customerName = visit.patientName;
@@ -98,7 +119,9 @@ class _DispenseScreenState extends ConsumerState<DispenseScreen> {
           return;
         }
       }
-      _isWalkIn = false;
+      if (mounted) {
+        setState(() => _isWalkIn = false);
+      }
     }
   }
 
@@ -204,6 +227,9 @@ class _DispenseScreenState extends ConsumerState<DispenseScreen> {
       return;
     }
 
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     setState(() => _isProcessing = true);
     final db = ref.read(appDatabaseProvider);
     final now = DateTime.now();
@@ -215,9 +241,15 @@ class _DispenseScreenState extends ConsumerState<DispenseScreen> {
     try {
       // 1. Deduct stock for each medicine in SQLite
       for (final item in _cart) {
-        await db.hmsDao
-            .dispenseMedicine(item.medicineId, item.quantity, _customerName);
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+        await db.hmsDao.dispenseMedicine(
+          item.medicineId,
+          item.quantity,
+          _customerName,
+          hospitalKey: hospitalKey,
+        );
       }
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
 
       // 2. Insert Invoice record in SQLite
       final invoice = InvoiceModel(
@@ -246,7 +278,8 @@ class _DispenseScreenState extends ConsumerState<DispenseScreen> {
             .toList(),
       );
 
-      await db.hmsDao.insertInvoice(invoice);
+      await db.hmsDao.insertInvoice(invoice, hospitalKey: hospitalKey);
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
 
       // 3. Invalidate reactive providers
       ref.invalidate(medicinesListProvider);

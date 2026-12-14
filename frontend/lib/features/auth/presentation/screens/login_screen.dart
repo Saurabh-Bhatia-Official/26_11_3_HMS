@@ -348,7 +348,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 hospitalId: hospitalId,
                 username: adminUsername,
                 password: adminPassword,
-                loginType: 'SUPER_ADMIN',
+                loginType: 'USER',
               );
 
       if (!mounted) return;
@@ -357,15 +357,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       if (loginError != null) {
         setState(() {
           _loginHospitalIdController.text = hospitalId;
+          _selectedOnlineHospitalLabel = _createdHospitalName;
           _usernameController.text = adminUsername;
           _passwordController.clear();
           _setupToken = null;
-          _step = _AuthFlowStep.superAdminLogin;
+          _step = _AuthFlowStep.normalUserLogin;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Super Admin created! Sign in with Hospital ID $hospitalId.',
+              'Hospital administrator created. Sign in with your username and password.',
             ),
           ),
         );

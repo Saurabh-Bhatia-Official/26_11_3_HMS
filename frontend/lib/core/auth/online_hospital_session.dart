@@ -137,8 +137,7 @@ class OnlineHospitalSessionNotifier
       : super(const OnlineHospitalSessionState()) {
     if (autoRestore) unawaited(restore());
   }
-// Public read-only access to the current session state.
-  OnlineHospitalSessionState get currentState => state;
+
   static const _accessTokenKey = 'caresync.online.access_token';
   static const _refreshTokenKey = 'caresync.online.refresh_token';
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/domain/entities/patient.dart';
 import 'package:hospital_management/features/patients/patients_provider.dart';
@@ -33,6 +34,7 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
   bool _isSaving = false;
   bool _isLoading = true;
   Patient? _loadedPatient;
+  String? _loadedHospitalKey;
 
   bool get _isEditing => widget.patientId != null && widget.patientId! > 0;
 
@@ -51,14 +53,46 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
   @override
   void initState() {
     super.initState();
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        _resetForHospitalChange();
+        _initData();
+      }
+    });
     _initData();
   }
 
+  void _resetForHospitalChange() {
+    setState(() {
+      _isLoading = true;
+      _loadedPatient = null;
+      _loadedHospitalKey = null;
+      _nameController.clear();
+      _phoneController.clear();
+      _ageController.clear();
+      _addressController.clear();
+      _cityController.clear();
+      _emergencyNameController.clear();
+      _emergencyPhoneController.clear();
+      _notesController.clear();
+      _gender = 'Male';
+      _bloodGroup = 'O+';
+      _isVip = false;
+    });
+  }
+
   Future<void> _initData() async {
-    if (_isEditing) {
+    final hospitalKey = ref.read(activeHospitalKeyProvider);
+    final guard = TenantRequestGuard(hospitalKey);
+    if (_isEditing && TenantScope.isScopedHospitalKey(hospitalKey)) {
       final repo = ref.read(patientRepositoryProvider);
       final p = await repo.findById(widget.patientId!);
+      if (!mounted ||
+          !guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        return;
+      }
       if (p != null) {
+        _loadedHospitalKey = hospitalKey;
         _loadedPatient = p;
         _nameController.text = p.name;
         _phoneController.text = p.phone ?? '';
@@ -73,6 +107,7 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
         _isVip = p.isVip;
       }
     }
+    if (!mounted) return;
     setState(() => _isLoading = false);
   }
 
@@ -91,6 +126,23 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
 
   Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
+
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
+    if (_isEditing &&
+        (_loadedPatient == null ||
+            (_loadedHospitalKey != null &&
+                _loadedHospitalKey != hospitalKey))) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Patient record is not available in the active hospital.'),
+          ),
+        );
+      }
+      return;
+    }
 
     setState(() => _isSaving = true);
     final mutation = ref.read(patientMutationProvider.notifier);
@@ -115,6 +167,7 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
         );
 
         await mutation.updatePatient(updated);
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
 
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -146,6 +199,7 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
         );
 
         final created = await mutation.createPatient(patient);
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
 
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(

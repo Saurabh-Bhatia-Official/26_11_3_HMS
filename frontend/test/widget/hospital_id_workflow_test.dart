@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/widgets/hospital_identity_card.dart';
 import 'package:hospital_management/data/database/app_database.dart';
@@ -108,8 +109,38 @@ void main() {
         );
       }
       if (request.url.path == '/api/auth/login') {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        expect(body['username'], 'sunrise_admin');
+        expect(body.containsKey('hospitalId'), isFalse);
         return http.Response(
-            '{"error":"Invalid hospital ID, username, or password"}', 401);
+          jsonEncode({
+            'accessToken': 'access-hsa',
+            'refreshToken': 'refresh-hsa',
+            'tokenType': 'Bearer',
+            'expiresIn': 900,
+            'user': {
+              'id': 2,
+              'username': 'sunrise_admin',
+              'fullName': 'Dr. Sunrise',
+              'role': 'HOSPITAL_SUPER_ADMIN',
+              'hospitalId': 100000000088,
+            },
+          }),
+          200,
+        );
+      }
+      if (request.url.path == '/api/v1/hospitals/me') {
+        return http.Response(
+          jsonEncode({
+            'hospitalId': '100000000088',
+            'hospitalUuid': '11111111-1111-4111-8111-111111111111',
+            'name': 'Sunrise Medical Center',
+            'code': 'SMC-01',
+            'type': 'Multispeciality Hospital',
+            'status': 'APPROVED',
+          }),
+          200,
+        );
       }
       if (request.url.path == '/api/v1/hospitals/lookup/100000000001') {
         return http.Response(
@@ -129,6 +160,22 @@ void main() {
       baseUrl: 'http://localhost:12223',
       client: mockClient,
     );
+    final router = GoRouter(
+      initialLocation: '/login',
+      routes: [
+        GoRoute(
+          path: '/login',
+          builder: (context, state) => const LoginScreen(),
+        ),
+        GoRoute(
+          path: '/dashboard',
+          builder: (context, state) => const Scaffold(
+            body: Center(child: Text('Hospital dashboard reached')),
+          ),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
 
     await tester.pumpWidget(
       ProviderScope(
@@ -136,7 +183,7 @@ void main() {
           appDatabaseProvider.overrideWithValue(db),
           backendApiClientProvider.overrideWithValue(apiClient),
         ],
-        child: const MaterialApp(home: LoginScreen()),
+        child: MaterialApp.router(routerConfig: router),
       ),
     );
     await tester.pumpAndSettle();
@@ -196,7 +243,7 @@ void main() {
     await tester.tap(createAdminBtn);
     await tester.pumpAndSettle();
 
-    expect(find.text('Super Admin Login'), findsOneWidget);
+    expect(find.text('Hospital dashboard reached'), findsOneWidget);
   });
 
   testWidgets(

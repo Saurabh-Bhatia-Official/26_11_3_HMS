@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
 
 class StaffFormScreen extends ConsumerStatefulWidget {
@@ -84,9 +85,28 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
           ? 'Edit ${_isDoctorRegistration ? 'Doctor' : 'Staff'} Profile'
           : 'Add Practitioner / Staff Member';
 
+  String? _loadedHospitalKey;
+
   @override
   void initState() {
     super.initState();
+    _loadedHospitalKey = ref.read(activeHospitalKeyProvider);
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() {
+          _loadedHospitalKey = next;
+          _loadedStaff = null;
+          _isLoading = true;
+          _nameController.clear();
+          _phoneController.clear();
+          _emailController.clear();
+          _regNoController.clear();
+          _qualificationController.clear();
+          _feeController.clear();
+        });
+        _initData();
+      }
+    });
     _initData();
   }
 
@@ -97,10 +117,20 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
       return;
     }
 
-    if (widget.staffId != null && widget.staffId! > 0) {
+    final hospitalKey = ref.read(activeHospitalKeyProvider);
+    final guard = TenantRequestGuard(hospitalKey);
+    if (widget.staffId != null &&
+        widget.staffId! > 0 &&
+        TenantScope.isScopedHospitalKey(hospitalKey)) {
       final db = ref.read(appDatabaseProvider);
-      final staff = await db.hmsDao.getStaffById(widget.staffId!);
+      final staff = await db.hmsDao
+          .getStaffById(widget.staffId!, hospitalKey: hospitalKey);
+      if (!mounted ||
+          !guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        return;
+      }
       if (staff != null) {
+        _loadedHospitalKey = hospitalKey;
         _applyStaff(staff);
       }
       if (mounted) setState(() => _isLoading = false);
@@ -163,7 +193,22 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
           ? enteredEmail
           : '${_nameController.text.trim().toLowerCase().replaceAll(' ', '.')}@hospital.local';
 
+      final hospitalKey = TenantScope.requireScopedHospitalKey(
+          ref.read(activeHospitalKeyProvider));
+      final guard = TenantRequestGuard(hospitalKey);
+
       if (_isEditing) {
+        if (_loadedHospitalKey != null && _loadedHospitalKey != hospitalKey) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                    'Active hospital changed while editing. Reopen staff profile before saving.'),
+              ),
+            );
+          }
+          return;
+        }
         final existing = widget.existingStaff ?? _loadedStaff;
         final staffId = widget.staffId ?? existing?.id ?? 0;
         final updatedStaff = StaffModel(
@@ -181,7 +226,8 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
           updatedAt: now.toIso8601String(),
         );
 
-        await db.hmsDao.updateStaff(updatedStaff);
+        await db.hmsDao.updateStaff(updatedStaff, hospitalKey: hospitalKey);
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
         ref.invalidate(staffListProvider);
         ref.invalidate(dashboardStatsProvider);
 
@@ -209,7 +255,8 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
           createdAt: now.toIso8601String(),
         );
 
-        await db.hmsDao.insertStaff(staff);
+        await db.hmsDao.insertStaff(staff, hospitalKey: hospitalKey);
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
         ref.invalidate(staffListProvider);
         ref.invalidate(dashboardStatsProvider);
 

@@ -40,14 +40,17 @@ void main() {
     expect(result['status'], 'PENDING');
   });
 
-  test('hospital login sends credentials without a public Hospital ID',
+  test('hospital login sends credentials with the public Hospital ID',
       () async {
     final client = MockClient((request) async {
       expect(request.method, 'POST');
-      expect(request.url.path, '/api/auth/login');
+      expect(request.url.path, '/api/auth/hospital-login');
       final body = jsonDecode(request.body) as Map<String, dynamic>;
-      expect(body,
-          {'username': 'doctor@example.test', 'password': 'StrongPassword9!'});
+      expect(body, {
+        'username': 'doctor@example.test',
+        'password': 'StrongPassword9!',
+        'hospitalId': '123456789012',
+      });
       return http.Response('{}', 200);
     });
     final api = HospitalApiClient(

@@ -8,6 +8,7 @@ void main() {
 
   setUp(() async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
+    db.activeHospitalKeyResolver = () => 'local_id:1';
     await db.open();
   });
 

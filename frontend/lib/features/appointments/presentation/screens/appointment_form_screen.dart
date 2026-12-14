@@ -1,14 +1,15 @@
+import 'package:drift/drift.dart' show Variable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
 
 class AppointmentFormScreen extends ConsumerStatefulWidget {
-
   const AppointmentFormScreen({
     super.key,
     this.appointment,
@@ -35,6 +36,7 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
   int? _selectedDoctorId;
   String _selectedSlot = '10:00 AM';
   String _visitType = 'Scheduled Consultation';
+  String? _initialHospitalKey;
 
   final List<String> _slots = [
     '09:00 AM',
@@ -54,6 +56,18 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
   @override
   void initState() {
     super.initState();
+    _initialHospitalKey = ref.read(activeHospitalKeyProvider);
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() {
+          _selectedDoctorId = null;
+          if (widget.appointment == null) {
+            _patientSearchController.clear();
+            _notesController.clear();
+          }
+        });
+      }
+    });
     final appointment = widget.appointment;
     if (appointment == null) return;
 
@@ -79,6 +93,97 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
     if (day == null || month == null || year == null) return null;
 
     return DateTime(year, month, day);
+  }
+
+  int? _slotToMinutes(String value) {
+    final match = RegExp(
+      r'^\s*(\d{1,2}):(\d{2})\s*(AM|PM)\s*$',
+      caseSensitive: false,
+    ).firstMatch(value);
+
+    if (match == null) return null;
+
+    var hour = int.parse(match.group(1)!);
+    final minute = int.parse(match.group(2)!);
+    final period = match.group(3)!.toUpperCase();
+
+    if (hour < 1 || hour > 12 || minute < 0 || minute > 59) {
+      return null;
+    }
+
+    if (period == 'PM' && hour != 12) hour += 12;
+    if (period == 'AM' && hour == 12) hour = 0;
+
+    return hour * 60 + minute;
+  }
+
+  Future<bool> _isSlotAlreadyBooked({
+    required AppDatabase db,
+    required String hospitalKey,
+    required String doctorName,
+    required DateTime date,
+    required String timeSlot,
+    int excludeAppointmentId = 0,
+  }) async {
+    final rows = await db.customSelect(
+      '''
+      SELECT id, doctor_name, date, time_slot, status
+      FROM appointments
+      WHERE hospital_key = ?
+      ''',
+      variables: [Variable.withString(hospitalKey)],
+    ).get();
+
+    final selectedDate = DateTime(date.year, date.month, date.day);
+    final selectedMinutes = _slotToMinutes(timeSlot);
+
+    if (selectedMinutes == null) {
+      throw FormatException('Invalid appointment time slot: $timeSlot');
+    }
+
+    for (final row in rows) {
+      final data = row.data;
+
+      final id = data['id'] as int;
+      if (id == excludeAppointmentId) continue;
+
+      final status = (data['status'] as String? ?? '').trim().toLowerCase();
+
+      if (status == 'cancelled' || status == 'canceled') {
+        continue;
+      }
+
+      final existingDoctor =
+          (data['doctor_name'] as String? ?? '').trim().toLowerCase();
+
+      if (existingDoctor != doctorName.trim().toLowerCase()) {
+        continue;
+      }
+
+      final existingDate = _parseAppointmentDate(
+        data['date'] as String? ?? '',
+      );
+
+      if (existingDate == null) continue;
+
+      final normalizedExistingDate = DateTime(
+        existingDate.year,
+        existingDate.month,
+        existingDate.day,
+      );
+
+      if (normalizedExistingDate != selectedDate) continue;
+
+      final existingMinutes = _slotToMinutes(
+        data['time_slot'] as String? ?? '',
+      );
+
+      if (existingMinutes == selectedMinutes) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   @override
@@ -127,8 +232,7 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
   Future<void> _book() async {
     debugPrint('BOOK BUTTON CLICKED');
 
-    debugPrint('Checking appointment date and time...');
-
+    // 1. Validate the form first.
     if (_isPastAppointmentSlot()) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -148,6 +252,7 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
 
     debugPrint('FORM VALIDATION PASSED');
 
+    // 2. Get available doctors.
     final doctors = _availableDoctors(
       ref.read(staffListProvider).value ?? [],
     );
@@ -164,16 +269,97 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
       orElse: () => doctors.first,
     );
 
-    final db = ref.read(appDatabaseProvider);
+    // 3. Resolve and validate the active hospital.
+    final hospitalKey = TenantScope.requireScopedHospitalKey(
+      ref.read(activeHospitalKeyProvider),
+    );
+
+    final guard = TenantRequestGuard(hospitalKey);
     final existing = widget.appointment;
-    final appointment = widget.appointment;
-    final countRes = await db
-        .customSelect('SELECT count(*) as count FROM appointments')
-        .getSingle();
-    final token = appointment?.tokenNo ??
+
+    if (existing != null &&
+        _initialHospitalKey != null &&
+        hospitalKey != _initialHospitalKey) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Active hospital changed while editing. '
+            'Reopen the appointment before saving.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final db = ref.read(appDatabaseProvider);
+
+    // 4. Check whether this doctor already has an appointment
+    // at the selected date and time in this hospital.
+    debugPrint('Checking appointment availability...');
+
+    try {
+      final slotAlreadyBooked = await _isSlotAlreadyBooked(
+        db: db,
+        hospitalKey: hospitalKey,
+        doctorName: doctor.name,
+        date: _selectedDate,
+        timeSlot: _selectedSlot,
+        excludeAppointmentId: existing?.id ?? 0,
+      );
+
+      if (!mounted) return;
+
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        return;
+      }
+
+      if (slotAlreadyBooked) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Dr. ${doctor.name} already has an appointment '
+              'at $_selectedSlot on '
+              '${_selectedDate.day}/${_selectedDate.month}/${_selectedDate.year}. '
+              'Please select another time slot.',
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+    } catch (e, stackTrace) {
+      debugPrint('SLOT AVAILABILITY CHECK FAILED: $e');
+      debugPrintStack(stackTrace: stackTrace);
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not verify appointment availability: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    // 5. Generate token number.
+    final countRes = await db.customSelect(
+      'SELECT count(*) as count FROM appointments WHERE hospital_key = ?',
+      variables: [Variable.withString(hospitalKey)],
+    ).getSingle();
+
+    if (!mounted) return;
+
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+      return;
+    }
+
+    final token = existing?.tokenNo ??
         ((countRes.data['count'] as int) + 1).toString().padLeft(2, '0');
 
+    // 6. Resolve patient details.
     final nameText = _patientSearchController.text.trim();
+
     String patientName = nameText;
     String uhid = 'WALK-IN';
 
@@ -182,9 +368,9 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
       uhid = nameText.split('(').last.replaceAll(')', '').trim();
     }
 
+    // 7. Prepare appointment.
     final apt = AppointmentModel(
       id: existing?.id ?? 0,
-      // id: appointment?.id ?? 0,
       tokenNo: token,
       patientName: patientName,
       uhid: uhid,
@@ -197,36 +383,59 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
       notes: _notesController.text.trim(),
     );
 
+    // 8. Save appointment.
     try {
       if (existing != null) {
-        await db.hmsDao.updateAppointment(apt);
+        await db.hmsDao.updateAppointment(
+          apt,
+          hospitalKey: hospitalKey,
+        );
       } else {
-        await db.hmsDao.insertAppointment(apt);
+        await db.hmsDao.insertAppointment(
+          apt,
+          hospitalKey: hospitalKey,
+        );
       }
-    } catch (e) {
+
+      if (!mounted) return;
+
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        return;
+      }
+    } catch (e, stackTrace) {
+      debugPrint('APPOINTMENT SAVE FAILED: $e');
+      debugPrintStack(stackTrace: stackTrace);
+
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not save appointment: $e')),
+        SnackBar(
+          content: Text('Could not save appointment: $e'),
+          backgroundColor: Colors.red,
+        ),
       );
       return;
     }
 
+    // 9. Refresh appointment and dashboard data.
     ref.invalidate(appointmentsListProvider);
     ref.invalidate(dashboardStatsProvider);
 
     if (!mounted) return;
 
+    // 10. Show success message.
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
           existing != null
               ? 'Appointment #$token updated successfully.'
-              : 'Appointment confirmed for $patientName at $_selectedSlot (Token #$token)',
+              : 'Appointment confirmed for $patientName '
+                  'at $_selectedSlot (Token #$token)',
         ),
         backgroundColor: Colors.green.shade700,
       ),
     );
+
     context.go(AppRoutes.appointments);
   }
 
@@ -330,8 +539,9 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
                       const Gap(16),
 
                       // Doctor Selection
-                      // Doctor Selection
                       DropdownButtonFormField<int>(
+                        key: ValueKey(
+                            'apt_doctor_${ref.watch(activeHospitalKeyProvider) ?? 'none'}'),
                         initialValue: selectedDoctorId,
                         isExpanded: true,
                         decoration: const InputDecoration(

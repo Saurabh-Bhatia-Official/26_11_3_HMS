@@ -6,11 +6,11 @@ import 'package:hospital_management/core/auth/online_hospital_session.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
 import 'package:hospital_management/domain/entities/patient.dart';
-import 'package:hospital_management/core/providers/hms_providers.dart';
 
 class PatientProfileScreen extends ConsumerWidget {
   const PatientProfileScreen({super.key, required this.patientId});
@@ -71,6 +71,9 @@ class PatientProfileScreen extends ConsumerWidget {
             onPressed: () {
               final patient = patientAsync.value;
               if (patient == null) return;
+              final hospitalKey = TenantScope.requireScopedHospitalKey(
+                  ref.read(activeHospitalKeyProvider));
+              final guard = TenantRequestGuard(hospitalKey);
               showDialog(
                 context: context,
                 builder: (ctx) => AlertDialog(
@@ -87,8 +90,16 @@ class PatientProfileScreen extends ConsumerWidget {
                           backgroundColor: Colors.red.shade700),
                       onPressed: () async {
                         Navigator.pop(ctx);
+                        if (!guard.isStillActive(
+                            ref.read(activeHospitalKeyProvider))) {
+                          return;
+                        }
                         final repo = ref.read(patientRepositoryProvider);
                         await repo.softDelete(patient.id);
+                        if (!guard.isStillActive(
+                            ref.read(activeHospitalKeyProvider))) {
+                          return;
+                        }
                         ref.invalidate(patientListProvider);
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(

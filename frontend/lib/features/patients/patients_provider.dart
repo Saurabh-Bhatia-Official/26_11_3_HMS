@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hospital_management/core/auth/online_hospital_session.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/remote/patient_api_client.dart';
 import 'package:hospital_management/data/repositories/patient_repository_impl.dart';
@@ -7,19 +8,26 @@ import 'package:hospital_management/data/sync/patient_sync_coordinator.dart';
 import 'package:hospital_management/domain/entities/patient.dart';
 import 'package:hospital_management/domain/entities/patient_allergy.dart';
 import 'package:hospital_management/domain/repositories/patient_repository.dart';
-import 'package:hospital_management/data/sync/patient_sync_coordinator.dart';
+
 // ── Repository provider ────────────────────────────────────────────────────
 
 /// Provides the singleton [PatientRepository] backed by [AppDatabase].
 final patientRepositoryProvider = Provider<PatientRepository>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  final hospitalKey = ref.watch(activeHospitalKeyProvider);
   return PatientRepositoryImpl(
-    AppDatabase.instance,
-    () => ref.read(onlineHospitalSessionProvider),
+    db,
+    hospitalKey: hospitalKey,
+    activeHospitalKeyResolver: createActiveHospitalKeyReader(
+      ref,
+      initialHospitalKey: hospitalKey,
+    ),
   );
 });
+
 final patientSyncCoordinatorProvider = Provider<PatientSyncCoordinator>((ref) {
   return PatientSyncCoordinator(
-    AppDatabase.instance,
+    ref.watch(appDatabaseProvider),
     ref.read(patientApiClientProvider),
     ref.read(onlineHospitalSessionProvider.notifier),
   );
@@ -54,6 +62,12 @@ const _kPageSize = 20;
 /// [patientListPageProvider] changes.
 final patientListProvider =
     FutureProvider.autoDispose<List<Patient>>((ref) async {
+  final hospitalKey = ref.watch(activeHospitalKeyProvider);
+  if (!TenantScope.isScopedHospitalKey(hospitalKey)) {
+    return const <Patient>[];
+  }
+  final guard = TenantLiveGuard(ref, hospitalKey);
+
   final online = ref.watch(onlineHospitalSessionProvider).isAuthenticated;
   if (online) {
     try {
@@ -61,15 +75,21 @@ final patientListProvider =
     } catch (_) {
       // A server outage does not block the local offline-first patient list.
     }
+    guard.assertStillActive(
+      'Discarded stale patient list sync after hospital switch.',
+    );
   }
   final query = ref.watch(patientSearchQueryProvider);
   final page = ref.watch(patientListPageProvider);
-  final repo = ref.read(patientRepositoryProvider);
+  final repo = ref.watch(patientRepositoryProvider);
 
-  if (query.isEmpty) {
-    return repo.getAll(limit: _kPageSize, offset: page * _kPageSize);
-  }
-  return repo.search(query, limit: _kPageSize, offset: page * _kPageSize);
+  final patients = query.isEmpty
+      ? await repo.getAll(limit: _kPageSize, offset: page * _kPageSize)
+      : await repo.search(query, limit: _kPageSize, offset: page * _kPageSize);
+  guard.assertStillActive(
+    'Discarded stale patient list result after hospital switch.',
+  );
+  return patients;
 });
 
 // ── Single patient providers ───────────────────────────────────────────────
@@ -77,15 +97,31 @@ final patientListProvider =
 /// Fetches a single patient by ID. Suitable for profile / edit screens.
 final selectedPatientProvider =
     FutureProvider.family.autoDispose<Patient?, int>((ref, id) async {
-  final repo = ref.read(patientRepositoryProvider);
-  return repo.findById(id);
+  final hospitalKey = ref.watch(activeHospitalKeyProvider);
+  if (!TenantScope.isScopedHospitalKey(hospitalKey)) return null;
+  final guard = TenantLiveGuard(ref, hospitalKey);
+  final repo = ref.watch(patientRepositoryProvider);
+  final patient = await repo.findById(id);
+  guard.assertStillActive(
+    'Discarded stale patient detail after hospital switch.',
+  );
+  return patient;
 });
 
 /// Fetches allergies for the given patient ID.
 final patientAllergiesProvider = FutureProvider.family
     .autoDispose<List<PatientAllergy>, int>((ref, patientId) async {
-  final repo = ref.read(patientRepositoryProvider);
-  return repo.getAllergies(patientId);
+  final hospitalKey = ref.watch(activeHospitalKeyProvider);
+  if (!TenantScope.isScopedHospitalKey(hospitalKey)) {
+    return const <PatientAllergy>[];
+  }
+  final guard = TenantLiveGuard(ref, hospitalKey);
+  final repo = ref.watch(patientRepositoryProvider);
+  final allergies = await repo.getAllergies(patientId);
+  guard.assertStillActive(
+    'Discarded stale patient allergies after hospital switch.',
+  );
+  return allergies;
 });
 
 // ── Mutation notifier ──────────────────────────────────────────────────────
@@ -99,57 +135,117 @@ class PatientMutationNotifier extends AsyncNotifier<void> {
   PatientRepository get _repo => ref.read(patientRepositoryProvider);
 
   Future<Patient> createPatient(Patient patient) async {
+    final guard = TenantRequestGuard(ref.read(activeHospitalKeyProvider));
+    if (!guard.hasValidScope) {
+      throw const TenantContextException(
+        'An active hospital is required to create a patient.',
+      );
+    }
     state = const AsyncLoading();
     try {
       final created = await _repo.create(patient);
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        throw const TenantContextException(
+          'Active hospital changed during patient creation.',
+        );
+      }
       ref.invalidate(patientListProvider);
       await _syncIfOnline(ref);
-      state = const AsyncData(null);
+      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        state = const AsyncData(null);
+      }
       return created;
     } catch (e, st) {
-      state = AsyncError(e, st);
+      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        state = AsyncError(e, st);
+      }
       rethrow;
     }
   }
 
   Future<Patient> updatePatient(Patient patient) async {
+    final guard = TenantRequestGuard(ref.read(activeHospitalKeyProvider));
+    if (!guard.hasValidScope) {
+      throw const TenantContextException(
+        'An active hospital is required to update a patient.',
+      );
+    }
     state = const AsyncLoading();
     try {
       final updated = await _repo.update(patient);
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        throw const TenantContextException(
+          'Active hospital changed during patient update.',
+        );
+      }
       ref.invalidate(patientListProvider);
       ref.invalidate(selectedPatientProvider(patient.id));
       await _syncIfOnline(ref);
-      state = const AsyncData(null);
+      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        state = const AsyncData(null);
+      }
       return updated;
     } catch (e, st) {
-      state = AsyncError(e, st);
+      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        state = AsyncError(e, st);
+      }
       rethrow;
     }
   }
 
   Future<void> deletePatient(int id) async {
+    final guard = TenantRequestGuard(ref.read(activeHospitalKeyProvider));
+    if (!guard.hasValidScope) {
+      throw const TenantContextException(
+        'An active hospital is required to archive a patient.',
+      );
+    }
     state = const AsyncLoading();
     try {
       await _repo.softDelete(id);
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        throw const TenantContextException(
+          'Active hospital changed during patient archive.',
+        );
+      }
       ref.invalidate(patientListProvider);
       await _syncIfOnline(ref);
-      state = const AsyncData(null);
+      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        state = const AsyncData(null);
+      }
     } catch (e, st) {
-      state = AsyncError(e, st);
+      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        state = AsyncError(e, st);
+      }
       rethrow;
     }
   }
 
   Future<void> setPatientStatus(int id, String status) async {
+    final guard = TenantRequestGuard(ref.read(activeHospitalKeyProvider));
+    if (!guard.hasValidScope) {
+      throw const TenantContextException(
+        'An active hospital is required to update patient status.',
+      );
+    }
     state = const AsyncLoading();
     try {
       await _repo.changeStatus(id, status);
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        throw const TenantContextException(
+          'Active hospital changed during status update.',
+        );
+      }
       ref.invalidate(patientListProvider);
       ref.invalidate(selectedPatientProvider(id));
       await _syncIfOnline(ref);
-      state = const AsyncData(null);
+      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        state = const AsyncData(null);
+      }
     } catch (e, st) {
-      state = AsyncError(e, st);
+      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        state = AsyncError(e, st);
+      }
       rethrow;
     }
   }
@@ -168,25 +264,45 @@ class AllergyMutationNotifier extends AsyncNotifier<void> {
   PatientRepository get _repo => ref.read(patientRepositoryProvider);
 
   Future<void> addAllergy(PatientAllergy allergy) async {
+    final guard = TenantRequestGuard(ref.read(activeHospitalKeyProvider));
+    if (!guard.hasValidScope) {
+      throw const TenantContextException(
+        'An active hospital is required to add an allergy.',
+      );
+    }
     state = const AsyncLoading();
     try {
       await _repo.addAllergy(allergy);
-      state = const AsyncData(null);
-      ref.invalidate(patientAllergiesProvider(allergy.patientId));
+      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        state = const AsyncData(null);
+        ref.invalidate(patientAllergiesProvider(allergy.patientId));
+      }
     } catch (e, st) {
-      state = AsyncError(e, st);
+      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        state = AsyncError(e, st);
+      }
       rethrow;
     }
   }
 
   Future<void> deleteAllergy(int allergyId, int patientId) async {
+    final guard = TenantRequestGuard(ref.read(activeHospitalKeyProvider));
+    if (!guard.hasValidScope) {
+      throw const TenantContextException(
+        'An active hospital is required to delete an allergy.',
+      );
+    }
     state = const AsyncLoading();
     try {
       await _repo.deleteAllergy(allergyId);
-      state = const AsyncData(null);
-      ref.invalidate(patientAllergiesProvider(patientId));
+      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        state = const AsyncData(null);
+        ref.invalidate(patientAllergiesProvider(patientId));
+      }
     } catch (e, st) {
-      state = AsyncError(e, st);
+      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        state = AsyncError(e, st);
+      }
       rethrow;
     }
   }

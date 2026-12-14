@@ -65,6 +65,7 @@ void main() {
   late _FakeApi api;
   setUp(() async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
+    db.activeHospitalKeyResolver = () => 'uuid:11111111-1111-4111-8111-111111111111';
     await db.open();
     await db.hmsDao.initTablesAndSeed();
     api = _FakeApi();
@@ -173,12 +174,13 @@ void main() {
   test('cancellation API connection failure retains local cancelled row and pending retry', () async {
     await db.customStatement('''
       INSERT INTO ipd_admissions (
-        uuid, visit_uuid, patient_name, uhid, ward, bed_no, doctor_name,
+        uuid, hospital_key, visit_uuid, patient_name, uhid, ward, bed_no, doctor_name,
         admit_date, days, diagnosis, status, deposit_paise, notes_json,
         medications_json, created_at
       ) VALUES (
-        'admission-1', 'visit-1', 'Local Patient', 'UHID-1', 'General',
-        'A-1', 'Doctor', '2026-11-28', 1, 'Observation', 'Admitted',
+        'admission-1', 'uuid:11111111-1111-4111-8111-111111111111',
+        'visit-1', 'Local Patient', 'UHID-1', 'General', 'A-1', 'Doctor',
+        '2026-11-28', 1, 'Observation', 'Admitted',
         0, '[]', '[]', '2026-11-28T00:00:00Z'
       )
     ''');
@@ -242,8 +244,9 @@ void main() {
 
   test('IPD admission remains locally stored when the API is unavailable', () async {
     await db.customStatement('''
-      INSERT INTO beds (bed_no, ward, bed_type, tariff_paise, status)
-      VALUES ('IPD-OFFLINE-1', 'Offline Ward', 'general', 0, 'available')
+      INSERT INTO beds (hospital_key, bed_no, ward, bed_type, tariff_paise, status)
+      VALUES ('uuid:11111111-1111-4111-8111-111111111111',
+        'IPD-OFFLINE-1', 'Offline Ward', 'general', 0, 'available')
     ''');
     final available = (await db.hmsDao.getAllBeds())
         .singleWhere((bed) => bed.bedNo == 'IPD-OFFLINE-1');

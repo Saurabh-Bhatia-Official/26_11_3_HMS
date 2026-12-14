@@ -3,12 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
-import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/data/remote/hms_sync_service.dart';
 
 class IpdListScreen extends ConsumerStatefulWidget {
@@ -21,10 +21,29 @@ class IpdListScreen extends ConsumerStatefulWidget {
 class _IpdListScreenState extends ConsumerState<IpdListScreen> {
   String _selectedWard = 'All Wards';
 
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() => _selectedWard = 'All Wards');
+      }
+    });
+  }
+
   Future<void> _dischargePatient(IpdAdmissionModel item) async {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     final db = ref.read(appDatabaseProvider);
-    await db.hmsDao.quickDischargePatient(item.id, item.bedNo,
-        admissionUuid: item.uuid, summary: item.diagnosis);
+    await db.hmsDao.quickDischargePatient(
+      item.id,
+      item.bedNo,
+      admissionUuid: item.uuid,
+      summary: item.diagnosis,
+      hospitalKey: hospitalKey,
+    );
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
     ref.invalidate(ipdAdmissionsListProvider);
     ref.invalidate(bedsListProvider);
     ref.invalidate(dashboardStatsProvider);
@@ -40,6 +59,9 @@ class _IpdListScreenState extends ConsumerState<IpdListScreen> {
   }
 
   Future<void> _confirmCancelAdmission(IpdAdmissionModel item) async {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     final user = ref.read(sessionProvider).user;
     final role = user?.role.toUpperCase() ?? '';
     if (!{'ADMIN', 'HOSPITAL_SUPER_ADMIN', 'HOSPITAL_ADMIN', 'DOCTOR'}
@@ -85,16 +107,25 @@ class _IpdListScreenState extends ConsumerState<IpdListScreen> {
       reason.dispose();
       return;
     }
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+      reason.dispose();
+      return;
+    }
+    final isHospitalRemote =
+        (user?.isRemote ?? false) && !hospitalKey.startsWith('local_id:');
     try {
       await ref.read(appDatabaseProvider).hmsDao.cancelIpdAdmission(
             admission: item,
             reason: acceptedReason,
             actor: role.toLowerCase(),
-            remoteSession: user?.isRemote ?? false,
+            remoteSession: isHospitalRemote,
+            hospitalKey: hospitalKey,
           );
-      final syncErrors = (user?.isRemote ?? false)
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+      final syncErrors = isHospitalRemote
           ? await ref.read(hmsSyncServiceProvider).syncPending()
           : const <String>[];
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
       ref.invalidate(ipdAdmissionsListProvider);
       ref.invalidate(bedsListProvider);
       ref.invalidate(dashboardStatsProvider);

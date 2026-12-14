@@ -70,7 +70,7 @@ void main() {
     final tokenStore = _MemoryTokenStore();
     final api = HospitalApiClient(
       client: MockClient((request) async {
-        if (request.url.path == '/api/auth/login') {
+        if (request.url.path == '/api/auth/hospital-login') {
           return _tokenResponse('access-old', 'refresh-old');
         }
         if (request.url.path == '/api/auth/me' &&
@@ -160,7 +160,7 @@ http.Response _sessionResponse(http.Request request,
         }),
         200);
   }
-  if (request.url.path == '/api/auth/login') {
+  if (request.url.path == '/api/auth/hospital-login') {
     return _tokenResponse(accessToken, 'refresh-one');
   }
   if (request.url.path == '/api/auth/logout') return http.Response('', 204);

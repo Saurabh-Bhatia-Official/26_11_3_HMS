@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hospital_management/core/auth/online_hospital_session.dart';
+import 'package:hospital_management/core/cache/tenant_cache.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:http/http.dart' as http;
 
 class OnlineApiException implements Exception {
@@ -22,6 +24,8 @@ class OnlineClinicalApi {
     Uri? baseUri,
     required Future<String?> Function() accessToken,
     required Future<String?> Function() refreshAccessToken,
+    this.expectedHospitalKey,
+    this.activeHospitalKeyReader,
   })  : _client = client ?? http.Client(),
         _baseUri = baseUri ??
             Uri.parse(const String.fromEnvironment(
@@ -35,9 +39,61 @@ class OnlineClinicalApi {
   final Uri _baseUri;
   final Future<String?> Function() _accessToken;
   final Future<String?> Function() _refreshAccessToken;
+  final String? expectedHospitalKey;
+  final String? Function()? activeHospitalKeyReader;
   Future<String?>? _refreshInFlight;
 
   void close() => _client.close();
+
+  String? _captureScopedKey() {
+    final activeReader = activeHospitalKeyReader;
+    final key = expectedHospitalKey ?? activeReader?.call();
+    if (key == null && activeReader == null) {
+      return null;
+    }
+    final scoped = TenantScope.requireScopedHospitalKey(key);
+    if (activeReader != null && activeReader() != scoped) {
+      throw const TenantContextException(
+        'Active hospital changed before online request started.',
+      );
+    }
+    return scoped;
+  }
+
+  void _verifyStillActive(String? capturedKey) {
+    if (capturedKey == null) return;
+    final activeReader = activeHospitalKeyReader;
+    if (activeReader != null && activeReader() != capturedKey) {
+      throw const TenantContextException(
+        'Discarded stale online response after hospital switch.',
+      );
+    }
+  }
+
+  void _validatePayloadTenant(dynamic decoded, String? capturedKey) {
+    if (capturedKey == null) return;
+    if (decoded is Map<String, dynamic>) {
+      if (!TenantScope.snapshotMatchesHospitalKey(decoded, capturedKey)) {
+        throw const TenantContextException(
+          'Rejected online payload belonging to a different hospital.',
+        );
+      }
+      final items = decoded['items'];
+      if (items is List) {
+        _validatePayloadTenant(items, capturedKey);
+      }
+    } else if (decoded is List) {
+      for (final item in decoded) {
+        if (item is Map &&
+            !TenantScope.snapshotMatchesHospitalKey(
+                Map<String, dynamic>.from(item), capturedKey)) {
+          throw const TenantContextException(
+            'Rejected online list item belonging to a different hospital.',
+          );
+        }
+      }
+    }
+  }
 
   Future<dynamic> request(
     String method,
@@ -46,27 +102,34 @@ class OnlineClinicalApi {
     Object? body,
     Set<int> expected = const {200},
   }) async {
+    final capturedKey = _captureScopedKey();
     final uri = _baseUri.resolve(path).replace(queryParameters: query);
     var token = await _accessToken();
+    _verifyStillActive(capturedKey);
     if (token == null || token.isEmpty) {
       throw const OnlineApiException(
           'Sign in to your Hospital account to continue.',
           statusCode: 401);
     }
     var response = await _send(method, uri, token, body);
+    _verifyStillActive(capturedKey);
     if (response.statusCode == 401) {
       token = await _refreshOnce();
+      _verifyStillActive(capturedKey);
       if (token == null || token.isEmpty) {
         throw const OnlineApiException(
             'Your online session has expired. Sign in again.',
             statusCode: 401);
       }
       response = await _send(method, uri, token, body);
+      _verifyStillActive(capturedKey);
     }
     if (!expected.contains(response.statusCode)) _throwResponse(response);
     if (response.statusCode == 204 || response.body.isEmpty) return null;
     try {
-      return jsonDecode(response.body);
+      final decoded = jsonDecode(response.body);
+      _validatePayloadTenant(decoded, capturedKey);
+      return decoded;
     } on FormatException {
       throw OnlineApiException('The server returned an invalid response.',
           statusCode: response.statusCode);
@@ -257,11 +320,84 @@ class OnlineClinicalApi {
 }
 
 final onlineClinicalApiProvider = Provider<OnlineClinicalApi>((ref) {
+  final hospitalKey = ref.watch(activeHospitalKeyProvider);
   final session = ref.read(onlineHospitalSessionProvider.notifier);
   final api = OnlineClinicalApi(
     accessToken: session.accessTokenForApi,
     refreshAccessToken: session.refreshAccessTokenForApi,
+    expectedHospitalKey: hospitalKey,
+    activeHospitalKeyReader: createActiveHospitalKeyReader(
+      ref,
+      initialHospitalKey: hospitalKey,
+    ),
   );
   ref.onDispose(api.close);
   return api;
+});
+
+Future<List<Map<String, dynamic>>> _loadOnlineClinicalList(
+  Ref ref,
+  String cacheKey,
+  Future<List<Map<String, dynamic>>> Function(OnlineClinicalApi api) fetcher,
+) async {
+  final session = ref.watch(onlineHospitalSessionProvider);
+  final hospitalKey = ref.watch(activeHospitalKeyProvider);
+  if (!session.isAuthenticated ||
+      !TenantScope.isScopedHospitalKey(hospitalKey)) {
+    return const <Map<String, dynamic>>[];
+  }
+  final scopedKey = hospitalKey!.trim();
+  final guard = TenantLiveGuard(ref, scopedKey);
+  final api = ref.watch(onlineClinicalApiProvider);
+  final result = await fetcher(api);
+  guard.assertStillActive(
+    'Discarded stale online clinical list after hospital switch.',
+  );
+  ref.read(tenantCacheCoordinatorProvider).dataCache.putIfCurrent(
+        expectedHospitalKey: scopedKey,
+        currentHospitalKey: guard.readLatestHospitalKey(),
+        key: cacheKey,
+        value: result,
+      );
+  return result;
+}
+
+/// Hospital-scoped online appointments provider.
+final onlineAppointmentsProvider =
+    FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) {
+  return _loadOnlineClinicalList(
+    ref,
+    'online_clinical_appointments',
+    (api) => api.appointments(),
+  );
+});
+
+/// Hospital-scoped online departments provider.
+final onlineDepartmentsProvider =
+    FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) {
+  return _loadOnlineClinicalList(
+    ref,
+    'online_clinical_departments',
+    (api) => api.departments(),
+  );
+});
+
+/// Hospital-scoped online doctors provider.
+final onlineDoctorsProvider =
+    FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) {
+  return _loadOnlineClinicalList(
+    ref,
+    'online_clinical_doctors',
+    (api) => api.doctors(),
+  );
+});
+
+/// Hospital-scoped online patients provider.
+final onlinePatientsProvider =
+    FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) {
+  return _loadOnlineClinicalList(
+    ref,
+    'online_clinical_patients',
+    (api) => api.patients(),
+  );
 });

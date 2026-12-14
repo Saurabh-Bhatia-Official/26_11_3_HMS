@@ -381,7 +381,11 @@ class SessionNotifier extends StateNotifier<SessionState> {
         selectedHospitalId: offlineHospitalId,
         selectedHospitalName: offlineHospitalName);
     if (error != null) return error;
-    final role = state.user?.role.trim().toUpperCase().replaceAll(' ', '_');
+    final sessionUser = state.user;
+    final role = (sessionUser?.backendRole ?? sessionUser?.role)
+        ?.trim()
+        .toUpperCase()
+        .replaceAll(' ', '_');
     final expectsPlatform = loginType.trim().toUpperCase() == 'SUPER_ADMIN';
     if ((expectsPlatform && role != 'SUPER_ADMIN') ||
         (!expectsPlatform && role == 'SUPER_ADMIN')) {

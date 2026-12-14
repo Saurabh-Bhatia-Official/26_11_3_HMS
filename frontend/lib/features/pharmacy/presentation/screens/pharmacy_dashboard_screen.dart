@@ -5,10 +5,10 @@ import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/widgets/kpi_card.dart';
 import 'package:hospital_management/core/widgets/section_header.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
-import 'package:hospital_management/data/remote/backend_api_client.dart';
 import 'package:hospital_management/data/remote/hms_remote_repository.dart';
 
 /// Professional Hospital Pharmacy & Medical Stock Inventory Management Screen.
@@ -37,6 +37,23 @@ class _PharmacyDashboardScreenState
   String _batchFilter = 'All'; // 'All', 'Near Expiry', 'Expired', 'Active'
 
   @override
+  void initState() {
+    super.initState();
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() {
+          _searchController.clear();
+          _searchQuery = '';
+          _selectedCategoryFilter = 'All';
+          _batchSearchController.clear();
+          _batchSearchQuery = '';
+          _batchFilter = 'All';
+        });
+      }
+    });
+  }
+
+  @override
   void dispose() {
     _searchController.dispose();
     _batchSearchController.dispose();
@@ -55,8 +72,12 @@ class _PharmacyDashboardScreenState
   }
 
   Future<void> _restockMedicine(int id, String name, int addQty) async {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     final db = ref.read(appDatabaseProvider);
-    await db.hmsDao.restockMedicine(id, addQty);
+    await db.hmsDao.restockMedicine(id, addQty, hospitalKey: hospitalKey);
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
     _invalidateAll();
 
     if (mounted) {
@@ -473,6 +494,9 @@ class _PharmacyDashboardScreenState
               onPressed: () async {
                 if (!(formKey.currentState?.validate() ?? false)) return;
 
+                final hospitalKey = TenantScope.requireScopedHospitalKey(
+                    ref.read(activeHospitalKeyProvider));
+                final guard = TenantRequestGuard(hospitalKey);
                 final db = ref.read(appDatabaseProvider);
                 final stock = int.tryParse(stockCtrl.text.trim()) ?? 0;
                 final reorder = int.tryParse(reorderCtrl.text.trim()) ?? 15;
@@ -498,7 +522,11 @@ class _PharmacyDashboardScreenState
                     reorderLevel: reorder,
                     mrpPaise: mrp,
                   );
-                  await db.hmsDao.updateMedicine(updated);
+                  await db.hmsDao
+                      .updateMedicine(updated, hospitalKey: hospitalKey);
+                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                    return;
+                  }
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
@@ -528,7 +556,11 @@ class _PharmacyDashboardScreenState
                     batchNo: batchCtrl.text.trim(),
                     expiryDate: expCtrl.text.trim(),
                     mrpPaise: mrp,
+                    hospitalKey: hospitalKey,
                   );
+                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                    return;
+                  }
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
@@ -572,8 +604,15 @@ class _PharmacyDashboardScreenState
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
             onPressed: () async {
+              final hospitalKey = TenantScope.requireScopedHospitalKey(
+                  ref.read(activeHospitalKeyProvider));
+              final guard = TenantRequestGuard(hospitalKey);
               final db = ref.read(appDatabaseProvider);
-              await db.hmsDao.deleteMedicine(item.id, item.name);
+              await db.hmsDao
+                  .deleteMedicine(item.id, item.name, hospitalKey: hospitalKey);
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               _invalidateAll();
               if (ctx.mounted) Navigator.pop(ctx);
               if (mounted) {
@@ -753,6 +792,9 @@ class _PharmacyDashboardScreenState
                     return;
                   }
 
+                  final hospitalKey = TenantScope.requireScopedHospitalKey(
+                      ref.read(activeHospitalKeyProvider));
+                  final guard = TenantRequestGuard(hospitalKey);
                   final db = ref.read(appDatabaseProvider);
                   final batch = MedicineBatchModel(
                     id: 0,
@@ -764,7 +806,10 @@ class _PharmacyDashboardScreenState
                     mrpPaise: mrp,
                     costPaise: cost,
                   );
-                  await db.hmsDao.insertBatch(batch);
+                  await db.hmsDao.insertBatch(batch, hospitalKey: hospitalKey);
+                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                    return;
+                  }
                   _invalidateAll();
                   if (ctx.mounted) Navigator.pop(ctx);
                   if (mounted) {
@@ -1036,11 +1081,15 @@ class _PharmacyDashboardScreenState
                     items: [item],
                   );
 
+                  final hospitalKey = TenantScope.requireScopedHospitalKey(
+                      ref.read(activeHospitalKeyProvider));
+                  final guard = TenantRequestGuard(hospitalKey);
+                  final isRemote =
+                      (ref.read(sessionProvider).user?.isRemote ?? false) &&
+                          !hospitalKey.startsWith('local_id:');
                   try {
-                    if (ref.read(sessionProvider).user?.isRemote ?? false) {
-                      await HmsRemoteRepository(
-                        ref.read(backendApiClientProvider),
-                      ).receiveStock(
+                    if (isRemote) {
+                      await ref.read(hmsRemoteRepositoryProvider).receiveStock(
                         medicineId: med.id,
                         batchNo: batchNo,
                         expiryDate: exp,
@@ -1051,7 +1100,12 @@ class _PharmacyDashboardScreenState
                             selectedSupplierId > 0 ? selectedSupplierId : null,
                       );
                     } else {
-                      await db.hmsDao.recordStockInward(po);
+                      await db.hmsDao
+                          .recordStockInward(po, hospitalKey: hospitalKey);
+                    }
+                    if (!guard.isStillActive(
+                        ref.read(activeHospitalKeyProvider))) {
+                      return;
                     }
                   } catch (error) {
                     if (ctx.mounted) {
@@ -1276,15 +1330,19 @@ class _PharmacyDashboardScreenState
                               batch.id == selectedBatchId &&
                               batch.medicineId == med.id)
                           .firstOrNull;
+                  final hospitalKey = TenantScope.requireScopedHospitalKey(
+                      ref.read(activeHospitalKeyProvider));
+                  final guard = TenantRequestGuard(hospitalKey);
+                  final isRemote =
+                      (ref.read(sessionProvider).user?.isRemote ?? false) &&
+                          !hospitalKey.startsWith('local_id:');
                   final db = ref.read(appDatabaseProvider);
                   try {
                     if (selectedBatch == null) {
                       throw StateError('Select an available stock batch.');
                     }
-                    if (ref.read(sessionProvider).user?.isRemote ?? false) {
-                      final repository = HmsRemoteRepository(
-                        ref.read(backendApiClientProvider),
-                      );
+                    if (isRemote) {
+                      final repository = ref.read(hmsRemoteRepositoryProvider);
                       await repository.adjustStock(
                         batchId: selectedBatch.id,
                         adjustmentQuantity: finalQty,
@@ -1297,7 +1355,12 @@ class _PharmacyDashboardScreenState
                         medicineName: med.name,
                         adjustmentQty: finalQty,
                         reason: fullReason,
+                        hospitalKey: hospitalKey,
                       );
+                    }
+                    if (!guard.isStillActive(
+                        ref.read(activeHospitalKeyProvider))) {
+                      return;
                     }
                   } catch (error) {
                     if (ctx.mounted) {
@@ -1448,22 +1511,28 @@ class _PharmacyDashboardScreenState
                 address: addrCtrl.text.trim(),
                 gstNo: gstCtrl.text.trim(),
               );
+              final hospitalKey = TenantScope.requireScopedHospitalKey(
+                  ref.read(activeHospitalKeyProvider));
+              final guard = TenantRequestGuard(hospitalKey);
               try {
                 final isRemote =
-                    ref.read(sessionProvider).user?.isRemote ?? false;
+                    (ref.read(sessionProvider).user?.isRemote ?? false) &&
+                        !hospitalKey.startsWith('local_id:');
                 if (isRemote) {
-                  await HmsRemoteRepository(ref.read(backendApiClientProvider))
-                      .saveSupplier(sup);
+                  await ref.read(hmsRemoteRepositoryProvider).saveSupplier(sup);
                 } else if (isEditing) {
                   await ref
                       .read(appDatabaseProvider)
                       .hmsDao
-                      .updateSupplier(sup);
+                      .updateSupplier(sup, hospitalKey: hospitalKey);
                 } else {
                   await ref
                       .read(appDatabaseProvider)
                       .hmsDao
-                      .insertSupplier(sup);
+                      .insertSupplier(sup, hospitalKey: hospitalKey);
+                }
+                if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                  return;
                 }
               } catch (error) {
                 if (mounted) {
@@ -2489,9 +2558,23 @@ class _PharmacyDashboardScreenState
                                         color: Colors.red, size: 18),
                                     tooltip: 'Delete Batch',
                                     onPressed: () async {
+                                      final hospitalKey =
+                                          TenantScope.requireScopedHospitalKey(
+                                              ref.read(
+                                                  activeHospitalKeyProvider));
+                                      final guard =
+                                          TenantRequestGuard(hospitalKey);
                                       final db = ref.read(appDatabaseProvider);
                                       await db.hmsDao.deleteBatch(
-                                          b.id, b.batchNo, b.medicineId);
+                                        b.id,
+                                        b.batchNo,
+                                        b.medicineId,
+                                        hospitalKey: hospitalKey,
+                                      );
+                                      if (!guard.isStillActive(ref
+                                          .read(activeHospitalKeyProvider))) {
+                                        return;
+                                      }
                                       _invalidateAll();
                                       if (mounted) {
                                         ScaffoldMessenger.of(context)

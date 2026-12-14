@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
@@ -14,7 +15,6 @@ import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
 import 'package:hospital_management/data/remote/hms_sync_service.dart';
 import 'package:uuid/uuid.dart';
-import 'package:hospital_management/core/providers/hms_providers.dart';
 
 class IpdAdmissionScreen extends ConsumerStatefulWidget {
   const IpdAdmissionScreen({super.key, required this.admissionId});
@@ -37,42 +37,69 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
 
   int get _parsedAdmissionId => int.tryParse(widget.admissionId) ?? 1;
 
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        _newNoteController.clear();
+      }
+    });
+  }
+
   Future<void> _addNote(int admissionId) async {
     final text = _newNoteController.text.trim();
     if (text.isEmpty) return;
 
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     final now = TimeOfDay.now();
     final timeStr = 'Today, ${now.format(context)}';
     setState(() => _isSaving = true);
-    final db = ref.read(appDatabaseProvider);
-    final admission = await db.hmsDao.getIpdAdmissionById(admissionId);
-    final noteUuid = const Uuid().v4();
+    try {
+      final db = ref.read(appDatabaseProvider);
+      final admission = await db.hmsDao
+          .getIpdAdmissionById(admissionId, hospitalKey: hospitalKey);
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+      if (admission == null) return;
+      final noteUuid = const Uuid().v4();
 
-    await db.hmsDao.addIpdNursingNote(admissionId, {
-      'uuid': noteUuid,
-      'time': timeStr,
-      'author': 'Duty Nurse',
-      'note': text,
-    });
-
-    if ((ref.read(sessionProvider).user?.isRemote ?? false) &&
-        admission != null &&
-        admission.uuid.isNotEmpty) {
-      await db.hmsDao.enqueueSyncOperation(
-        operationId: noteUuid,
-        resourceType: 'ipd-nursing-note',
-        method: 'POST',
-        path: '/api/ipd/admissions/${admission.uuid}/nursing-notes',
-        payloadJson: jsonEncode({'uuid': noteUuid, 'note': text}),
+      await db.hmsDao.addIpdNursingNote(
+        admissionId,
+        {
+          'uuid': noteUuid,
+          'time': timeStr,
+          'author': 'Duty Nurse',
+          'note': text,
+        },
+        hospitalKey: hospitalKey,
       );
-      await ref.read(hmsSyncServiceProvider).syncPending();
-    }
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
 
-    _newNoteController.clear();
-    ref.invalidate(ipdAdmissionDetailProvider(_parsedAdmissionId));
-    ref.invalidate(ipdAdmissionsListProvider);
-    if (!mounted) return;
-    setState(() => _isSaving = false);
+      final isRemoteUser = ref.read(sessionProvider).user?.isRemote ?? false;
+      if (isRemoteUser &&
+          !hospitalKey.startsWith('local_id:') &&
+          admission.uuid.isNotEmpty) {
+        await db.hmsDao.enqueueSyncOperation(
+          operationId: noteUuid,
+          resourceType: 'ipd-nursing-note',
+          method: 'POST',
+          path: '/api/ipd/admissions/${admission.uuid}/nursing-notes',
+          payloadJson: jsonEncode({'uuid': noteUuid, 'note': text}),
+          hospitalKey: hospitalKey,
+        );
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+        await ref.read(hmsSyncServiceProvider).syncPending();
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+      }
+
+      _newNoteController.clear();
+      ref.invalidate(ipdAdmissionDetailProvider(_parsedAdmissionId));
+      ref.invalidate(ipdAdmissionsListProvider);
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
   }
 
   void _insertQuickNote(String snippet) {
@@ -85,11 +112,24 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
 
   Future<void> _markMedicationGiven(
       int admissionId, int index, String medName) async {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     final db = ref.read(appDatabaseProvider);
-    await db.hmsDao
-        .updateIpdMedicationStatus(admissionId, index, 'Given', 'Duty Nurse');
-    final remoteSession = ref.read(sessionProvider).user?.isRemote ?? false;
-    final admission = await db.hmsDao.getIpdAdmissionById(admissionId);
+    await db.hmsDao.updateIpdMedicationStatus(
+      admissionId,
+      index,
+      'Given',
+      'Duty Nurse',
+      hospitalKey: hospitalKey,
+    );
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+    final isRemoteUser = ref.read(sessionProvider).user?.isRemote ?? false;
+    final remoteSession =
+        isRemoteUser && !hospitalKey.startsWith('local_id:');
+    final admission = await db.hmsDao
+        .getIpdAdmissionById(admissionId, hospitalKey: hospitalKey);
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
     if (remoteSession &&
         admission != null &&
         admission.uuid.isNotEmpty &&
@@ -108,8 +148,11 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
           'details': jsonEncode(medication),
           'medicationStatus': 'GIVEN',
         }),
+        hospitalKey: hospitalKey,
       );
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
       await ref.read(hmsSyncServiceProvider).syncPending();
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
     }
     ref.invalidate(ipdAdmissionDetailProvider(_parsedAdmissionId));
     ref.invalidate(ipdAdmissionsListProvider);
@@ -121,6 +164,9 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
   }
 
   void _discharge(IpdAdmissionModel admission) {
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -134,10 +180,20 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
           FilledButton(
             onPressed: () async {
               Navigator.pop(ctx);
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               final db = ref.read(appDatabaseProvider);
               await db.hmsDao.quickDischargePatient(
-                  admission.id, admission.bedNo,
-                  admissionUuid: admission.uuid, summary: admission.diagnosis);
+                admission.id,
+                admission.bedNo,
+                admissionUuid: admission.uuid,
+                summary: admission.diagnosis,
+                hospitalKey: hospitalKey,
+              );
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
               ref.invalidate(ipdAdmissionDetailProvider(_parsedAdmissionId));
               ref.invalidate(ipdAdmissionsListProvider);
               ref.invalidate(bedsListProvider);

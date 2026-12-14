@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/database/app_database.dart';
@@ -38,6 +39,22 @@ class _LabOrderDetailScreenState extends ConsumerState<LabOrderDetailScreen> {
   bool _isEditingReport = false;
   final List<Map<String, dynamic>> _parameters = [];
   final TextEditingController _notesController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _isEditingReport = widget.startInEditMode;
+    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
+      if (previous != next && mounted) {
+        setState(() {
+          _disposeParameters();
+          _notesController.clear();
+          _initialized = false;
+          _isEditingReport = widget.startInEditMode;
+        });
+      }
+    });
+  }
 
   @override
   void didUpdateWidget(covariant LabOrderDetailScreen oldWidget) {
@@ -90,6 +107,9 @@ class _LabOrderDetailScreenState extends ConsumerState<LabOrderDetailScreen> {
 
   Future<void> _verifyAndSave(LabOrderModel order) async {
     if (_isSaving) return;
+    final hospitalKey =
+        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final guard = TenantRequestGuard(hospitalKey);
     setState(() => _isSaving = true);
     final isEditingReport =
         _finalLabReportStatuses.contains(order.status.toLowerCase());
@@ -113,7 +133,9 @@ class _LabOrderDetailScreenState extends ConsumerState<LabOrderDetailScreen> {
         params,
         isEditingReport ? order.status : 'Completed',
         notes: notesText,
+        hospitalKey: hospitalKey,
       );
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
 
       _initParameters(params, notes: notesText);
       ref.invalidate(labOrdersListProvider);

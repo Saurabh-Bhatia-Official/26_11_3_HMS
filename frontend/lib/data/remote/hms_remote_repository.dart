@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/data/models/billing_models.dart';
 import 'package:hospital_management/data/models/lab_models.dart';
 import 'package:hospital_management/data/models/pharmacy_models.dart';
@@ -9,12 +11,70 @@ import 'package:hospital_management/data/models/staff_models.dart';
 import 'package:hospital_management/data/remote/backend_api_client.dart';
 
 class HmsRemoteRepository {
-  const HmsRemoteRepository(this._api);
+  const HmsRemoteRepository(
+    this._api, {
+    this.expectedHospitalKey,
+    this.activeHospitalKeyReader,
+  });
 
   final BackendApiClient _api;
+  final String? expectedHospitalKey;
+  final String? Function()? activeHospitalKeyReader;
+
+  String? _captureScopedKey() {
+    final activeReader = activeHospitalKeyReader;
+    final key = expectedHospitalKey ?? activeReader?.call();
+    if (key == null && activeReader == null) {
+      return null;
+    }
+    final scoped = TenantScope.requireScopedHospitalKey(key);
+    if (activeReader != null && activeReader() != scoped) {
+      throw const TenantContextException(
+        'Active hospital changed before remote request started.',
+      );
+    }
+    return scoped;
+  }
+
+  void _verifyStillActive(String? capturedKey) {
+    if (capturedKey == null) return;
+    final activeReader = activeHospitalKeyReader;
+    if (activeReader != null && activeReader() != capturedKey) {
+      throw const TenantContextException(
+        'Discarded stale remote response after hospital switch.',
+      );
+    }
+  }
+
+  void _validateMapPayload(Map<String, dynamic> map, String? capturedKey) {
+    _verifyStillActive(capturedKey);
+    if (capturedKey == null) return;
+    if (!TenantScope.snapshotMatchesHospitalKey(map, capturedKey)) {
+      throw const TenantContextException(
+        'Rejected remote payload belonging to a different hospital.',
+      );
+    }
+  }
+
+  void _validateListPayload(
+    List<Map<String, dynamic>> rows,
+    String? capturedKey,
+  ) {
+    _verifyStillActive(capturedKey);
+    if (capturedKey == null) return;
+    for (final row in rows) {
+      if (!TenantScope.snapshotMatchesHospitalKey(row, capturedKey)) {
+        throw const TenantContextException(
+          'Rejected remote payload belonging to a different hospital.',
+        );
+      }
+    }
+  }
 
   Future<List<StaffModel>> staff() async {
+    final capturedKey = _captureScopedKey();
     final rows = _asList(await _api.get('/api/staff'));
+    _validateListPayload(rows, capturedKey);
     return rows
         .map((row) => StaffModel.fromMap({
               'id': row['id'],
@@ -39,7 +99,9 @@ class HmsRemoteRepository {
   }
 
   Future<List<LabOrderModel>> labOrders() async {
+    final capturedKey = _captureScopedKey();
     final rows = _asList(await _api.get('/api/lab/orders'));
+    _validateListPayload(rows, capturedKey);
     return rows.map((row) {
       final results = _asList(row['results'] ?? const []);
       final parameters = results
@@ -75,7 +137,9 @@ class HmsRemoteRepository {
   }
 
   Future<List<MedicineModel>> medicines() async {
+    final capturedKey = _captureScopedKey();
     final rows = _asList(await _api.get('/api/pharmacy/medicines'));
+    _validateListPayload(rows, capturedKey);
     return rows
         .map((row) => MedicineModel.fromMap({
               'id': row['id'],
@@ -100,13 +164,17 @@ class HmsRemoteRepository {
   }
 
   Future<List<MedicineBatchModel>> batches() async {
+    final capturedKey = _captureScopedKey();
     final medicines = _asList(await _api.get('/api/pharmacy/medicines'));
+    _validateListPayload(medicines, capturedKey);
     final batches = <MedicineBatchModel>[];
     for (final medicine in medicines) {
       final medicineId = medicine['id'];
       if (medicineId is! int) continue;
+      _verifyStillActive(capturedKey);
       final rows = _asList(
           await _api.get('/api/pharmacy/medicines/$medicineId/batches'));
+      _validateListPayload(rows, capturedKey);
       batches.addAll(rows.map((row) => MedicineBatchModel.fromMap({
             'id': row['id'],
             'medicine_id': row['medicineId'],
@@ -127,7 +195,9 @@ class HmsRemoteRepository {
   }
 
   Future<List<SupplierModel>> suppliers() async {
+    final capturedKey = _captureScopedKey();
     final rows = _asList(await _api.get('/api/pharmacy/suppliers'));
+    _validateListPayload(rows, capturedKey);
     return rows
         .map((row) => SupplierModel.fromMap({
               'id': row['id'],
@@ -145,6 +215,7 @@ class HmsRemoteRepository {
   }
 
   Future<SupplierModel> saveSupplier(SupplierModel supplier) async {
+    final capturedKey = _captureScopedKey();
     final body = {
       'name': supplier.name,
       'contactPerson': supplier.contactPerson,
@@ -157,6 +228,7 @@ class HmsRemoteRepository {
         ? await _api.put('/api/pharmacy/suppliers/${supplier.id}', body: body)
         : await _api.post('/api/pharmacy/suppliers', body: body);
     final row = _asObject(response);
+    _validateMapPayload(row, capturedKey);
     return SupplierModel.fromMap({
       'id': row['id'],
       'uuid': row['uuid'],
@@ -180,6 +252,7 @@ class HmsRemoteRepository {
     required int mrpPaise,
     int? supplierId,
   }) async {
+    final capturedKey = _captureScopedKey();
     final value = await _api.post('/api/pharmacy/stock/receive', body: {
       'medicineId': medicineId,
       'batchNo': batchNo,
@@ -189,7 +262,9 @@ class HmsRemoteRepository {
       'mrpPaise': mrpPaise,
       'supplierId': supplierId,
     });
-    return _asObject(value);
+    final row = _asObject(value);
+    _validateMapPayload(row, capturedKey);
+    return row;
   }
 
   Future<Map<String, dynamic>> adjustStock({
@@ -197,16 +272,21 @@ class HmsRemoteRepository {
     required int adjustmentQuantity,
     required String reason,
   }) async {
+    final capturedKey = _captureScopedKey();
     final value = await _api.post('/api/pharmacy/stock/adjustments', body: {
       'batchId': batchId,
       'adjustmentQuantity': adjustmentQuantity,
       'reason': reason,
     });
-    return _asObject(value);
+    final row = _asObject(value);
+    _validateMapPayload(row, capturedKey);
+    return row;
   }
 
   Future<List<InvoiceModel>> invoices() async {
+    final capturedKey = _captureScopedKey();
     final rows = _asList(await _api.get('/api/billing/invoices'));
+    _validateListPayload(rows, capturedKey);
     return rows.map((row) {
       final items = _asList(row['items'] ?? const [])
           .map((item) => {
@@ -251,11 +331,14 @@ class HmsRemoteRepository {
   }
 
   Future<Map<String, dynamic>> dashboardStats({String? date}) async {
+    final capturedKey = _captureScopedKey();
     final value = await _api.get('/api/reports/dashboard/stats', query: {
       if (date != null) 'date': date,
     });
     final row = _asObject(value);
+    _validateMapPayload(row, capturedKey);
     final data = _asObject(row['data'] ?? row);
+    _validateMapPayload(data, capturedKey);
     final bedOcc = _asObject(data['bedOccupancy'] ?? const {});
     return {
       'todayOpdPatients': data['todayOpdPatients'] ?? 0,
@@ -277,11 +360,13 @@ class HmsRemoteRepository {
   }
 
   Future<Map<String, dynamic>> reportSummary({String? from, String? to}) async {
+    final capturedKey = _captureScopedKey();
     final value = await _api.get('/api/reports/summary', query: {
       if (from != null) 'from': from,
       if (to != null) 'to': to,
     });
     final row = _asObject(value);
+    _validateMapPayload(row, capturedKey);
     return {
       'revenuePaise': row['revenuePaise'] ?? 0,
       'currentOutstandingPaise': row['currentOutstandingPaise'] ?? 0,
@@ -299,7 +384,9 @@ class HmsRemoteRepository {
   }
 
   Future<List<StockAdjustmentModel>> stockAdjustments() async {
+    final capturedKey = _captureScopedKey();
     final rows = _asList(await _api.get('/api/pharmacy/stock/adjustments'));
+    _validateListPayload(rows, capturedKey);
     return rows
         .map((row) => StockAdjustmentModel.fromMap({
               'id': row['id'],
@@ -316,9 +403,12 @@ class HmsRemoteRepository {
 
   Future<List<DailyRevenueReportModel>> dailyRevenue(
       String from, String to) async {
+    final capturedKey = _captureScopedKey();
     final value =
         await _api.get('/api/reports/revenue', query: {'from': from, 'to': to});
-    return _asList(value)
+    final rows = _asList(value);
+    _validateListPayload(rows, capturedKey);
+    return rows
         .map((row) => DailyRevenueReportModel.fromMap({
               'date': row['date'],
               'total_revenue_paise':
@@ -359,3 +449,16 @@ class HmsRemoteRepository {
           ? 'Cash'
           : _title(payments.last['paymentMode'] as String? ?? 'cash');
 }
+
+/// Hospital-scoped [HmsRemoteRepository] provider bound to [activeHospitalKeyProvider].
+final hmsRemoteRepositoryProvider = Provider<HmsRemoteRepository>((ref) {
+  final hospitalKey = ref.watch(activeHospitalKeyProvider);
+  return HmsRemoteRepository(
+    ref.watch(backendApiClientProvider),
+    expectedHospitalKey: hospitalKey,
+    activeHospitalKeyReader: createActiveHospitalKeyReader(
+      ref,
+      initialHospitalKey: hospitalKey,
+    ),
+  );
+});

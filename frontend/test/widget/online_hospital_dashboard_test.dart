@@ -141,7 +141,7 @@ Map<String, dynamic> _emptyDashboard() => {
 
 Future<http.Response> _sessionResponse(http.Request request) async {
   final response = switch (request.url.path) {
-    '/api/auth/login' => _tokenResponse(),
+    '/api/auth/hospital-login' => _tokenResponse(),
     '/api/auth/me' => http.Response(
         jsonEncode({
           'id': 5,

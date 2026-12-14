@@ -337,9 +337,11 @@ void main() {
       remoteSession.logout();
 
       // Hospital Super Admin
-      final hsaErr = await remoteSession.login(
-        'hosp_super',
-        'HospitalPass12!',
+      final hsaErr = await remoteSession.loginWithHospitalId(
+        hospitalId: '123456789012',
+        username: 'hosp_super',
+        password: 'HospitalPass12!',
+        loginType: 'USER',
       );
       expect(hsaErr, isNull);
       expect(remoteSession.state.isAuthenticated, isTrue);
@@ -349,6 +351,14 @@ void main() {
       expect(remoteSession.state.user?.hospitalName,
           equals('City General Hospital'));
       remoteSession.logout();
+
+      final hsaPlatformErr = await remoteSession.loginWithHospitalId(
+        username: 'hosp_super',
+        password: 'HospitalPass12!',
+        loginType: 'SUPER_ADMIN',
+      );
+      expect(hsaPlatformErr, 'Platform Super Admin credentials are required.');
+      expect(remoteSession.state.isAuthenticated, isFalse);
     });
 
     test('16. Session unlock works for accounts persisted in app_users',

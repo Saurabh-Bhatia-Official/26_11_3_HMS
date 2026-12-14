@@ -1,4 +1,5 @@
 import 'package:drift/drift.dart';
+import 'package:hospital_management/core/providers/tenant_scope.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/database/tables/patient_allergies_table.dart';
 import 'package:hospital_management/data/database/tables/patients_table.dart';
@@ -10,53 +11,60 @@ class PatientsDao extends DatabaseAccessor<AppDatabase>
     with _$PatientsDaoMixin {
   PatientsDao(super.db);
 
-  // Patients
+  String _requireHospitalKey([String? explicitKey]) =>
+      TenantScope.requireScopedHospitalKey(
+        explicitKey ?? db.activeHospitalKey,
+      );
+
+  // ── Patients ──────────────────────────────────────────────────────────────
 
   Future<int> insertPatient(
     PatientsCompanion companion, {
-    required int hospitalId,
+    String? hospitalKey,
   }) {
-    if (!companion.hospitalId.present ||
-        companion.hospitalId.value != hospitalId) {
-      throw ArgumentError(
-        'Patient hospitalId must match the active hospital.',
+    final companionKey =
+        companion.hospitalKey.present ? companion.hospitalKey.value : null;
+    if (hospitalKey != null &&
+        companionKey != null &&
+        hospitalKey.trim() != companionKey.trim()) {
+      throw const TenantContextException(
+        'Mismatched hospitalKey on PatientsCompanion insert.',
       );
     }
-
-    return into(patients).insert(companion);
+    final key = _requireHospitalKey(hospitalKey ?? companionKey);
+    final scoped = companion.copyWith(hospitalKey: Value(key));
+    return into(patients).insert(scoped);
   }
 
   Future<bool> updatePatient(
     PatientsCompanion companion, {
-    required int hospitalId,
+    String? hospitalKey,
   }) async {
-    if (!companion.id.present) return false;
-
+    final companionKey =
+        companion.hospitalKey.present ? companion.hospitalKey.value : null;
+    if (hospitalKey != null &&
+        companionKey != null &&
+        hospitalKey.trim() != companionKey.trim()) {
+      throw const TenantContextException(
+        'Mismatched hospitalKey on PatientsCompanion update.',
+      );
+    }
+    final key = _requireHospitalKey(hospitalKey ?? companionKey);
+    if (!companion.id.present) {
+      throw ArgumentError('Patient id is required for updatePatient.');
+    }
     final id = companion.id.value;
-
-    // Do not allow an update to move a patient to another hospital.
-    final updateCompanion = companion.copyWith(
-      id: const Value.absent(),
-      hospitalId: const Value.absent(),
-    );
-
-    final changed = await (update(patients)
-          ..where(
-            (t) => t.id.equals(id) & t.hospitalId.equals(hospitalId),
-          ))
-        .write(updateCompanion);
-
-    return changed > 0;
+    final scoped = companion.copyWith(hospitalKey: Value(key));
+    final updated = await (update(patients)
+          ..where((t) => t.id.equals(id) & t.hospitalKey.equals(key)))
+        .write(scoped);
+    return updated > 0;
   }
 
-  Future<void> softDeletePatient(
-    int id, {
-    required int hospitalId,
-  }) async {
+  Future<void> softDeletePatient(int id, {String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
     await (update(patients)
-          ..where(
-            (t) => t.id.equals(id) & t.hospitalId.equals(hospitalId),
-          ))
+          ..where((t) => t.id.equals(id) & t.hospitalKey.equals(key)))
         .write(
       PatientsCompanion(
         isDeleted: const Value(true),
@@ -65,29 +73,37 @@ class PatientsDao extends DatabaseAccessor<AppDatabase>
     );
   }
 
-  Future<PatientRow?> findPatientById(
-    int id, {
-    required int hospitalId,
-  }) {
+  Future<PatientRow?> findPatientById(int id, {String? hospitalKey}) {
+    final key = _requireHospitalKey(hospitalKey);
     return (select(patients)
           ..where(
             (t) =>
                 t.id.equals(id) &
-                t.hospitalId.equals(hospitalId) &
+                t.hospitalKey.equals(key) &
                 t.isDeleted.equals(false),
           ))
         .getSingleOrNull();
   }
 
-  Future<PatientRow?> findPatientByUhid(
-    String uhid, {
-    required int hospitalId,
-  }) {
+  Future<PatientRow?> findPatientByUhid(String uhid, {String? hospitalKey}) {
+    final key = _requireHospitalKey(hospitalKey);
     return (select(patients)
           ..where(
             (t) =>
                 t.uhid.equals(uhid) &
-                t.hospitalId.equals(hospitalId) &
+                t.hospitalKey.equals(key) &
+                t.isDeleted.equals(false),
+          ))
+        .getSingleOrNull();
+  }
+
+  Future<PatientRow?> findPatientByUuid(String uuid, {String? hospitalKey}) {
+    final key = _requireHospitalKey(hospitalKey);
+    return (select(patients)
+          ..where(
+            (t) =>
+                t.uuid.equals(uuid) &
+                t.hospitalKey.equals(key) &
                 t.isDeleted.equals(false),
           ))
         .getSingleOrNull();
@@ -95,16 +111,16 @@ class PatientsDao extends DatabaseAccessor<AppDatabase>
 
   Future<List<PatientRow>> searchPatients(
     String query, {
-    required int hospitalId,
     int limit = 20,
     int offset = 0,
+    String? hospitalKey,
   }) {
+    final key = _requireHospitalKey(hospitalKey);
     final q = '%$query%';
-
     return (select(patients)
           ..where(
             (t) =>
-                t.hospitalId.equals(hospitalId) &
+                t.hospitalKey.equals(key) &
                 t.isDeleted.equals(false) &
                 (t.name.like(q) | t.uhid.like(q) | t.phone.like(q)),
           )
@@ -114,39 +130,37 @@ class PatientsDao extends DatabaseAccessor<AppDatabase>
   }
 
   Future<List<PatientRow>> getAllPatients({
-    required int hospitalId,
     int limit = 50,
     int offset = 0,
+    String? hospitalKey,
   }) {
+    final key = _requireHospitalKey(hospitalKey);
     return (select(patients)
-          ..where(
-            (t) => t.hospitalId.equals(hospitalId) & t.isDeleted.equals(false),
-          )
+          ..where((t) => t.hospitalKey.equals(key) & t.isDeleted.equals(false))
           ..orderBy([(t) => OrderingTerm.desc(t.createdAt)])
           ..limit(limit, offset: offset))
         .get();
   }
 
-  Future<PatientRow?> findPatientByPhone(
-    String phone, {
-    required int hospitalId,
-  }) {
+  Future<PatientRow?> findPatientByPhone(String phone, {String? hospitalKey}) {
+    final key = _requireHospitalKey(hospitalKey);
     return (select(patients)
           ..where(
             (t) =>
                 t.phone.equals(phone) &
-                t.hospitalId.equals(hospitalId) &
+                t.hospitalKey.equals(key) &
                 t.isDeleted.equals(false),
           ))
         .getSingleOrNull();
   }
 
-  // Allergies
+  // ── Allergies ─────────────────────────────────────────────────────────────
 
   Future<List<PatientAllergyRow>> getAllergiesForPatient(
     int patientId, {
-    required int hospitalId,
+    String? hospitalKey,
   }) async {
+    final key = _requireHospitalKey(hospitalKey);
     final query = select(patientAllergies).join([
       innerJoin(
         patients,
@@ -155,64 +169,42 @@ class PatientsDao extends DatabaseAccessor<AppDatabase>
     ])
       ..where(
         patientAllergies.patientId.equals(patientId) &
-            patients.hospitalId.equals(hospitalId) &
+            patientAllergies.hospitalKey.equals(key) &
+            patients.hospitalKey.equals(key) &
             patients.isDeleted.equals(false),
       )
       ..orderBy([OrderingTerm.asc(patientAllergies.allergen)]);
 
     final rows = await query.get();
-
     return rows.map((row) => row.readTable(patientAllergies)).toList();
   }
 
   Future<int> insertAllergy(
     PatientAllergiesCompanion companion, {
-    required int hospitalId,
-  }) {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
     if (!companion.patientId.present) {
-      throw ArgumentError('Allergy must have a patientId.');
+      throw ArgumentError('patientId is required for insertAllergy.');
     }
-
-    final patientId = companion.patientId.value;
-
-    return transaction(() async {
-      final patient = await findPatientById(
-        patientId,
-        hospitalId: hospitalId,
+    final parent = await findPatientById(
+      companion.patientId.value,
+      hospitalKey: key,
+    );
+    if (parent == null) {
+      throw const TenantContextException(
+        'Cannot add allergy for a patient outside the active hospital.',
       );
-
-      if (patient == null) {
-        throw StateError(
-          'Cannot add an allergy: patient does not belong to this hospital.',
-        );
-      }
-
-      return into(patientAllergies).insert(companion);
-    });
+    }
+    return into(patientAllergies).insert(
+      companion.copyWith(hospitalKey: Value(key)),
+    );
   }
 
-  Future<void> deleteAllergy(
-    int allergyId, {
-    required int hospitalId,
-  }) {
-    return transaction(() async {
-      final query = select(patientAllergies).join([
-        innerJoin(
-          patients,
-          patients.id.equalsExp(patientAllergies.patientId),
-        ),
-      ])
-        ..where(
-          patientAllergies.id.equals(allergyId) &
-              patients.hospitalId.equals(hospitalId),
-        );
-
-      final allergy = await query.getSingleOrNull();
-
-      if (allergy == null) return;
-
-      await (delete(patientAllergies)..where((t) => t.id.equals(allergyId)))
-          .go();
-    });
+  Future<void> deleteAllergy(int allergyId, {String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    await (delete(patientAllergies)
+          ..where((t) => t.id.equals(allergyId) & t.hospitalKey.equals(key)))
+        .go();
   }
 }

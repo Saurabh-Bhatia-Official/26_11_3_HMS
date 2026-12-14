@@ -3,11 +3,13 @@ import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 
 import 'package:hospital_management/data/database/daos/hms_dao.dart';
 import 'package:hospital_management/data/database/daos/patient_sync_dao.dart';
 import 'package:hospital_management/data/database/daos/patients_dao.dart';
 import 'package:hospital_management/data/database/daos/settings_dao.dart';
+import 'package:hospital_management/data/database/database_migration_v5.dart';
 import 'package:hospital_management/data/database/tables/patient_allergies_table.dart';
 import 'package:hospital_management/data/database/tables/patients_table.dart';
 import 'package:hospital_management/data/database/tables/settings_table.dart';
@@ -67,6 +69,25 @@ class AppDatabase extends _$AppDatabase {
 
   final int? _schemaVersionOverride;
 
+  /// Populated when a database upgrades through v4 -> v5 for diagnostics and
+  /// automated migration verification tests.
+  V5MigrationReport? lastV5MigrationReport;
+
+  /// Optional reactive hook bound by the provider layer to expose the active
+  /// canonical hospital ownership key (`local_id:...`, `online_id:...`, or
+  /// `uuid:...`) to DAOs when an explicit `hospitalKey` argument is omitted.
+  String? Function()? activeHospitalKeyResolver;
+
+  String? get activeHospitalKey => activeHospitalKeyResolver?.call();
+
+  int? _activeLocalHospitalId() {
+    final key = activeHospitalKey;
+    if (key != null && key.startsWith('local_id:')) {
+      return int.tryParse(key.substring('local_id:'.length));
+    }
+    return null;
+  }
+
   // ── Singleton ─────────────────────────────────────────────────────────────
 
   static AppDatabase? _instance;
@@ -91,225 +112,106 @@ class AppDatabase extends _$AppDatabase {
   // ── Schema ────────────────────────────────────────────────────────────────
 
   @override
-  int get schemaVersion => _schemaVersionOverride ?? 6;
+  int get schemaVersion => _schemaVersionOverride ?? 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onCreate: (m) async {
           await m.createAll();
-          // Version 5 is used only by migration tests to construct a legacy
-          // database before upgrading it to version 6.
-          if (schemaVersion >= 6) {
-            await _enforcePatientUuidUniqueness();
-          }
           await _createPatientSyncTables();
-          // Seed default settings.
-          await settingsDao.upsertSetting('uhid_prefix', 'UHID');
-          await settingsDao.upsertSetting('uhid_sequence', '0');
-          await settingsDao.upsertSetting('hospital_name', 'CareSync');
-          await settingsDao.upsertSetting('currency_symbol', '₹');
+          await DatabaseMigrationV5.createV5Indexes(this);
         },
         onUpgrade: (m, from, to) async {
           if (from < 2) {
-            // Older databases did not have the patient sync tables.
             await _createPatientSyncTables();
           }
 
           if (from < 3) {
-            // Preserve existing patients; do not guess their hospital owner.
-            await _addColumnIfMissing(
-              table: 'patients',
-              column: 'hospital_id',
-              definition: 'INTEGER',
-            );
+            // Add the nullable hospital ownership column without deleting
+            // or rewriting existing patient records.
+            final cols = await customSelect('PRAGMA table_info(patients)').get();
+            if (!cols.any((column) => column.data['name'] == 'hospital_id')) {
+              await customStatement(
+                'ALTER TABLE patients ADD COLUMN hospital_id INTEGER',
+              );
+            }
           }
 
           if (from < 4) {
             // ipd_admissions is created by HmsDao rather than Drift's table
-            // generator. Upgrade it only when the table already exists.
+            // generator. Upgrade it only when it already exists; HmsDao adds
+            // the column during startup for fresh databases.
             final tables = await customSelect(
-              "SELECT name FROM sqlite_master "
-              "WHERE type = 'table' AND name = 'ipd_admissions'",
+              "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ipd_admissions'",
             ).get();
-
             if (tables.isNotEmpty) {
-              await _addColumnIfMissing(
-                table: 'ipd_admissions',
-                column: 'discharge_info_json',
-                definition: 'TEXT',
-              );
+              final columns = await customSelect(
+                'PRAGMA table_info(ipd_admissions)',
+              ).get();
+              if (!columns.any(
+                (column) => column.data['name'] == 'discharge_info_json',
+              )) {
+                await customStatement(
+                  'ALTER TABLE ipd_admissions ADD COLUMN discharge_info_json TEXT',
+                );
+              }
             }
           }
 
           if (from < 5) {
-            // Preserve existing records. Legacy records remain unassigned
-            // until their actual hospital ownership is verified.
-
-            final outboxColumns = await customSelect(
-              'PRAGMA table_info(patient_sync_outbox)',
-            ).get();
-
-            final statesColumns = await customSelect(
-              'PRAGMA table_info(patient_sync_states)',
-            ).get();
-
-            final hasOutboxHospitalId = outboxColumns.any(
-              (column) => column.data['name'] == 'hospital_id',
+            lastV5MigrationReport = await DatabaseMigrationV5.upgrade(
+              this,
+              fromVersion: from,
             );
-
-            final hasStatesHospitalId = statesColumns.any(
-              (column) => column.data['name'] == 'hospital_id',
-            );
-
-            if (!hasOutboxHospitalId) {
-              await customStatement(
-                'ALTER TABLE patient_sync_outbox ADD COLUMN hospital_id INTEGER',
-              );
-            }
-
-            if (!hasStatesHospitalId) {
-              await customStatement(
-                'ALTER TABLE patient_sync_states ADD COLUMN hospital_id INTEGER',
-              );
-            }
-
-            await customStatement(
-              'CREATE INDEX IF NOT EXISTS patient_sync_outbox_hospital_idx '
-              'ON patient_sync_outbox(hospital_id, state)',
-            );
-
-            await customStatement(
-              'CREATE INDEX IF NOT EXISTS patient_sync_states_hospital_idx '
-              'ON patient_sync_states(hospital_id, patient_uuid)',
-            );
-          }
-
-          if (from < 6) {
-            await _enforcePatientUuidUniqueness();
           }
         },
       );
 
-  /// Enforces global patient UUID uniqueness without deleting or modifying
-  /// existing patient records.
-  ///
-  /// If legacy duplicates exist, triggers prevent new duplicates while
-  /// preserving the existing records for manual reconciliation.
-  Future<void> _enforcePatientUuidUniqueness() async {
-    final duplicates = await customSelect('''
-      SELECT uuid, COUNT(*) AS duplicate_count
-      FROM patients
-      GROUP BY uuid
-      HAVING COUNT(*) > 1
-    ''').get();
-
-    if (duplicates.isEmpty) {
-      await customStatement('''
-        DROP TRIGGER IF EXISTS patients_uuid_unique_insert
-      ''');
-
-      await customStatement('''
-        DROP TRIGGER IF EXISTS patients_uuid_unique_update
-      ''');
-
-      await customStatement('''
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_patients_uuid_unique
-        ON patients(uuid)
-      ''');
-    } else {
-      // Existing duplicate records are preserved. The trigger fallback
-      // prevents new collisions until legacy duplicates are reconciled.
-      await customStatement('''
-        DROP INDEX IF EXISTS idx_patients_uuid_unique
-      ''');
-
-      await customStatement('''
-        CREATE TRIGGER IF NOT EXISTS patients_uuid_unique_insert
-        BEFORE INSERT ON patients
-        WHEN EXISTS (
-          SELECT 1 FROM patients WHERE uuid = NEW.uuid
-        )
-        BEGIN
-          SELECT RAISE(ABORT, 'Duplicate patient UUID');
-        END
-      ''');
-
-      await customStatement('''
-        CREATE TRIGGER IF NOT EXISTS patients_uuid_unique_update
-        BEFORE UPDATE OF uuid ON patients
-        WHEN NEW.uuid <> OLD.uuid
-         AND EXISTS (
-           SELECT 1 FROM patients
-           WHERE uuid = NEW.uuid AND id <> OLD.id
-         )
-        BEGIN
-          SELECT RAISE(ABORT, 'Duplicate patient UUID');
-        END
-      ''');
-    }
-  }
-
-  /// Adds a SQLite column only when it is not already present.
-  Future<void> _addColumnIfMissing({
-    required String table,
-    required String column,
-    required String definition,
-  }) async {
-    final columns = await customSelect('PRAGMA table_info($table)').get();
-    final exists = columns.any((row) => row.data['name'] == column);
-
-    if (!exists) {
-      await customStatement(
-        'ALTER TABLE $table ADD COLUMN $column $definition',
-      );
-    }
-  }
-
   Future<void> _createPatientSyncTables() async {
     await customStatement('''
-      CREATE TABLE IF NOT EXISTS patient_sync_states (
-        patient_uuid TEXT NOT NULL PRIMARY KEY,
-        hospital_id INTEGER NOT NULL,
-        server_patient_id INTEGER,
-        canonical_uhid TEXT,
-        server_version INTEGER,
-        server_status TEXT,
-        sync_state TEXT NOT NULL DEFAULT 'PENDING',
-        last_error_code TEXT,
-        updated_at TEXT NOT NULL
-      )
-    ''');
-
+              CREATE TABLE IF NOT EXISTS patient_sync_states (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                hospital_key TEXT,
+                patient_uuid TEXT NOT NULL,
+                server_patient_id INTEGER,
+                canonical_uhid TEXT,
+                server_version INTEGER,
+                server_status TEXT,
+                sync_state TEXT NOT NULL DEFAULT 'PENDING',
+                last_error_code TEXT,
+                updated_at TEXT NOT NULL
+              )
+            ''');
     await customStatement('''
-      CREATE TABLE IF NOT EXISTS patient_sync_outbox (
-        operation_id TEXT NOT NULL PRIMARY KEY,
-        patient_uuid TEXT NOT NULL,
-        hospital_id INTEGER NOT NULL,
-        operation TEXT NOT NULL,
-        payload TEXT NOT NULL,
-        base_version INTEGER,
-        created_at TEXT NOT NULL,
-        attempt_count INTEGER NOT NULL DEFAULT 0,
-        state TEXT NOT NULL DEFAULT 'PENDING',
-        last_error_code TEXT
-      )
-    ''');
-
-    await _createPatientSyncIndexes();
-  }
-
-  Future<void> _createPatientSyncIndexes() async {
+              CREATE TABLE IF NOT EXISTS patient_sync_outbox (
+                operation_id TEXT NOT NULL PRIMARY KEY,
+                hospital_key TEXT,
+                patient_uuid TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                base_version INTEGER,
+                created_at TEXT NOT NULL,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                state TEXT NOT NULL DEFAULT 'PENDING',
+                last_error_code TEXT
+              )
+            ''');
     await customStatement(
-      'CREATE INDEX IF NOT EXISTS patient_sync_outbox_order_idx '
-      'ON patient_sync_outbox(hospital_id, state, created_at, operation_id)',
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_patient_sync_states_hospital_uuid '
+      'ON patient_sync_states(hospital_key, patient_uuid) '
+      'WHERE hospital_key IS NOT NULL',
     );
     await customStatement(
-      'CREATE INDEX IF NOT EXISTS patient_sync_outbox_patient_idx '
-      'ON patient_sync_outbox(hospital_id, patient_uuid, state)',
+      'CREATE INDEX IF NOT EXISTS idx_patient_sync_states_uuid '
+      'ON patient_sync_states(patient_uuid)',
     );
     await customStatement(
-      'CREATE INDEX IF NOT EXISTS patient_sync_states_hospital_idx '
-      'ON patient_sync_states(hospital_id, patient_uuid)',
+      'CREATE INDEX IF NOT EXISTS patient_sync_outbox_hospital_order_idx '
+      'ON patient_sync_outbox(hospital_key, state, created_at, operation_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS patient_sync_outbox_hospital_patient_idx '
+      'ON patient_sync_outbox(hospital_key, patient_uuid, state)',
     );
   }
 
@@ -335,13 +237,13 @@ class AppDatabase extends _$AppDatabase {
     await _seedDemoUsers();
   }
 
-  Future<String?> getSetting(String key) async {
-    final row = await settingsDao.getSetting(key);
+  Future<String?> getSetting(String key, {String? hospitalKey}) async {
+    final row = await settingsDao.getSetting(key, hospitalKey: hospitalKey);
     return row?.value;
   }
 
-  Future<void> saveSetting(String key, String value) =>
-      settingsDao.upsertSetting(key, value);
+  Future<void> saveSetting(String key, String value, {String? hospitalKey}) =>
+      settingsDao.upsertSetting(key, value, hospitalKey: hospitalKey);
 
   // ── User Authentication Storage ───────────────────────────────────────────
 
@@ -595,14 +497,17 @@ class AppDatabase extends _$AppDatabase {
     return hmsDao.isUsernameTaken(username, hospitalId: hospitalId);
   }
 
-  /// List all registered users from app_users plus any legacy/demo users.
-  Future<List<UserAuthRecord>> getAllUsers() async {
+  /// List registered users from `app_users` plus legacy/demo users, optionally
+  /// scoped to [hospitalId].
+  Future<List<UserAuthRecord>> getAllUsers({int? hospitalId}) async {
+    final effectiveHospitalId = hospitalId ?? _activeLocalHospitalId();
     final users = <UserAuthRecord>[];
     final seenUsernames = <String>{};
 
     // 1. Read persisted users from app_users (includes seeded demo & provisioned users)
     try {
-      final dbRows = await hmsDao.getAllUsers();
+      final dbRows =
+          await hmsDao.getAllUsers(hospitalId: effectiveHospitalId);
       for (final row in dbRows) {
         final uname = (row['username'] as String? ?? '').trim();
         if (uname.isEmpty) continue;
@@ -617,23 +522,28 @@ class AppDatabase extends _$AppDatabase {
           passwordHash:
               (row['passwordHash'] ?? row['password_hash'] ?? '') as String,
           hospitalId: (row['hospitalId'] ?? row['hospital_id']) as int?,
-          hospitalName:
-              (row['hospitalName'] ?? row['hospital_name']) as String?,
+          hospitalName: (row['hospitalName'] ?? row['hospital_name']) as String?,
           isDeleted: (row['is_deleted'] as int? ?? 0) == 1,
         ));
       }
     } catch (_) {}
 
-    // 2. Fallback demo users not yet in app_users
+    // 2. Fallback demo users not yet in app_users (demo hospital is id 1;
+    // global Super Admin has hospitalId == null).
     for (final demo in _demoUsers.values) {
+      final demoHospId = demo.id == 0 ? null : (demo.hospitalId ?? 1);
+      final matchesHospital = effectiveHospitalId == null ||
+          demoHospId == effectiveHospitalId ||
+          (demoHospId == null && demo.role.toLowerCase().contains('super'));
+      if (!matchesHospital) continue;
       if (seenUsernames.add(demo.username.toLowerCase())) {
         users.add(demo);
       }
     }
 
-    // 3. Legacy custom registered users from settings table
+    // 3. Legacy custom registered users from global settings entries
     final customRows = await customSelect(
-      "SELECT key, value FROM settings WHERE key LIKE 'custom_user_%'",
+      "SELECT key, value FROM settings WHERE key LIKE 'custom_user_%' AND (hospital_key = '' OR hospital_key IS NULL)",
     ).get();
 
     for (final r in customRows) {
@@ -642,6 +552,11 @@ class AppDatabase extends _$AppDatabase {
         try {
           final map = jsonDecode(jsonStr) as Map<String, dynamic>;
           final username = map['username'] as String;
+          final rowHospitalId = map['hospitalId'] as int?;
+          if (effectiveHospitalId != null &&
+              rowHospitalId != effectiveHospitalId) {
+            continue;
+          }
           if (seenUsernames.add(username.toLowerCase())) {
             users.add(UserAuthRecord(
               id: 100 + username.hashCode.abs() % 10000,
@@ -652,7 +567,7 @@ class AppDatabase extends _$AppDatabase {
               role: map['role'] as String? ?? 'Staff',
               email: map['email'] as String? ?? '',
               passwordHash: map['passwordHash'] as String? ?? '',
-              hospitalId: map['hospitalId'] as int?,
+              hospitalId: rowHospitalId,
               hospitalName: map['hospitalName'] as String?,
               isDeleted: false,
             ));
@@ -663,12 +578,45 @@ class AppDatabase extends _$AppDatabase {
     return users;
   }
 
-  /// Delete a user from the app_users table.
-  Future<void> deleteCustomUser(String username) async {
-    // Look up by username then delete
-    final user = await hmsDao.getUserByUsernameAndHospital(username);
-    if (user != null) {
-      await hmsDao.deleteUser(user['id'] as int, username);
+  /// Delete a user from the `app_users` table scoped by [hospitalId] (or
+  /// resolved active local hospital) so identically named users in another
+  /// hospital cannot be deleted cross-tenant.
+  Future<void> deleteCustomUser(String username, {int? hospitalId}) async {
+    final effectiveHospitalId = hospitalId ?? _activeLocalHospitalId();
+    if (effectiveHospitalId != null) {
+      final user = await hmsDao.getUserByUsernameAndHospital(
+        username,
+        hospitalId: effectiveHospitalId,
+      );
+      if (user != null) {
+        final targetHospId = (user['hospitalId'] ?? user['hospital_id']) as int?;
+        if (targetHospId == effectiveHospitalId) {
+          await hmsDao.deleteUser(
+            user['id'] as int,
+            username,
+            hospitalId: effectiveHospitalId,
+          );
+        }
+      }
+      return;
+    }
+
+    // Without an explicit hospital scope, allow deletion only when the
+    // username uniquely identifies a single active user across hospitals.
+    final matches = await customSelect(
+      'SELECT id, hospital_id FROM app_users '
+      'WHERE LOWER(TRIM(username)) = LOWER(TRIM(?)) AND is_deleted = 0',
+      variables: [Variable<String>(username)],
+    ).get();
+    if (matches.length > 1) {
+      throw const TenantContextException(
+        'Cannot delete user without hospital scope when username exists in multiple hospitals.',
+      );
+    }
+    if (matches.length == 1) {
+      final id = (matches.single.data['id'] as num).toInt();
+      final rowHospId = (matches.single.data['hospital_id'] as num?)?.toInt();
+      await hmsDao.deleteUser(id, username, hospitalId: rowHospId);
     }
   }
 
@@ -864,9 +812,26 @@ class RolePermissionRow {
 final appDatabaseProvider =
     Provider<AppDatabase>((ref) => AppDatabase.instance);
 
-/// Riverpod provider for all user accounts (Super Admin & Admin management)
-/// Riverpod provider for all user accounts (Super Admin & Admin management)
+/// Riverpod provider for hospital-scoped user accounts (Super Admin & Admin
+/// account management). Never exposes another hospital's local users when
+/// unauthenticated or signed in to an online hospital.
 final allUsersProvider = FutureProvider<List<UserAuthRecord>>((ref) async {
   final db = ref.watch(appDatabaseProvider);
-  return db.getAllUsers();
+  final tenant = ref.watch(activeTenantContextProvider);
+  final session = ref.watch(sessionProvider);
+  if (tenant == null || !TenantScope.isScopedHospitalKey(tenant.hospitalKey)) {
+    return const <UserAuthRecord>[];
+  }
+  final localHospitalId = tenant.localHospitalId;
+  if (localHospitalId == null) {
+    return const <UserAuthRecord>[];
+  }
+
+  final guard = TenantLiveGuard(ref, tenant.hospitalKey);
+  final users = await db.getAllUsers(hospitalId: localHospitalId);
+  guard.assertStillActive('Discarded stale user list after hospital switch.');
+  final isSuper =
+      session.user?.role.toLowerCase().contains('super') ?? false;
+  if (isSuper) return users;
+  return users.where((u) => u.hospitalId == localHospitalId).toList();
 });

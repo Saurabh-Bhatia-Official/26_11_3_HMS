@@ -704,142 +704,141 @@ class _AppShellState extends ConsumerState<AppShell> {
           ),
           actions: [
             // Super Admin Multi-Hospital Switcher
-            if ((user?.role.toLowerCase().contains('super') ?? false) &&
-                user?.isRemote != true)
-              Consumer(
-                builder: (context, ref, _) {
-                  final activeHosp = ref.watch(activeHospitalProvider);
-                  final allHospAsync = ref.watch(allHospitalsProvider);
-                  final hospitals = allHospAsync.value ?? [];
+            // if (user?.role.toLowerCase().contains('super') ?? false)
+            //   Consumer(
+            //     builder: (context, ref, _) {
+            //       final activeHosp = ref.watch(activeHospitalProvider);
+            //       final allHospAsync = ref.watch(allHospitalsProvider);
+            //       final hospitals = allHospAsync.value ?? [];
 
-                  return PopupMenuButton<String>(
-                    tooltip: 'Active Hospital (Super Admin Multi-Hospital)',
-                    offset: const Offset(0, 48),
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(
-                          horizontal: 4, vertical: 8),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: colorScheme.secondaryContainer
-                            .withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                            color:
-                                colorScheme.secondary.withValues(alpha: 0.3)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.domain_rounded,
-                              size: 16,
-                              color: colorScheme.onSecondaryContainer),
-                          const Gap(6),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 160),
-                            child: Text(
-                              activeHosp?.name ?? hospitalName,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                color: colorScheme.onSecondaryContainer,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const Gap(4),
-                          Icon(Icons.arrow_drop_down,
-                              size: 18,
-                              color: colorScheme.onSecondaryContainer),
-                        ],
-                      ),
-                    ),
-                    itemBuilder: (ctx) => [
-                      const PopupMenuItem<String>(
-                        enabled: false,
-                        child: Text(
-                          'SUPER ADMIN • MULTI-HOSPITAL',
-                          style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.grey),
-                        ),
-                      ),
-                      const PopupMenuDivider(),
-                      for (final h in hospitals)
-                        PopupMenuItem<String>(
-                          value: 'switch_${h.id}',
-                          child: Row(
-                            children: [
-                              Icon(
-                                h.id == activeHosp?.id
-                                    ? Icons.check_circle
-                                    : Icons.business_outlined,
-                                size: 16,
-                                color: h.id == activeHosp?.id
-                                    ? Colors.green
-                                    : Colors.grey,
-                              ),
-                              const Gap(8),
-                              Expanded(
-                                child: Text(
-                                  '${h.name} (${h.code})',
-                                  style: TextStyle(
-                                    fontWeight: h.id == activeHosp?.id
-                                        ? FontWeight.bold
-                                        : FontWeight.normal,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      const PopupMenuDivider(),
-                      const PopupMenuItem<String>(
-                        value: 'add_hospital',
-                        child: Row(
-                          children: [
-                            Icon(Icons.add_business_outlined,
-                                size: 16, color: Colors.blue),
-                            Gap(8),
-                            Text('Add New Hospital / Branch',
-                                style: TextStyle(
-                                    color: Colors.blue,
-                                    fontWeight: FontWeight.bold)),
-                          ],
-                        ),
-                      ),
-                    ],
-                    onSelected: (val) async {
-                      if (val == 'add_hospital') {
-                        _showAddHospitalDialog(context);
-                      } else if (val.startsWith('switch_')) {
-                        final id =
-                            int.tryParse(val.replaceFirst('switch_', ''));
-                        if (id != null) {
-                          final target =
-                              hospitals.firstWhere((h) => h.id == id);
-                          final switched = await authenticateAndSwitchHospital(
-                            context: context,
-                            ref: ref,
-                            hospital: target,
-                          );
-                          if (switched && context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                    'Switched to ${target.name} (${target.code})'),
-                                duration: const Duration(seconds: 2),
-                              ),
-                            );
-                          }
-                        }
-                      }
-                    },
-                  );
-                },
-              ),
+            //       return PopupMenuButton<String>(
+            //         tooltip: 'Active Hospital (Super Admin Multi-Hospital)',
+            //         offset: const Offset(0, 48),
+            //         child: Container(
+            //           margin: const EdgeInsets.symmetric(
+            //               horizontal: 4, vertical: 8),
+            //           padding: const EdgeInsets.symmetric(
+            //               horizontal: 10, vertical: 6),
+            //           decoration: BoxDecoration(
+            //             color: colorScheme.secondaryContainer
+            //                 .withValues(alpha: 0.7),
+            //             borderRadius: BorderRadius.circular(8),
+            //             border: Border.all(
+            //                 color:
+            //                     colorScheme.secondary.withValues(alpha: 0.3)),
+            //           ),
+            //           child: Row(
+            //             mainAxisSize: MainAxisSize.min,
+            //             children: [
+            //               Icon(Icons.domain_rounded,
+            //                   size: 16,
+            //                   color: colorScheme.onSecondaryContainer),
+            //               const Gap(6),
+            //               ConstrainedBox(
+            //                 constraints: const BoxConstraints(maxWidth: 160),
+            //                 child: Text(
+            //                   activeHosp?.name ?? hospitalName,
+            //                   style: TextStyle(
+            //                     fontSize: 12,
+            //                     fontWeight: FontWeight.bold,
+            //                     color: colorScheme.onSecondaryContainer,
+            //                   ),
+            //                   overflow: TextOverflow.ellipsis,
+            //                 ),
+            //               ),
+            //               const Gap(4),
+            //               Icon(Icons.arrow_drop_down,
+            //                   size: 18,
+            //                   color: colorScheme.onSecondaryContainer),
+            //             ],
+            //           ),
+            //         ),
+            //         itemBuilder: (ctx) => [
+            //           const PopupMenuItem<String>(
+            //             enabled: false,
+            //             child: Text(
+            //               'SUPER ADMIN • MULTI-HOSPITAL',
+            //               style: TextStyle(
+            //                   fontSize: 10,
+            //                   fontWeight: FontWeight.bold,
+            //                   color: Colors.grey),
+            //             ),
+            //           ),
+            //           const PopupMenuDivider(),
+            //           for (final h in hospitals)
+            //             PopupMenuItem<String>(
+            //               value: 'switch_${h.id}',
+            //               child: Row(
+            //                 children: [
+            //                   Icon(
+            //                     h.id == activeHosp?.id
+            //                         ? Icons.check_circle
+            //                         : Icons.business_outlined,
+            //                     size: 16,
+            //                     color: h.id == activeHosp?.id
+            //                         ? Colors.green
+            //                         : Colors.grey,
+            //                   ),
+            //                   const Gap(8),
+            //                   Expanded(
+            //                     child: Text(
+            //                       '${h.name} (${h.code})',
+            //                       style: TextStyle(
+            //                         fontWeight: h.id == activeHosp?.id
+            //                             ? FontWeight.bold
+            //                             : FontWeight.normal,
+            //                         fontSize: 13,
+            //                       ),
+            //                     ),
+            //                   ),
+            //                 ],
+            //               ),
+            //             ),
+            //           const PopupMenuDivider(),
+            //           const PopupMenuItem<String>(
+            //             value: 'add_hospital',
+            //             child: Row(
+            //               children: [
+            //                 Icon(Icons.add_business_outlined,
+            //                     size: 16, color: Colors.blue),
+            //                 Gap(8),
+            //                 Text('Add New Hospital / Branch',
+            //                     style: TextStyle(
+            //                         color: Colors.blue,
+            //                         fontWeight: FontWeight.bold)),
+            //               ],
+            //             ),
+            //           ),
+            //         ],
+            //         onSelected: (val) async {
+            //           if (val == 'add_hospital') {
+            //             _showAddHospitalDialog(context);
+            //           } else if (val.startsWith('switch_')) {
+            //             final id =
+            //                 int.tryParse(val.replaceFirst('switch_', ''));
+            //             if (id != null) {
+            //               final target =
+            //                   hospitals.firstWhere((h) => h.id == id);
+            //               final switched = await authenticateAndSwitchHospital(
+            //                 context: context,
+            //                 ref: ref,
+            //                 hospital: target,
+            //               );
+            //               if (switched && context.mounted) {
+            //                 ScaffoldMessenger.of(context).showSnackBar(
+            //                   SnackBar(
+            //                     content: Text(
+            //                         'Switched to ${target.name} (${target.code})'),
+            //                     duration: const Duration(seconds: 2),
+            //                   ),
+            //                 );
+            //               }
+            //             }
+            //           }
+            //         },
+            //       );
+            //     },
+            //   ),
 
             // Quick Search Dialog
             IconButton(

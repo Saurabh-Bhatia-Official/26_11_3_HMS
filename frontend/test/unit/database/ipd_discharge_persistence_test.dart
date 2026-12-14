@@ -10,6 +10,7 @@ void main() {
 
   setUp(() async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
+    db.activeHospitalKeyResolver = () => 'uuid:11111111-1111-4111-8111-111111111111';
     await db.open();
     await db.customStatement('''CREATE TABLE IF NOT EXISTS sync_outbox (
       operation_id TEXT PRIMARY KEY, resource_type TEXT NOT NULL, method TEXT NOT NULL,
@@ -22,10 +23,11 @@ void main() {
     )''');
     await db.customStatement('''
       INSERT INTO ipd_admissions (
-        uuid, patient_name, uhid, ward, bed_no, doctor_name, admit_date,
+        uuid, hospital_key, patient_name, uhid, ward, bed_no, doctor_name, admit_date,
         status, diagnosis
-      ) VALUES ('admission-1', 'Test Patient', 'UHID-1', 'General', 'B-1',
-        'Dr Test', '2026-11-28', 'Discharged', 'Stable')
+      ) VALUES ('admission-1', 'uuid:11111111-1111-4111-8111-111111111111',
+        'Test Patient', 'UHID-1', 'General', 'B-1', 'Dr Test', '2026-11-28',
+        'Discharged', 'Stable')
     ''');
   });
 
@@ -192,7 +194,7 @@ void main() {
 
   test('definitely unsent admission is retained and pending create/care are terminally suppressed', () async {
     await db.customStatement("UPDATE ipd_admissions SET status='Admitted' WHERE uuid='admission-1'");
-    await db.customStatement("INSERT INTO beds(bed_no,ward,bed_type,status,patient_name,uhid) VALUES('B-1','General','GEN','Occupied','Test Patient','UHID-1')");
+    await db.customStatement("INSERT INTO beds(hospital_key,bed_no,ward,bed_type,status,patient_name,uhid) VALUES('uuid:11111111-1111-4111-8111-111111111111','B-1','General','GEN','Occupied','Test Patient','UHID-1')");
     await db.hmsDao.enqueueSyncOperation(operationId: 'admission-1', resourceType: 'admission',
       method: 'POST', path: '/api/ipd/admissions', payloadJson: '{"uuid":"admission-1"}');
     await db.hmsDao.enqueueSyncOperation(operationId: 'care-1', resourceType: 'ipd-treatment',
