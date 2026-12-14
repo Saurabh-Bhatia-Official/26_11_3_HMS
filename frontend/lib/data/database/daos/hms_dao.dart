@@ -1,0 +1,3995 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:drift/drift.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
+import 'package:hospital_management/core/providers/tenant_scope.dart';
+import 'package:hospital_management/data/database/app_database.dart';
+import 'package:hospital_management/data/database/database_migration_v5.dart';
+import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:uuid/uuid.dart';
+
+/// Database Access Object for Hospital Management System core modules.
+///
+/// Uses direct SQLite operations via Drift to provide persistent storage
+/// across desktop sessions without hardcoded mock data.
+class HmsDao {
+  HmsDao(this.db);
+  final AppDatabase db;
+
+  String _esc(String? s) {
+    if (s == null) return '';
+    return s.replaceAll("'", "''");
+  }
+
+  String _requireHospitalKey([String? explicitKey]) =>
+      TenantScope.requireScopedHospitalKey(
+        explicitKey ?? db.activeHospitalKey,
+      );
+
+  /// Ensure all tables exist in SQLite and populate seed data if tables are empty.
+  Future<void> initTablesAndSeed() async {
+    // 1. Staff Table
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS staff (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        uuid TEXT,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL,
+        reg_no TEXT,
+        department TEXT,
+        phone TEXT,
+        email TEXT,
+        consultation_fee INTEGER DEFAULT 0,
+        status TEXT DEFAULT 'Active',
+        qualification TEXT,
+        created_at TEXT,
+        updated_at TEXT
+      );
+    ''');
+    try {
+      await db
+          .customStatement('ALTER TABLE staff ADD COLUMN qualification TEXT;');
+    } catch (_) {}
+    try {
+      await db.customStatement('ALTER TABLE staff ADD COLUMN updated_at TEXT;');
+    } catch (_) {}
+
+    // 2. Beds Table
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS beds (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        bed_no TEXT NOT NULL,
+        ward TEXT NOT NULL,
+        bed_type TEXT NOT NULL,
+        tariff_paise INTEGER DEFAULT 0,
+        status TEXT NOT NULL,
+        patient_name TEXT,
+        uhid TEXT,
+        created_at TEXT
+      );
+    ''');
+
+    // 3. Appointments Table
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS appointments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        token_no TEXT,
+        patient_name TEXT NOT NULL,
+        uhid TEXT NOT NULL,
+        doctor_name TEXT NOT NULL,
+        department TEXT NOT NULL,
+        date TEXT NOT NULL,
+        time_slot TEXT NOT NULL,
+        status TEXT NOT NULL,
+        visit_type TEXT NOT NULL,
+        notes TEXT,
+        created_at TEXT
+      );
+    ''');
+
+    // 4. OPD Visits Table
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS opd_visits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        appointment_id INTEGER,
+        uuid TEXT,
+        token_no TEXT,
+        patient_name TEXT NOT NULL,
+        uhid TEXT NOT NULL,
+        doctor_name TEXT NOT NULL,
+        department TEXT NOT NULL,
+        age_gender TEXT,
+        status TEXT NOT NULL,
+        complaint TEXT,
+        history TEXT,
+        examination TEXT,
+        diagnosis TEXT,
+        advice TEXT,
+        bp_sys TEXT,
+        bp_dia TEXT,
+        pulse TEXT,
+        temp TEXT,
+        spo2 TEXT,
+        weight TEXT,
+        height TEXT,
+        medications_json TEXT,
+        created_at TEXT
+      );
+    ''');
+
+    final opdVisitColumns =
+        await db.customSelect('PRAGMA table_info(opd_visits)').get();
+    if (!opdVisitColumns.any(
+      (column) => column.data['name'] == 'appointment_id',
+    )) {
+      await db.customStatement(
+        'ALTER TABLE opd_visits ADD COLUMN appointment_id INTEGER;',
+      );
+    }
+    if (!opdVisitColumns.any((column) => column.data['name'] == 'uuid')) {
+      await db.customStatement('ALTER TABLE opd_visits ADD COLUMN uuid TEXT;');
+    }
+    final missingOpdVisitUuids = await db
+        .customSelect(
+          "SELECT id FROM opd_visits WHERE uuid IS NULL OR uuid = ''",
+        )
+        .get();
+    for (final row in missingOpdVisitUuids) {
+      await db.customStatement(
+        "UPDATE opd_visits SET uuid = '${const Uuid().v4()}' WHERE id = ${row.data['id']}",
+      );
+    }
+
+    // 5. IPD Admissions Table
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS ipd_admissions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        uuid TEXT,
+        visit_uuid TEXT,
+        patient_name TEXT NOT NULL,
+        uhid TEXT NOT NULL,
+        ward TEXT NOT NULL,
+        bed_no TEXT NOT NULL,
+        doctor_name TEXT NOT NULL,
+        admit_date TEXT NOT NULL,
+        days INTEGER DEFAULT 1,
+        diagnosis TEXT,
+        status TEXT NOT NULL,
+        deposit_paise INTEGER DEFAULT 0,
+        notes_json TEXT,
+        medications_json TEXT,
+        discharge_info_json TEXT,
+        created_at TEXT
+      );
+    ''');
+    final admissionColumns =
+        await db.customSelect('PRAGMA table_info(ipd_admissions)').get();
+    if (db.schemaVersion >= 4 &&
+        !admissionColumns
+            .any((column) => column.data['name'] == 'discharge_info_json')) {
+      await db.customStatement(
+        'ALTER TABLE ipd_admissions ADD COLUMN discharge_info_json TEXT;',
+      );
+    }
+    if (!admissionColumns.any((column) => column.data['name'] == 'uuid')) {
+      await db
+          .customStatement('ALTER TABLE ipd_admissions ADD COLUMN uuid TEXT;');
+    }
+    if (!admissionColumns
+        .any((column) => column.data['name'] == 'visit_uuid')) {
+      await db.customStatement(
+          'ALTER TABLE ipd_admissions ADD COLUMN visit_uuid TEXT;');
+    }
+    final missingAdmissionUuids = await db
+        .customSelect(
+          "SELECT id FROM ipd_admissions WHERE uuid IS NULL OR uuid = ''",
+        )
+        .get();
+    for (final row in missingAdmissionUuids) {
+      await db.customStatement(
+        "UPDATE ipd_admissions SET uuid = '${const Uuid().v4()}' WHERE id = ${row.data['id']}",
+      );
+    }
+
+    // 6. Lab Orders Table
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS lab_orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        order_no TEXT NOT NULL,
+        patient_name TEXT NOT NULL,
+        uhid TEXT NOT NULL,
+        test_name TEXT NOT NULL,
+        doctor_name TEXT NOT NULL,
+        sample_type TEXT,
+        priority TEXT NOT NULL,
+        status TEXT NOT NULL,
+        ordered_at TEXT,
+        params_json TEXT,
+        sample_collected_at TEXT,
+        result_date TEXT,
+        technician_notes TEXT,
+        patient_id INTEGER DEFAULT 0,
+        test_id INTEGER DEFAULT 0,
+        updated_at TEXT,
+        created_at TEXT
+      );
+    ''');
+
+    final labColumns =
+        await db.customSelect('PRAGMA table_info(lab_orders)').get();
+    if (!labColumns.any((col) => col.data['name'] == 'result_date')) {
+      await db.customStatement(
+          'ALTER TABLE lab_orders ADD COLUMN result_date TEXT;');
+    }
+    if (!labColumns.any((col) => col.data['name'] == 'sample_collected_at')) {
+      await db.customStatement(
+          'ALTER TABLE lab_orders ADD COLUMN sample_collected_at TEXT;');
+    }
+    if (!labColumns.any((col) => col.data['name'] == 'technician_notes')) {
+      await db.customStatement(
+          'ALTER TABLE lab_orders ADD COLUMN technician_notes TEXT;');
+    }
+    if (!labColumns.any((col) => col.data['name'] == 'patient_id')) {
+      await db.customStatement(
+          'ALTER TABLE lab_orders ADD COLUMN patient_id INTEGER DEFAULT 0;');
+    }
+    if (!labColumns.any((col) => col.data['name'] == 'test_id')) {
+      await db.customStatement(
+          'ALTER TABLE lab_orders ADD COLUMN test_id INTEGER DEFAULT 0;');
+    }
+    if (!labColumns.any((col) => col.data['name'] == 'updated_at')) {
+      await db.customStatement(
+          'ALTER TABLE lab_orders ADD COLUMN updated_at TEXT;');
+    }
+
+    // 7. Medicines Table
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS medicines (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        name TEXT NOT NULL,
+        generic_name TEXT,
+        category TEXT,
+        stock_qty INTEGER DEFAULT 0,
+        reorder_level INTEGER DEFAULT 10,
+        unit TEXT DEFAULT 'Tablet',
+        supplier TEXT,
+        uuid TEXT,
+        form TEXT,
+        strength TEXT,
+        manufacturer TEXT,
+        tax_rate_pct REAL DEFAULT 0.0,
+        hsn_code TEXT,
+        rack_location TEXT,
+        mrp_paise INTEGER DEFAULT 0,
+        created_at TEXT,
+        updated_at TEXT
+      );
+    ''');
+    try {
+      await db.customStatement('ALTER TABLE medicines ADD COLUMN uuid TEXT;');
+    } catch (_) {}
+    try {
+      await db.customStatement('ALTER TABLE medicines ADD COLUMN form TEXT;');
+    } catch (_) {}
+    try {
+      await db
+          .customStatement('ALTER TABLE medicines ADD COLUMN strength TEXT;');
+    } catch (_) {}
+    try {
+      await db.customStatement(
+          'ALTER TABLE medicines ADD COLUMN manufacturer TEXT;');
+    } catch (_) {}
+    try {
+      await db.customStatement(
+          'ALTER TABLE medicines ADD COLUMN tax_rate_pct REAL DEFAULT 0.0;');
+    } catch (_) {}
+    try {
+      await db
+          .customStatement('ALTER TABLE medicines ADD COLUMN hsn_code TEXT;');
+    } catch (_) {}
+    try {
+      await db.customStatement(
+          'ALTER TABLE medicines ADD COLUMN rack_location TEXT;');
+    } catch (_) {}
+    try {
+      await db.customStatement(
+          'ALTER TABLE medicines ADD COLUMN mrp_paise INTEGER DEFAULT 0;');
+    } catch (_) {}
+    try {
+      await db
+          .customStatement('ALTER TABLE medicines ADD COLUMN updated_at TEXT;');
+    } catch (_) {}
+
+    // 8. Medicine Batches Table
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS medicine_batches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        medicine_id INTEGER,
+        medicine_name TEXT NOT NULL,
+        batch_no TEXT NOT NULL,
+        expiry_date TEXT NOT NULL,
+        stock_qty INTEGER DEFAULT 0,
+        mrp_paise INTEGER DEFAULT 0,
+        cost_paise INTEGER DEFAULT 0,
+        created_at TEXT
+      );
+    ''');
+
+    // 9. Invoices Table
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS invoices (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        invoice_no TEXT NOT NULL,
+        patient_name TEXT NOT NULL,
+        uhid TEXT NOT NULL,
+        bill_type TEXT NOT NULL,
+        subtotal_paise INTEGER DEFAULT 0,
+        tax_paise INTEGER DEFAULT 0,
+        total_paise INTEGER DEFAULT 0,
+        paid_paise INTEGER DEFAULT 0,
+        due_paise INTEGER DEFAULT 0,
+        payment_mode TEXT DEFAULT 'Cash',
+        status TEXT NOT NULL,
+        date_time TEXT NOT NULL,
+        items_json TEXT,
+        created_at TEXT
+      );
+    ''');
+
+    // 10. Audit Logs Table
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        user_name TEXT NOT NULL,
+        action TEXT NOT NULL,
+        entity TEXT NOT NULL,
+        details TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        created_at TEXT
+      );
+    ''');
+
+    // 11. Suppliers Table
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS suppliers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        uuid TEXT,
+        name TEXT NOT NULL,
+        contact_person TEXT,
+        phone TEXT,
+        email TEXT,
+        address TEXT,
+        gst_no TEXT,
+        created_at TEXT,
+        updated_at TEXT
+      );
+    ''');
+
+    // 12. Purchases Table (Stock Inward / GRN)
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS purchases (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        uuid TEXT,
+        invoice_no TEXT NOT NULL,
+        supplier_id INTEGER DEFAULT 0,
+        supplier_name TEXT NOT NULL,
+        invoice_date TEXT NOT NULL,
+        total_amount_paise INTEGER DEFAULT 0,
+        status TEXT DEFAULT 'received',
+        items_json TEXT,
+        created_at TEXT
+      );
+    ''');
+
+    // 13. Stock Adjustments Table
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS stock_adjustments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        medicine_id INTEGER,
+        medicine_name TEXT NOT NULL,
+        batch_no TEXT NOT NULL,
+        adjustment_qty INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        adjusted_by TEXT DEFAULT 'Pharmacist',
+        adjusted_at TEXT NOT NULL
+      );
+    ''');
+
+    // 14. Hospitals Table (Multi-Hospital Management for Super Admin)
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS hospitals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        uuid TEXT NOT NULL,
+        name TEXT NOT NULL,
+        code TEXT NOT NULL,
+        type TEXT NOT NULL,
+        address TEXT,
+        phone TEXT,
+        email TEXT,
+        tax_id TEXT,
+        status TEXT DEFAULT 'Active',
+        created_at TEXT
+      );
+    ''');
+
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS sync_outbox (
+        operation_id TEXT PRIMARY KEY,
+        hospital_key TEXT,
+        resource_type TEXT NOT NULL,
+        method TEXT NOT NULL,
+        path TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        completed_at TEXT
+      );
+    ''');
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS opd_sync_mappings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hospital_key TEXT,
+        local_visit_uuid TEXT NOT NULL,
+        local_visit_id INTEGER NOT NULL,
+        server_visit_id INTEGER NOT NULL,
+        server_visit_uuid TEXT NOT NULL,
+        acknowledged_at TEXT NOT NULL
+      );
+    ''');
+
+    // 15. App Users Table (Authentication with per-hospital scoping)
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS app_users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        uuid TEXT NOT NULL,
+        username TEXT NOT NULL,
+        full_name TEXT NOT NULL,
+        role TEXT NOT NULL,
+        email TEXT,
+        password_hash TEXT NOT NULL,
+        hospital_id INTEGER,
+        hospital_name TEXT,
+        is_deleted INTEGER DEFAULT 0,
+        created_at TEXT,
+        updated_at TEXT
+      );
+    ''');
+    await db.customStatement('''
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_app_users_username_hospital
+      ON app_users(username, hospital_id)
+      WHERE is_deleted = 0;
+    ''');
+
+    // Ensure v5 tenant indexes exist for newly initialized tables.
+    await DatabaseMigrationV5.createV5Indexes(db);
+
+    // Seed data if empty
+    await _seedIfEmpty();
+  }
+
+  void Function()? onSyncEnqueued;
+
+  Future<void> enqueueSyncOperation({
+    required String operationId,
+    required String resourceType,
+    required String method,
+    required String path,
+    required String payloadJson,
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    await db.customStatement(
+      '''
+      INSERT OR IGNORE INTO sync_outbox
+        (operation_id, hospital_key, resource_type, method, path, payload_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        operationId,
+        key,
+        resourceType,
+        method,
+        path,
+        payloadJson,
+        DateTime.now().toUtc().toIso8601String(),
+      ],
+    );
+    final hook = onSyncEnqueued;
+    if (hook != null) {
+      unawaited(Future.microtask(hook));
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> getPendingSyncOperations({
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db.customSelect(
+      '''
+      SELECT operation_id, resource_type, method, path, payload_json, attempts
+      FROM sync_outbox
+      WHERE status = 'pending'
+        AND hospital_key = ?
+        AND hospital_key IS NOT NULL
+        AND hospital_key != ''
+      ORDER BY created_at ASC
+      LIMIT 100
+      ''',
+      variables: [Variable<String>(key)],
+    ).get();
+    return rows.map((row) => row.data).toList();
+  }
+
+  Future<String?> getSyncOperationStatus(
+    String operationId, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db.customSelect(
+      'SELECT status FROM sync_outbox WHERE operation_id = ? AND hospital_key = ? LIMIT 1',
+      variables: [Variable<String>(operationId), Variable<String>(key)],
+    ).get();
+    return rows.isEmpty ? null : rows.first.data['status'] as String?;
+  }
+
+  Future<void> markSyncOperationComplete(
+    String operationId, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    await db.customStatement(
+      '''
+      UPDATE sync_outbox
+      SET status = 'completed', completed_at = ?, last_error = NULL
+      WHERE operation_id = ? AND hospital_key = ?
+      ''',
+      [DateTime.now().toUtc().toIso8601String(), operationId, key],
+    );
+  }
+
+  Future<void> saveOpdServerMapping({
+    required String localVisitUuid,
+    required int localVisitId,
+    required int serverVisitId,
+    required String serverVisitUuid,
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    await db.customStatement(
+      '''
+      INSERT INTO opd_sync_mappings
+        (hospital_key, local_visit_uuid, local_visit_id, server_visit_id, server_visit_uuid, acknowledged_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(hospital_key, local_visit_uuid) WHERE hospital_key IS NOT NULL DO UPDATE SET
+        server_visit_id = excluded.server_visit_id,
+        server_visit_uuid = excluded.server_visit_uuid,
+        acknowledged_at = excluded.acknowledged_at
+      ''',
+      [
+        key,
+        localVisitUuid,
+        localVisitId,
+        serverVisitId,
+        serverVisitUuid,
+        DateTime.now().toUtc().toIso8601String(),
+      ],
+    );
+  }
+
+  Future<Map<String, dynamic>?> getOpdServerMapping(
+    String localVisitUuid, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db.customSelect(
+      'SELECT * FROM opd_sync_mappings WHERE local_visit_uuid = ? AND hospital_key = ?',
+      variables: [Variable<String>(localVisitUuid), Variable<String>(key)],
+    ).get();
+    return rows.isEmpty ? null : rows.first.data;
+  }
+
+  Future<void> markSyncOperationFailed(
+    String operationId,
+    String error, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    await db.customStatement(
+      '''
+      UPDATE sync_outbox
+      SET status = 'failed', attempts = attempts + 1, last_error = ?
+      WHERE operation_id = ? AND hospital_key = ?
+      ''',
+      [error, operationId, key],
+    );
+  }
+
+  Future<int> getPendingSyncCount({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final row = await db.customSelect(
+      "SELECT count(*) as count FROM sync_outbox "
+      "WHERE status = 'pending' AND hospital_key = ? "
+      "AND hospital_key IS NOT NULL AND hospital_key != ''",
+      variables: [Variable<String>(key)],
+    ).getSingle();
+    return (row.data['count'] as int?) ?? 0;
+  }
+
+  Future<int> getFailedSyncCount({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final row = await db.customSelect(
+      "SELECT count(*) as count FROM sync_outbox "
+      "WHERE status = 'failed' AND hospital_key = ? "
+      "AND hospital_key IS NOT NULL AND hospital_key != ''",
+      variables: [Variable<String>(key)],
+    ).getSingle();
+    return (row.data['count'] as int?) ?? 0;
+  }
+
+  Future<void> retryAllFailedSyncOperations({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    await db.customStatement(
+      "UPDATE sync_outbox SET status = 'pending' "
+      "WHERE status = 'failed' AND hospital_key = ? "
+      "AND hospital_key IS NOT NULL AND hospital_key != ''",
+      [key],
+    );
+  }
+
+  Future<void> _seedIfEmpty() async {
+    final now = DateTime.now().toIso8601String();
+
+    const defaultHospKey = 'local_id:1';
+
+    // Hospitals Master if empty (Default Super Admin hospital & initial Hospital 1 settings)
+    final hospRes = await db
+        .customSelect('SELECT count(*) as count FROM hospitals')
+        .getSingle();
+    if ((hospRes.data['count'] as int) == 0) {
+      await db.customStatement('''
+        INSERT INTO hospitals (uuid, name, code, type, address, phone, email, tax_id, status, created_at)
+        VALUES ('00000000-0000-0000-0000-000000000001', 'CareSync Central Hospital', 'CS-CENTRAL', 'Multispeciality Hospital', '100 Medical Center Blvd, Health City', '+91 98765 00000', 'central@caresync.health', 'GSTIN27AABCT3518Q1Z5', 'Active', '$now')
+      ''');
+
+      // Seed default Hospital 1 settings only on initial hospital creation
+      // (never into global '', and never overwriting upgraded DBs).
+      for (final entry in const {
+        'uhid_prefix': 'UHID',
+        'uhid_sequence': '0',
+        'hospital_name': 'CareSync',
+        'currency_symbol': '₹',
+      }.entries) {
+        final existing = await db.settingsDao
+            .getHospitalSetting(entry.key, hospitalKey: defaultHospKey);
+        if (existing == null) {
+          await db.settingsDao.upsertHospitalSetting(
+            entry.key,
+            entry.value,
+            hospitalKey: defaultHospKey,
+          );
+        }
+      }
+    }
+
+    // System Audit Log if empty for default Hospital 1
+    final auditRes = await db
+        .customSelect('SELECT count(*) as count FROM audit_logs')
+        .getSingle();
+    if ((auditRes.data['count'] as int) == 0) {
+      await db.customStatement(
+        '''
+        INSERT INTO audit_logs (hospital_key, user_name, action, entity, details, timestamp, created_at)
+        VALUES (?, 'System', 'INITIALIZE', 'Hospital Database', 'Database initialized ready for clinical and administrative operations.', 'Just now', ?)
+        ''',
+        [defaultHospKey, now],
+      );
+    }
+  }
+
+  // ── Queries & Mutations ───────────────────────────────────────────────────
+
+  // Staff
+  Future<List<StaffModel>> getAllStaff({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM staff WHERE hospital_key = ? ORDER BY id ASC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => StaffModel.fromMap(r.data)).toList();
+  }
+
+  Future<void> insertStaff(StaffModel staff, {String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final now = DateTime.now().toIso8601String();
+    await db.customStatement(
+      '''
+      INSERT INTO staff (hospital_key, uuid, name, role, reg_no, department, phone, email, consultation_fee, status, qualification, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        key,
+        staff.uuid,
+        staff.name,
+        staff.role,
+        staff.regNo,
+        staff.department,
+        staff.phone,
+        staff.email,
+        staff.feePaise,
+        staff.status,
+        staff.qualification,
+        now,
+        now,
+      ],
+    );
+    await insertAuditLog(
+      'admin',
+      'CREATE',
+      'Staff #${staff.name}',
+      'Added staff member ${staff.name} (${staff.role})',
+      hospitalKey: key,
+    );
+  }
+
+  Future<void> updateStaff(StaffModel staff, {String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final now = DateTime.now().toIso8601String();
+    final affected = await db.customUpdate(
+      '''
+      UPDATE staff SET
+        name = ?,
+        role = ?,
+        reg_no = ?,
+        department = ?,
+        phone = ?,
+        email = ?,
+        consultation_fee = ?,
+        status = ?,
+        qualification = ?,
+        updated_at = ?
+      WHERE id = ? AND hospital_key = ?
+      ''',
+      variables: [
+        Variable<String>(staff.name),
+        Variable<String>(staff.role),
+        Variable<String>(staff.regNo),
+        Variable<String>(staff.department),
+        Variable<String>(staff.phone),
+        Variable<String>(staff.email),
+        Variable<int>(staff.feePaise),
+        Variable<String>(staff.status),
+        Variable<String>(staff.qualification),
+        Variable<String>(now),
+        Variable<int>(staff.id),
+        Variable<String>(key),
+      ],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'admin',
+        'UPDATE',
+        'Staff #${staff.name}',
+        'Updated staff profile for ${staff.name} (${staff.role})',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  Future<void> deleteStaff(int id, String name, {String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      'DELETE FROM staff WHERE id = ? AND hospital_key = ?',
+      variables: [Variable<int>(id), Variable<String>(key)],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'admin',
+        'DELETE',
+        'Staff #$name',
+        'Removed staff member $name (ID #$id)',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  Future<StaffModel?> getStaffById(int id, {String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM staff WHERE id = ? AND hospital_key = ?',
+          variables: [Variable<int>(id), Variable<String>(key)],
+        )
+        .get();
+    if (rows.isEmpty) return null;
+    return StaffModel.fromMap(rows.first.data);
+  }
+
+  // Beds
+  Future<List<BedModel>> getAllBeds({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM beds WHERE hospital_key = ? ORDER BY id ASC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => BedModel.fromMap(r.data)).toList();
+  }
+
+  Future<int> insertBed(BedModel bed, {String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final now = DateTime.now().toIso8601String();
+    final id = await db.customInsert(
+      '''
+      INSERT INTO beds (hospital_key, bed_no, ward, bed_type, tariff_paise, status, patient_name, uhid, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      variables: [
+        Variable<String>(key),
+        Variable<String>(bed.bedNo),
+        Variable<String>(bed.ward),
+        Variable<String>(bed.type),
+        Variable<int>(bed.tariffPaise),
+        Variable<String>(bed.status),
+        bed.patientName != null
+            ? Variable<String>(bed.patientName!)
+            : const Variable<String>(null),
+        bed.uhid != null
+            ? Variable<String>(bed.uhid!)
+            : const Variable<String>(null),
+        Variable<String>(now),
+      ],
+    );
+    await insertAuditLog(
+      'admin',
+      'CREATE',
+      'Bed #${bed.bedNo}',
+      'Added bed ${bed.bedNo} (${bed.ward} - ${bed.type})',
+      hospitalKey: key,
+    );
+    return id;
+  }
+
+  Future<void> updateBed(BedModel bed, {String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      '''
+      UPDATE beds SET
+        bed_no = ?,
+        ward = ?,
+        bed_type = ?,
+        tariff_paise = ?,
+        status = ?
+      WHERE id = ? AND hospital_key = ?
+      ''',
+      variables: [
+        Variable<String>(bed.bedNo),
+        Variable<String>(bed.ward),
+        Variable<String>(bed.type),
+        Variable<int>(bed.tariffPaise),
+        Variable<String>(bed.status),
+        Variable<int>(bed.id),
+        Variable<String>(key),
+      ],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'admin',
+        'UPDATE',
+        'Bed #${bed.bedNo}',
+        'Updated bed details for ${bed.bedNo}',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  Future<void> deleteBed(int id, String bedNo, {String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      'DELETE FROM beds WHERE id = ? AND hospital_key = ?',
+      variables: [Variable<int>(id), Variable<String>(key)],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'admin',
+        'DELETE',
+        'Bed #$bedNo',
+        'Deleted bed $bedNo',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  Future<void> deleteAllBeds({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    await db.customStatement(
+      'DELETE FROM beds WHERE hospital_key = ?',
+      [key],
+    );
+    await insertAuditLog(
+      'admin',
+      'DELETE_ALL',
+      'Beds Master',
+      'Cleared all bed and ward records',
+      hospitalKey: key,
+    );
+  }
+
+  // Hospitals (Multi-Hospital Management for Super Admin)
+  Future<List<HospitalModel>> getAllHospitals() async {
+    final rows =
+        await db.customSelect('SELECT * FROM hospitals ORDER BY id ASC').get();
+    return rows.map((r) => HospitalModel.fromMap(r.data)).toList();
+  }
+
+  Future<HospitalModel?> getHospitalById(int id) async {
+    final rows =
+        await db.customSelect('SELECT * FROM hospitals WHERE id = $id').get();
+    if (rows.isEmpty) return null;
+    return HospitalModel.fromMap(rows.first.data);
+  }
+
+  Future<int> insertHospital(HospitalModel hospital) async {
+    final now = DateTime.now().toIso8601String();
+    final uuid = hospital.uuid.isNotEmpty
+        ? hospital.uuid
+        : 'hosp-${DateTime.now().millisecondsSinceEpoch}';
+    final id = await db.customInsert('''
+      INSERT INTO hospitals (uuid, name, code, type, address, phone, email, tax_id, status, created_at)
+      VALUES ('${_esc(uuid)}', '${_esc(hospital.name)}', '${_esc(hospital.code)}', '${_esc(hospital.type)}', '${_esc(hospital.address)}', '${_esc(hospital.phone)}', '${_esc(hospital.email)}', '${_esc(hospital.taxId)}', '${_esc(hospital.status)}', '$now')
+    ''');
+    await insertAuditLog(
+      'superadmin',
+      'CREATE',
+      'Hospital #${hospital.name}',
+      'Added hospital entity ${hospital.name} (${hospital.code})',
+      hospitalKey: 'local_id:$id',
+    );
+    return id;
+  }
+
+  /// Creates a hospital and automatically provisions Super Admin, Admin, Doctor, Nurse,
+  /// Staff, Lab Technician, and Pharmacist accounts with separate credentials and staff records.
+  Future<int> createHospitalWithDefaultStaff({
+    required HospitalModel hospital,
+    required String superAdminUsername,
+    required String superAdminFullName,
+    required String superAdminEmail,
+    required String superAdminPassword,
+    required String adminUsername,
+    required String adminPassword,
+    required String doctorUsername,
+    required String doctorPassword,
+    required String nurseUsername,
+    required String nursePassword,
+    required String staffUsername,
+    required String staffPassword,
+    String? labUsername,
+    String? labPassword,
+    String? pharmacyUsername,
+    String? pharmacyPassword,
+  }) async {
+    final hospId = await insertHospital(hospital);
+    final now = DateTime.now().toIso8601String();
+    final code = hospital.code.trim();
+
+    // 1. Super Admin
+    await insertUser(
+      uuid: 'user-${DateTime.now().millisecondsSinceEpoch}-sa',
+      username: superAdminUsername.trim(),
+      fullName: superAdminFullName.trim(),
+      role: 'Super Admin',
+      passwordHash: createPasswordHash(superAdminPassword),
+      email: superAdminEmail.trim(),
+      hospitalId: hospId,
+      hospitalName: hospital.name,
+    );
+
+    // 2. Hospital Admin
+    await insertUser(
+      uuid: 'user-${DateTime.now().millisecondsSinceEpoch}-adm',
+      username: adminUsername.trim(),
+      fullName: '${hospital.name} Administrator',
+      role: 'Admin',
+      passwordHash: createPasswordHash(adminPassword),
+      email: 'admin@${code.toLowerCase()}.local',
+      hospitalId: hospId,
+      hospitalName: hospital.name,
+    );
+
+    // 3. Doctor
+    await insertUser(
+      uuid: 'user-${DateTime.now().millisecondsSinceEpoch}-doc',
+      username: doctorUsername.trim(),
+      fullName: 'Dr. ${hospital.name} Physician',
+      role: 'Doctor',
+      passwordHash: createPasswordHash(doctorPassword),
+      email: 'doctor@${code.toLowerCase()}.local',
+      hospitalId: hospId,
+      hospitalName: hospital.name,
+    );
+
+    // 4. Nurse
+    await insertUser(
+      uuid: 'user-${DateTime.now().millisecondsSinceEpoch}-nur',
+      username: nurseUsername.trim(),
+      fullName: 'Staff Nurse ($code)',
+      role: 'Nurse',
+      passwordHash: createPasswordHash(nursePassword),
+      email: 'nurse@${code.toLowerCase()}.local',
+      hospitalId: hospId,
+      hospitalName: hospital.name,
+    );
+
+    // 5. Staff / Receptionist
+    await insertUser(
+      uuid: 'user-${DateTime.now().millisecondsSinceEpoch}-stf',
+      username: staffUsername.trim(),
+      fullName: 'Front Desk Staff ($code)',
+      role: 'Receptionist',
+      passwordHash: createPasswordHash(staffPassword),
+      email: 'staff@${code.toLowerCase()}.local',
+      hospitalId: hospId,
+      hospitalName: hospital.name,
+    );
+
+    // 6. Lab Technician
+    final effectiveLabUser = labUsername?.trim().isNotEmpty == true
+        ? labUsername!.trim()
+        : '${code.toLowerCase()}_lab';
+    final effectiveLabPass =
+        labPassword?.isNotEmpty == true ? labPassword! : 'Lab@1234';
+    await insertUser(
+      uuid: 'user-${DateTime.now().millisecondsSinceEpoch}-lab',
+      username: effectiveLabUser,
+      fullName: 'Laboratory Technician ($code)',
+      role: 'Lab Technician',
+      passwordHash: createPasswordHash(effectiveLabPass),
+      email: 'lab@${code.toLowerCase()}.local',
+      hospitalId: hospId,
+      hospitalName: hospital.name,
+    );
+
+    // 7. Pharmacist
+    final effectivePharUser = pharmacyUsername?.trim().isNotEmpty == true
+        ? pharmacyUsername!.trim()
+        : '${code.toLowerCase()}_pharmacy';
+    final effectivePharPass = pharmacyPassword?.isNotEmpty == true
+        ? pharmacyPassword!
+        : 'Pharmacy@1234';
+    await insertUser(
+      uuid: 'user-${DateTime.now().millisecondsSinceEpoch}-phr',
+      username: effectivePharUser,
+      fullName: 'Chief Pharmacist ($code)',
+      role: 'Pharmacist',
+      passwordHash: createPasswordHash(effectivePharPass),
+      email: 'pharmacy@${code.toLowerCase()}.local',
+      hospitalId: hospId,
+      hospitalName: hospital.name,
+    );
+
+    // Seed initial hospital settings and default staff scoped to newHospKey.
+    final newHospKey = 'local_id:$hospId';
+    await db.settingsDao.upsertHospitalSetting(
+      'hospital_name',
+      hospital.name,
+      hospitalKey: newHospKey,
+    );
+    await db.settingsDao.upsertHospitalSetting(
+      'uhid_prefix',
+      code.isNotEmpty ? code : 'UHID',
+      hospitalKey: newHospKey,
+    );
+    await db.settingsDao.upsertHospitalSetting(
+      'uhid_sequence',
+      '0',
+      hospitalKey: newHospKey,
+    );
+    await db.settingsDao.upsertHospitalSetting(
+      'currency_symbol',
+      '₹',
+      hospitalKey: newHospKey,
+    );
+
+    await db.customStatement('''
+      INSERT INTO staff (hospital_key, uuid, name, role, reg_no, department, phone, email, consultation_fee, status, qualification, created_at, updated_at)
+      VALUES
+        ('$newHospKey', 'staff-${DateTime.now().millisecondsSinceEpoch}-1', 'Dr. ${hospital.name} Physician', 'Doctor', 'REG-$code-01', 'General Medicine', '${hospital.phone}', 'doctor@${code.toLowerCase()}.local', 50000, 'Active', 'MBBS, MD', '$now', '$now'),
+        ('$newHospKey', 'staff-${DateTime.now().millisecondsSinceEpoch}-2', 'Staff Nurse ($code)', 'Nurse', 'REG-$code-02', 'Nursing', '${hospital.phone}', 'nurse@${code.toLowerCase()}.local', 0, 'Active', 'B.Sc Nursing', '$now', '$now'),
+        ('$newHospKey', 'staff-${DateTime.now().millisecondsSinceEpoch}-3', 'Front Desk Staff ($code)', 'Receptionist', 'REG-$code-03', 'Administration', '${hospital.phone}', 'staff@${code.toLowerCase()}.local', 0, 'Active', 'B.Com', '$now', '$now'),
+        ('$newHospKey', 'staff-${DateTime.now().millisecondsSinceEpoch}-4', 'Laboratory Technician ($code)', 'Lab Technician', 'REG-$code-04', 'Pathology & Lab', '${hospital.phone}', 'lab@${code.toLowerCase()}.local', 0, 'Active', 'DMLT', '$now', '$now'),
+        ('$newHospKey', 'staff-${DateTime.now().millisecondsSinceEpoch}-5', 'Chief Pharmacist ($code)', 'Pharmacist', 'REG-$code-05', 'Pharmacy', '${hospital.phone}', 'pharmacy@${code.toLowerCase()}.local', 0, 'Active', 'B.Pharm', '$now', '$now');
+    ''');
+
+    return hospId;
+  }
+
+  // ── App Users (Authentication with per-hospital scoping) ──────────────────
+
+  Future<List<Map<String, dynamic>>> getAllUsers({
+    int? hospitalId,
+  }) async {
+    // Hospital-scoped accounts plus global Super Admin accounts (hospital_id IS NULL).
+    final filter = hospitalId != null
+        ? " WHERE (hospital_id = $hospitalId OR (hospital_id IS NULL AND LOWER(role) LIKE '%super%')) AND is_deleted = 0"
+        : ' WHERE is_deleted = 0';
+
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM app_users$filter ORDER BY CASE WHEN hospital_id IS NULL THEN 0 ELSE 1 END, id ASC',
+        )
+        .get();
+
+    return rows.map((r) {
+      final row = Map<String, dynamic>.from(r.data);
+
+      row['passwordHash'] = row['password_hash'] ?? row['passwordHash'];
+      row['password_hash'] = row['passwordHash'];
+
+      row['fullName'] = row['full_name'] ?? row['fullName'];
+      row['full_name'] = row['fullName'];
+
+      row['hospitalId'] = row['hospital_id'] ?? row['hospitalId'];
+      row['hospital_id'] = row['hospitalId'];
+
+      row['hospitalName'] = row['hospital_name'] ?? row['hospitalName'];
+      row['hospital_name'] = row['hospitalName'];
+
+      return row;
+    }).toList();
+  }
+
+  Future<Map<String, dynamic>?> getUserByUsernameAndHospital(
+    String username, {
+    int? hospitalId,
+  }) async {
+    final lower = _esc(username.trim().toLowerCase());
+
+    final filter = hospitalId != null
+        ? '''
+        WHERE LOWER(TRIM(username)) = '$lower'
+        AND (hospital_id = $hospitalId OR (hospital_id IS NULL AND LOWER(role) LIKE '%super%'))
+        AND is_deleted = 0
+        ORDER BY CASE WHEN hospital_id = $hospitalId THEN 0 ELSE 1 END, id ASC
+      '''
+        : '''
+        WHERE LOWER(TRIM(username)) = '$lower'
+        AND is_deleted = 0
+        ORDER BY CASE WHEN hospital_id IS NULL THEN 0 ELSE 1 END, id ASC
+      ''';
+
+    final rows =
+        await db.customSelect('SELECT * FROM app_users $filter LIMIT 1').get();
+
+    if (rows.isEmpty) return null;
+
+    final row = Map<String, dynamic>.from(rows.first.data);
+
+    row['passwordHash'] = row['password_hash'] ?? row['passwordHash'];
+    row['password_hash'] = row['passwordHash'];
+
+    row['fullName'] = row['full_name'] ?? row['fullName'];
+    row['full_name'] = row['fullName'];
+
+    row['hospitalId'] = row['hospital_id'] ?? row['hospitalId'];
+    row['hospital_id'] = row['hospitalId'];
+
+    row['hospitalName'] = row['hospital_name'] ?? row['hospitalName'];
+    row['hospital_name'] = row['hospitalName'];
+
+    return row;
+  }
+
+  Future<bool> isUsernameTaken(String username, {int? hospitalId}) async {
+    final lower = username.trim().toLowerCase();
+    final filter = hospitalId != null
+        ? " WHERE LOWER(TRIM(username)) = LOWER(TRIM('$lower')) AND hospital_id = $hospitalId AND is_deleted = 0"
+        : " WHERE LOWER(TRIM(username)) = LOWER(TRIM('$lower')) AND is_deleted = 0";
+    final rows =
+        await db.customSelect('SELECT id FROM app_users$filter LIMIT 1').get();
+    return rows.isNotEmpty;
+  }
+
+  Future<int> insertUser({
+    required String uuid,
+    required String username,
+    required String fullName,
+    required String role,
+    required String passwordHash,
+    String? email,
+    int? hospitalId,
+    String? hospitalName,
+  }) async {
+    final now = DateTime.now().toIso8601String();
+    final id = await db.customInsert('''
+      INSERT INTO app_users (uuid, username, full_name, role, email, password_hash, hospital_id, hospital_name, is_deleted, created_at, updated_at)
+      VALUES ('${_esc(uuid)}', '${_esc(username)}', '${_esc(fullName)}', '${_esc(role)}', '${_esc(email ?? '')}', '${_esc(passwordHash)}', ${hospitalId ?? 'NULL'}, '${_esc(hospitalName ?? '')}', 0, '$now', '$now')
+    ''');
+    if (hospitalId != null && hospitalId >= 0) {
+      await insertAuditLog(
+        'superadmin',
+        'CREATE',
+        'User #$username',
+        'Created user account $username (role: $role) for hospital: ${hospitalName ?? 'None'}',
+        hospitalKey: 'local_id:$hospitalId',
+      );
+    }
+    return id;
+  }
+
+  Future<int> updateUser({
+    required int id,
+    required String username,
+    required String fullName,
+    required String role,
+    required String passwordHash,
+    String? email,
+    int? hospitalId,
+    String? hospitalName,
+  }) async {
+    final now = DateTime.now().toIso8601String();
+    final affected = hospitalId != null
+        ? await db.customUpdate(
+            '''
+            UPDATE app_users SET
+              username = ?,
+              full_name = ?,
+              role = ?,
+              email = ?,
+              password_hash = ?,
+              hospital_id = ?,
+              hospital_name = ?,
+              updated_at = ?
+            WHERE id = ? AND hospital_id = ?
+            ''',
+            variables: [
+              Variable<String>(username),
+              Variable<String>(fullName),
+              Variable<String>(role),
+              Variable<String>(email ?? ''),
+              Variable<String>(passwordHash),
+              Variable<int>(hospitalId),
+              Variable<String>(hospitalName ?? ''),
+              Variable<String>(now),
+              Variable<int>(id),
+              Variable<int>(hospitalId),
+            ],
+          )
+        : await db.customUpdate(
+            '''
+            UPDATE app_users SET
+              username = ?,
+              full_name = ?,
+              role = ?,
+              email = ?,
+              password_hash = ?,
+              hospital_id = NULL,
+              hospital_name = ?,
+              updated_at = ?
+            WHERE id = ?
+            ''',
+            variables: [
+              Variable<String>(username),
+              Variable<String>(fullName),
+              Variable<String>(role),
+              Variable<String>(email ?? ''),
+              Variable<String>(passwordHash),
+              Variable<String>(hospitalName ?? ''),
+              Variable<String>(now),
+              Variable<int>(id),
+            ],
+          );
+    if (affected > 0 && hospitalId != null && hospitalId >= 0) {
+      await insertAuditLog(
+        'superadmin',
+        'UPDATE',
+        'User #$username',
+        'Updated user account $username (role: $role)',
+        hospitalKey: 'local_id:$hospitalId',
+      );
+    }
+    return id;
+  }
+
+  Future<void> deleteUser(int id, String username, {int? hospitalId}) async {
+    final affected = hospitalId != null
+        ? await db.customUpdate(
+            'DELETE FROM app_users WHERE id = ? AND hospital_id = ?',
+            variables: [Variable<int>(id), Variable<int>(hospitalId)],
+          )
+        : await db.customUpdate(
+            'DELETE FROM app_users WHERE id = ?',
+            variables: [Variable<int>(id)],
+          );
+    if (affected > 0 && hospitalId != null && hospitalId >= 0) {
+      await insertAuditLog(
+        'superadmin',
+        'DELETE',
+        'User #$username',
+        'Deleted user account $username',
+        hospitalKey: 'local_id:$hospitalId',
+      );
+    }
+  }
+
+  Future<void> updateHospital(HospitalModel hospital) async {
+    await db.customStatement('''
+      UPDATE hospitals SET
+        name = '${_esc(hospital.name)}',
+        code = '${_esc(hospital.code)}',
+        type = '${_esc(hospital.type)}',
+        address = '${_esc(hospital.address)}',
+        phone = '${_esc(hospital.phone)}',
+        email = '${_esc(hospital.email)}',
+        tax_id = '${_esc(hospital.taxId)}',
+        status = '${_esc(hospital.status)}'
+      WHERE id = ${hospital.id}
+    ''');
+    await insertAuditLog(
+      'superadmin',
+      'UPDATE',
+      'Hospital #${hospital.name}',
+      'Updated hospital profile for ${hospital.name}',
+      hospitalKey: 'local_id:${hospital.id}',
+    );
+  }
+
+  Future<void> deleteHospital(int id, String name) async {
+    await db.customStatement('DELETE FROM hospitals WHERE id = $id');
+    await insertAuditLog(
+      'superadmin',
+      'DELETE',
+      'Hospital #$name',
+      'Deleted hospital entity $name',
+      hospitalKey: 'local_id:$id',
+    );
+  }
+
+  Future<void> updateBedStatus(
+    String bedNo,
+    String status, {
+    String? patientName,
+    String? uhid,
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      'UPDATE beds SET status = ?, patient_name = ?, uhid = ? '
+      'WHERE bed_no = ? AND hospital_key = ?',
+      variables: [
+        Variable<String>(status),
+        patientName != null
+            ? Variable<String>(patientName)
+            : const Variable<String>(null),
+        uhid != null ? Variable<String>(uhid) : const Variable<String>(null),
+        Variable<String>(bedNo),
+        Variable<String>(key),
+      ],
+    );
+    if (affected <= 0) return;
+
+    await insertAuditLog(
+      'admin',
+      'UPDATE',
+      'Bed #$bedNo',
+      'Changed bed status to $status',
+      hospitalKey: key,
+    );
+    try {
+      await enqueueSyncOperation(
+        operationId: 'bed_${bedNo}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'bed',
+        method: 'PUT',
+        path: '/api/admissions/beds/$bedNo',
+        payloadJson: jsonEncode({
+          'bedNo': bedNo,
+          'status': status,
+          'patientName': patientName,
+          'uhid': uhid,
+        }),
+        hospitalKey: key,
+      );
+    } catch (_) {}
+  }
+
+  // Appointments
+  Future<List<AppointmentModel>> getAllAppointments({
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM appointments WHERE hospital_key = ? ORDER BY id DESC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => AppointmentModel.fromMap(r.data)).toList();
+  }
+
+  Future<void> _checkDuplicateAppointment(
+    AppointmentModel appointment, {
+    int excludeId = 0,
+    required String hospitalKey,
+  }) async {
+    final patientCondition = appointment.uhid.trim().toUpperCase() == 'WALK-IN'
+        ? '''
+            UPPER(TRIM(uhid)) = 'WALK-IN'
+            AND LOWER(TRIM(patient_name)) =
+                LOWER(TRIM('${_esc(appointment.patientName)}'))
+          '''
+        : '''
+            LOWER(TRIM(uhid)) =
+                LOWER(TRIM('${_esc(appointment.uhid)}'))
+          ''';
+
+    final rows = await db.customSelect(
+      '''
+      SELECT id
+      FROM appointments
+      WHERE hospital_key = ?
+        AND LOWER(TRIM(doctor_name)) = LOWER(TRIM(?))
+        AND LOWER(TRIM(date)) = LOWER(TRIM(?))
+        AND LOWER(TRIM(time_slot)) = LOWER(TRIM(?))
+        AND $patientCondition
+        AND id != ?
+      LIMIT 1
+      ''',
+      variables: [
+        Variable<String>(hospitalKey),
+        Variable<String>(appointment.doctorName),
+        Variable<String>(appointment.date),
+        Variable<String>(appointment.timeSlot),
+        Variable<int>(excludeId),
+      ],
+    ).get();
+
+    if (rows.isNotEmpty) {
+      throw StateError(
+        'This patient already has an appointment with this doctor '
+        'at the selected date and time.',
+      );
+    }
+  }
+
+  Future<void> insertAppointment(
+    AppointmentModel appointment, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    await _checkDuplicateAppointment(appointment, hospitalKey: key);
+    final now = DateTime.now().toIso8601String();
+    await db.customStatement(
+      '''
+      INSERT INTO appointments (hospital_key, token_no, patient_name, uhid, doctor_name, department, date, time_slot, status, visit_type, notes, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        key,
+        appointment.tokenNo,
+        appointment.patientName,
+        appointment.uhid,
+        appointment.doctorName,
+        appointment.department,
+        appointment.date,
+        appointment.timeSlot,
+        appointment.status,
+        appointment.visitType,
+        appointment.notes,
+        now,
+      ],
+    );
+    await insertAuditLog(
+      'reception',
+      'BOOK',
+      'Appointment #${appointment.patientName}',
+      'Booked appointment for ${appointment.patientName} with ${appointment.doctorName}',
+      hospitalKey: key,
+    );
+    try {
+      await enqueueSyncOperation(
+        operationId:
+            'apt_${appointment.tokenNo}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'appointment',
+        method: 'POST',
+        path: '/api/appointments',
+        payloadJson: jsonEncode({
+          'tokenNo': appointment.tokenNo,
+          'patientName': appointment.patientName,
+          'uhid': appointment.uhid,
+          'doctorName': appointment.doctorName,
+          'department': appointment.department,
+          'date': appointment.date,
+          'timeSlot': appointment.timeSlot,
+          'status': appointment.status,
+          'visitType': appointment.visitType,
+          'notes': appointment.notes,
+        }),
+        hospitalKey: key,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> updateAppointmentStatus(
+    int id,
+    String status, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      'UPDATE appointments SET status = ? WHERE id = ? AND hospital_key = ?',
+      variables: [
+        Variable<String>(status),
+        Variable<int>(id),
+        Variable<String>(key),
+      ],
+    );
+    if (affected <= 0) return;
+
+    await insertAuditLog(
+      'reception',
+      'UPDATE',
+      'Appointment #$id',
+      'Changed appointment status to $status',
+      hospitalKey: key,
+    );
+    try {
+      await enqueueSyncOperation(
+        operationId:
+            'apt_status_${id}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'appointment',
+        method: 'PUT',
+        path: '/api/appointments/$id/status',
+        payloadJson: jsonEncode({'status': status}),
+        hospitalKey: key,
+      );
+    } catch (_) {}
+  }
+
+  Future<int> startOpdForAppointment(
+    AppointmentModel appointment, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    if (appointment.id <= 0) {
+      throw ArgumentError('Invalid appointment ID');
+    }
+
+    final ownedAppt = await db.customSelect(
+      'SELECT id FROM appointments WHERE id = ? AND hospital_key = ? LIMIT 1',
+      variables: [Variable<int>(appointment.id), Variable<String>(key)],
+    ).get();
+    if (ownedAppt.isEmpty) {
+      throw const TenantContextException(
+        'Cannot start OPD visit for an appointment outside the active hospital.',
+      );
+    }
+
+    // Prevent duplicate OPD visits for the same appointment in this hospital.
+    final existing = await db.customSelect(
+      'SELECT id FROM opd_visits WHERE appointment_id = ? AND hospital_key = ?',
+      variables: [Variable<int>(appointment.id), Variable<String>(key)],
+    ).get();
+    if (existing.isNotEmpty) {
+      if (appointment.status.trim().toLowerCase() != 'in consultation') {
+        await updateAppointmentStatus(
+          appointment.id,
+          'In Consultation',
+          hospitalKey: key,
+        );
+      }
+      return existing.first.data['id'] as int;
+    }
+
+    final now = DateTime.now().toIso8601String();
+    final visitUuid = const Uuid().v4();
+    final visitId = await db.customInsert(
+      '''
+      INSERT INTO opd_visits (
+        hospital_key, uuid, appointment_id, token_no, patient_name, uhid,
+        doctor_name, department, age_gender, status,
+        complaint, history, examination, diagnosis, advice,
+        bp_sys, bp_dia, pulse, temp, spo2, weight, height,
+        medications_json, created_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?, ?, '', 'Waiting',
+        '', '', '', '', '', '', '', '', '', '', '', '', '[]', ?
+      )
+      ''',
+      variables: [
+        Variable<String>(key),
+        Variable<String>(visitUuid),
+        Variable<int>(appointment.id),
+        Variable<String>(appointment.tokenNo),
+        Variable<String>(appointment.patientName),
+        Variable<String>(appointment.uhid),
+        Variable<String>(appointment.doctorName),
+        Variable<String>(appointment.department),
+        Variable<String>(now),
+      ],
+    );
+
+    await updateAppointmentStatus(
+      appointment.id,
+      'In Consultation',
+      hospitalKey: key,
+    );
+    await insertAuditLog(
+      'reception',
+      'CREATE',
+      'OPD Visit #$visitId',
+      'Started OPD for appointment #${appointment.id} (${appointment.patientName})',
+      hospitalKey: key,
+    );
+
+    return visitId;
+  }
+
+  Future<void> updateAppointment(
+    AppointmentModel appointment, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    await _checkDuplicateAppointment(
+      appointment,
+      excludeId: appointment.id,
+      hospitalKey: key,
+    );
+
+    final affected = await db.customUpdate(
+      '''
+      UPDATE appointments SET
+        patient_name = ?,
+        uhid = ?,
+        doctor_name = ?,
+        department = ?,
+        date = ?,
+        time_slot = ?,
+        status = ?,
+        visit_type = ?,
+        notes = ?
+      WHERE id = ? AND hospital_key = ?
+      ''',
+      variables: [
+        Variable<String>(appointment.patientName),
+        Variable<String>(appointment.uhid),
+        Variable<String>(appointment.doctorName),
+        Variable<String>(appointment.department),
+        Variable<String>(appointment.date),
+        Variable<String>(appointment.timeSlot),
+        Variable<String>(appointment.status),
+        Variable<String>(appointment.visitType),
+        Variable<String>(appointment.notes),
+        Variable<int>(appointment.id),
+        Variable<String>(key),
+      ],
+    );
+
+    if (affected > 0) {
+      await insertAuditLog(
+        'reception',
+        'UPDATE',
+        'Appointment #${appointment.patientName}',
+        'Updated appointment details for ${appointment.patientName}',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  Future<void> deleteAppointment(
+    int id,
+    String patientName, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      'DELETE FROM appointments WHERE id = ? AND hospital_key = ?',
+      variables: [Variable<int>(id), Variable<String>(key)],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'reception',
+        'CANCEL',
+        'Appointment #$id',
+        'Cancelled/Deleted appointment for $patientName',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  // OPD Visits
+  Future<List<OpdVisitModel>> getAllOpdVisits({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM opd_visits WHERE hospital_key = ? ORDER BY id ASC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => OpdVisitModel.fromMap(r.data)).toList();
+  }
+
+  Future<OpdVisitModel?> getOpdVisitById(
+    int id, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM opd_visits WHERE id = ? AND hospital_key = ?',
+          variables: [Variable<int>(id), Variable<String>(key)],
+        )
+        .get();
+    if (rows.isEmpty) return null;
+    return OpdVisitModel.fromMap(rows.first.data);
+  }
+
+  Future<void> updateOpdVisit(
+    OpdVisitModel visit, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final medsJson = jsonEncode(visit.medications);
+    final affected = await db.customUpdate(
+      '''
+      UPDATE opd_visits SET
+        status = ?,
+        complaint = ?,
+        history = ?,
+        examination = ?,
+        diagnosis = ?,
+        advice = ?,
+        bp_sys = ?,
+        bp_dia = ?,
+        pulse = ?,
+        temp = ?,
+        spo2 = ?,
+        weight = ?,
+        height = ?,
+        medications_json = ?
+      WHERE id = ? AND hospital_key = ?
+      ''',
+      variables: [
+        Variable<String>(visit.status),
+        Variable<String>(visit.complaint),
+        Variable<String>(visit.history),
+        Variable<String>(visit.examination),
+        Variable<String>(visit.diagnosis),
+        Variable<String>(visit.advice),
+        Variable<String>(visit.bpSys),
+        Variable<String>(visit.bpDia),
+        Variable<String>(visit.pulse),
+        Variable<String>(visit.temp),
+        Variable<String>(visit.spo2),
+        Variable<String>(visit.weight),
+        Variable<String>(visit.height),
+        Variable<String>(medsJson),
+        Variable<int>(visit.id),
+        Variable<String>(key),
+      ],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'doctor',
+        'UPDATE',
+        'OPD Visit #${visit.id}',
+        'Consultation updated for ${visit.patientName}: ${visit.diagnosis}',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  Future<int> insertOpdVisit(
+    OpdVisitModel visit, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final now = DateTime.now().toIso8601String();
+    final medsJson = jsonEncode(visit.medications);
+    final visitUuid = visit.uuid.isEmpty ? const Uuid().v4() : visit.uuid;
+    final id = await db.customInsert(
+      '''
+      INSERT INTO opd_visits (
+        hospital_key, uuid, token_no, patient_name, uhid, doctor_name, department, age_gender, status,
+        complaint, history, examination, diagnosis, advice,
+        bp_sys, bp_dia, pulse, temp, spo2, weight, height, medications_json, created_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?, ?
+      )
+      ''',
+      variables: [
+        Variable<String>(key),
+        Variable<String>(visitUuid),
+        Variable<String>(visit.tokenNo),
+        Variable<String>(visit.patientName),
+        Variable<String>(visit.uhid),
+        Variable<String>(visit.doctorName),
+        Variable<String>(visit.department),
+        Variable<String>(visit.ageGender),
+        Variable<String>(visit.status),
+        Variable<String>(visit.complaint),
+        Variable<String>(visit.history),
+        Variable<String>(visit.examination),
+        Variable<String>(visit.diagnosis),
+        Variable<String>(visit.advice),
+        Variable<String>(visit.bpSys),
+        Variable<String>(visit.bpDia),
+        Variable<String>(visit.pulse),
+        Variable<String>(visit.temp),
+        Variable<String>(visit.spo2),
+        Variable<String>(visit.weight),
+        Variable<String>(visit.height),
+        Variable<String>(medsJson),
+        Variable<String>(now),
+      ],
+    );
+    await insertAuditLog(
+      'reception',
+      'CREATE',
+      'OPD Visit #$id',
+      'Registered OPD visit for ${visit.patientName} (${visit.uhid})',
+      hospitalKey: key,
+    );
+    return id;
+  }
+
+  Future<void> deleteOpdVisit(
+    int id,
+    String patientName, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      'DELETE FROM opd_visits WHERE id = ? AND hospital_key = ?',
+      variables: [Variable<int>(id), Variable<String>(key)],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'admin',
+        'DELETE',
+        'OPD Visit #$id',
+        'Deleted OPD visit for $patientName',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  // IPD Admissions
+  Future<List<IpdAdmissionModel>> getAllIpdAdmissions({
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM ipd_admissions WHERE hospital_key = ? ORDER BY id DESC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => IpdAdmissionModel.fromMap(r.data)).toList();
+  }
+
+  Future<IpdAdmissionModel?> getIpdAdmissionById(
+    int id, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM ipd_admissions WHERE id = ? AND hospital_key = ?',
+          variables: [Variable<int>(id), Variable<String>(key)],
+        )
+        .get();
+    if (rows.isEmpty) return null;
+    return IpdAdmissionModel.fromMap(rows.first.data);
+  }
+
+  /// Mirrors acknowledged server admissions into the existing local-first table.
+  /// INSERT OR IGNORE leaves locally-created or pending rows untouched.
+  Future<void> insertRemoteIpdAdmission(
+    Map<String, dynamic> remote, {
+    bool nurse = false,
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    if (!TenantScope.snapshotMatchesHospitalKey(remote, key)) {
+      throw const TenantContextException(
+        'Rejected remote IPD admission snapshot belonging to another hospital.',
+      );
+    }
+    final uuid = remote['uuid']?.toString() ?? '';
+    if (uuid.isEmpty) return;
+    final bed = remote['bed'] is Map
+        ? Map<String, dynamic>.from(remote['bed'] as Map)
+        : <String, dynamic>{};
+    final admitRaw = remote['admitDate']?.toString() ?? '';
+    final parsedDate = DateTime.tryParse(admitRaw);
+    final admitDate = parsedDate == null
+        ? admitRaw
+        : '${parsedDate.day.toString().padLeft(2, '0')}/${parsedDate.month.toString().padLeft(2, '0')}/${parsedDate.year}';
+    final notes = (remote['nursingNotes'] is List
+            ? remote['nursingNotes'] as List
+            : const [])
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
+    final medications =
+        (remote['treatments'] is List ? remote['treatments'] as List : const [])
+            .whereType<Map>()
+            .map((row) => Map<String, dynamic>.from(row))
+            .where((row) => row['recordType'] == 'MEDICATION')
+            .toList();
+    final status =
+        switch ((remote['status']?.toString() ?? 'ADMITTED').toUpperCase()) {
+      'DISCHARGED' => 'Discharged',
+      'CANCELLED' => 'CANCELLED',
+      _ => 'Admitted',
+    };
+    await db.customStatement(
+      '''
+      INSERT OR IGNORE INTO ipd_admissions (
+        hospital_key, uuid, visit_uuid, patient_name, uhid, ward, bed_no, doctor_name,
+        admit_date, days, diagnosis, status, deposit_paise, notes_json,
+        medications_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        key,
+        uuid,
+        remote['visitUuid']?.toString() ?? '',
+        remote['patientName']?.toString() ?? '',
+        remote['uhid']?.toString() ?? '',
+        bed['wardName']?.toString() ?? '',
+        bed['bedNo']?.toString() ?? '',
+        remote['doctorName']?.toString() ?? '',
+        admitDate,
+        remote['reason']?.toString() ?? '',
+        status,
+        remote['depositPaise'] is num ? (remote['depositPaise'] as num).toInt() : 0,
+        jsonEncode(notes),
+        jsonEncode(medications),
+        remote['createdAt']?.toString() ?? DateTime.now().toIso8601String(),
+      ],
+    );
+    if (status == 'CANCELLED') {
+      // A server cancellation is terminal. Update only the state on an existing
+      // local row in the active hospital, retaining its UUID and local history.
+      await db.customStatement(
+        "UPDATE ipd_admissions SET status='CANCELLED' WHERE uuid = ? AND hospital_key = ?",
+        [uuid, key],
+      );
+      final nowUtc = DateTime.now().toUtc().toIso8601String();
+      await db.customStatement(
+        "UPDATE sync_outbox SET status='completed', completed_at = ? "
+        "WHERE operation_id = ? AND hospital_key = ? AND status IN ('pending','failed')",
+        [nowUtc, uuid, key],
+      );
+      await db.customStatement(
+        "UPDATE sync_outbox SET status='completed', completed_at = ? "
+        "WHERE operation_id = ? AND hospital_key = ? AND status IN ('pending','failed')",
+        [nowUtc, 'ipd-cancel-$uuid', key],
+      );
+      await db.customStatement(
+        '''
+        UPDATE sync_outbox SET status='cancelled'
+        WHERE hospital_key = ?
+          AND status IN ('pending','failed')
+          AND resource_type IN ('ipd-nursing-note','ipd-treatment','ipd-discharge')
+          AND path LIKE ?
+        ''',
+        [key, '/api/ipd/admissions/$uuid/%'],
+      );
+      final bedNo = bed['bedNo']?.toString() ?? '';
+      final patientName = remote['patientName']?.toString() ?? '';
+      final uhid = remote['uhid']?.toString() ?? '';
+      if (bedNo.isNotEmpty) {
+        await db.customStatement(
+          '''
+          UPDATE beds SET status='Available', patient_name=NULL, uhid=NULL
+          WHERE hospital_key = ? AND bed_no = ? AND LOWER(status)='occupied'
+            AND COALESCE(patient_name,'') = ?
+            AND COALESCE(uhid,'') = ?
+          ''',
+          [key, bedNo, patientName, uhid],
+        );
+      }
+    }
+    if (remote['discharge'] is Map) {
+      await mergeRemoteIpdDischarge(
+        uuid,
+        Map<String, dynamic>.from(remote['discharge'] as Map),
+        treatments: remote['treatments'] is List
+            ? (remote['treatments'] as List)
+                .whereType<Map>()
+                .map((row) => Map<String, dynamic>.from(row))
+                .toList()
+            : const [],
+        nurse: nurse,
+        hospitalKey: key,
+      );
+    }
+  }
+
+  /// Merge an authorized server response into the existing local admission.
+  /// Core admission fields and pending sync operations are left untouched.
+  Future<void> mergeRemoteIpdDischarge(
+    String admissionUuid,
+    Map<String, dynamic> discharge, {
+    List<Map<String, dynamic>> treatments = const [],
+    bool nurse = false,
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db.customSelect(
+      'SELECT id, discharge_info_json FROM ipd_admissions WHERE uuid = ? AND hospital_key = ?',
+      variables: [Variable.withString(admissionUuid), Variable.withString(key)],
+    ).get();
+    if (rows.isEmpty) return;
+    final rawExisting = rows.first.data['discharge_info_json'] as String?;
+    Map<String, dynamic> existing = {};
+    if (rawExisting != null && rawExisting.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawExisting);
+        if (decoded is Map) existing = Map<String, dynamic>.from(decoded);
+      } catch (_) {
+        // Keep usable remote fields if an older/corrupt optional cache exists.
+      }
+    }
+    final merged = <String, dynamic>{...existing};
+    final permittedDischarge = nurse
+        ? <String, dynamic>{
+            for (final k in const [
+              'dischargeDate',
+              'disposition',
+              'followUp'
+            ])
+              if (discharge.containsKey(k)) k: discharge[k],
+          }
+        : discharge;
+    for (final entry in permittedDischarge.entries) {
+      if (entry.value != null) merged[entry.key] = entry.value;
+    }
+    if (treatments.isNotEmpty) {
+      if (nurse) {
+        final existingTreatments = merged['treatments'] is List
+            ? (merged['treatments'] as List).whereType<Map>()
+            : const <Map>[];
+        merged['treatments'] = [
+          ...existingTreatments,
+          ...treatments.where(
+            (item) => item['recordType']?.toString() == 'MEDICATION',
+          ),
+        ];
+      } else {
+        merged['treatments'] = treatments;
+      }
+    }
+    await db.customStatement(
+      'UPDATE ipd_admissions SET discharge_info_json = ? WHERE id = ? AND hospital_key = ?',
+      [jsonEncode(merged), rows.first.data['id'] as int, key],
+    );
+  }
+
+  Future<void> insertIpdAdmission(
+    IpdAdmissionModel admission, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final uhid = admission.uhid.trim();
+    final patientName = admission.patientName.trim();
+
+    // 1. Check whether this patient already has an active admission in this hospital.
+    final patientCondition = uhid.isEmpty || uhid.toUpperCase() == 'WALK-IN'
+        ? "LOWER(TRIM(patient_name)) = LOWER(TRIM('${_esc(patientName)}'))"
+        : "LOWER(TRIM(uhid)) = LOWER(TRIM('${_esc(uhid)}'))";
+
+    final existingAdmission = await db.customSelect(
+      '''
+      SELECT bed_no
+      FROM ipd_admissions
+      WHERE hospital_key = ?
+        AND $patientCondition
+        AND LOWER(TRIM(status)) = 'admitted'
+      LIMIT 1
+      ''',
+      variables: [Variable<String>(key)],
+    ).get();
+
+    if (existingAdmission.isNotEmpty) {
+      final existingBed = existingAdmission.first.data['bed_no'];
+
+      throw StateError(
+        'This patient is already admitted in Bed $existingBed. '
+        'Please discharge the existing admission before admitting again.',
+      );
+    }
+
+    // 2. Check whether the selected bed exists in this hospital and is available.
+    final bedRows = await db.customSelect(
+      '''
+      SELECT status
+      FROM beds
+      WHERE hospital_key = ?
+        AND LOWER(TRIM(bed_no)) = LOWER(TRIM(?))
+      LIMIT 1
+      ''',
+      variables: [Variable<String>(key), Variable<String>(admission.bedNo)],
+    ).get();
+
+    if (bedRows.isEmpty) {
+      throw StateError('Selected bed does not exist.');
+    }
+
+    final bedStatus = (bedRows.first.data['status'] as String? ?? '').trim();
+
+    if (bedStatus.toLowerCase() != 'available') {
+      throw StateError(
+        'Bed ${admission.bedNo} is not available. '
+        'Please select another bed.',
+      );
+    }
+
+    // 3. Insert the admission.
+    final now = DateTime.now().toIso8601String();
+    final admissionUuid =
+        admission.uuid.isEmpty ? const Uuid().v4() : admission.uuid;
+    final visitUuid =
+        admission.visitUuid.isEmpty ? const Uuid().v4() : admission.visitUuid;
+    final notesJson = jsonEncode(admission.notes);
+    final medsJson = jsonEncode(admission.medications);
+
+    await db.customStatement(
+      '''
+      INSERT INTO ipd_admissions (
+        hospital_key, uuid, visit_uuid, patient_name, uhid, ward, bed_no, doctor_name,
+        admit_date, days, diagnosis, status, deposit_paise,
+        notes_json, medications_json, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        key,
+        admissionUuid,
+        visitUuid,
+        admission.patientName,
+        admission.uhid,
+        admission.ward,
+        admission.bedNo,
+        admission.doctorName,
+        admission.admitDate,
+        admission.days,
+        admission.diagnosis,
+        admission.status,
+        admission.depositPaise,
+        notesJson,
+        medsJson,
+        now,
+      ],
+    );
+
+    // 4. Mark the bed occupied within the same hospital.
+    await updateBedStatus(
+      admission.bedNo,
+      'Occupied',
+      patientName: admission.patientName,
+      uhid: admission.uhid,
+      hospitalKey: key,
+    );
+
+    await insertAuditLog(
+      'admin',
+      'ADMIT',
+      'Admission #${admission.patientName}',
+      'Admitted ${admission.patientName} to ${admission.ward} Bed ${admission.bedNo}',
+      hospitalKey: key,
+    );
+  }
+
+  Future<void> updateIpdMedicationStatus(
+    int admissionId,
+    int medIndex,
+    String status,
+    String givenBy, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final adm = await getIpdAdmissionById(admissionId, hospitalKey: key);
+    if (adm == null) return;
+    final meds = List<Map<String, dynamic>>.from(adm.medications);
+    if (medIndex >= 0 && medIndex < meds.length) {
+      meds[medIndex]['status'] = status;
+      meds[medIndex]['givenBy'] = givenBy;
+      final medsJson = jsonEncode(meds);
+      await db.customUpdate(
+        'UPDATE ipd_admissions SET medications_json = ? WHERE id = ? AND hospital_key = ?',
+        variables: [
+          Variable<String>(medsJson),
+          Variable<int>(admissionId),
+          Variable<String>(key),
+        ],
+      );
+      await insertAuditLog(
+        'nurse',
+        'ADMINISTER',
+        'Medication #${meds[medIndex]["medicine"]}',
+        'Administered ${meds[medIndex]["medicine"]} to ${adm.patientName}',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  Future<void> addIpdNursingNote(
+    int admissionId,
+    Map<String, dynamic> note, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final adm = await getIpdAdmissionById(admissionId, hospitalKey: key);
+    if (adm == null) return;
+    final notes = List<Map<String, dynamic>>.from(adm.notes);
+    notes.insert(0, note);
+    final notesJson = jsonEncode(notes);
+    await db.customUpdate(
+      'UPDATE ipd_admissions SET notes_json = ? WHERE id = ? AND hospital_key = ?',
+      variables: [
+        Variable<String>(notesJson),
+        Variable<int>(admissionId),
+        Variable<String>(key),
+      ],
+    );
+    await insertAuditLog(
+      'nurse',
+      'NOTE',
+      'Inpatient Note',
+      'Added nursing note for ${adm.patientName}',
+      hospitalKey: key,
+    );
+  }
+
+  // Lab Orders
+  Future<List<LabOrderModel>> getAllLabOrders({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM lab_orders WHERE hospital_key = ? ORDER BY id DESC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => LabOrderModel.fromMap(r.data)).toList();
+  }
+
+  Future<LabOrderModel?> getLabOrderById(
+    String orderNo, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM lab_orders WHERE order_no = ? AND hospital_key = ?',
+          variables: [Variable<String>(orderNo), Variable<String>(key)],
+        )
+        .get();
+    if (rows.isEmpty) return null;
+    return LabOrderModel.fromMap(rows.first.data);
+  }
+
+  Future<void> updateLabOrderResults(
+    String orderNo,
+    List<Map<String, dynamic>> parameters,
+    String status, {
+    String? notes,
+    String? resultDate,
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final paramsJson = jsonEncode(parameters);
+    final now = DateTime.now().toIso8601String();
+    final effectiveResultDate = resultDate ?? now;
+    final affected = notes != null
+        ? await db.customUpdate(
+            'UPDATE lab_orders SET status = ?, params_json = ?, result_date = ?, technician_notes = ? '
+            'WHERE order_no = ? AND hospital_key = ?',
+            variables: [
+              Variable<String>(status),
+              Variable<String>(paramsJson),
+              Variable<String>(effectiveResultDate),
+              Variable<String>(notes),
+              Variable<String>(orderNo),
+              Variable<String>(key),
+            ],
+          )
+        : await db.customUpdate(
+            'UPDATE lab_orders SET status = ?, params_json = ?, result_date = ? '
+            'WHERE order_no = ? AND hospital_key = ?',
+            variables: [
+              Variable<String>(status),
+              Variable<String>(paramsJson),
+              Variable<String>(effectiveResultDate),
+              Variable<String>(orderNo),
+              Variable<String>(key),
+            ],
+          );
+    if (affected <= 0) return;
+
+    await insertAuditLog(
+      'lab',
+      'UPDATE',
+      'Lab Order #$orderNo',
+      'Results recorded, status set to $status',
+      hospitalKey: key,
+    );
+    try {
+      await enqueueSyncOperation(
+        operationId:
+            'lab_res_${orderNo}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'lab_order',
+        method: 'POST',
+        path: '/api/lab/orders/$orderNo/results',
+        payloadJson: jsonEncode({
+          'orderNo': orderNo,
+          'status': status,
+          'parameters': parameters,
+          'notes': notes,
+          'resultDate': effectiveResultDate,
+        }),
+        hospitalKey: key,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> insertLabOrder(
+    LabOrderModel order, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final now = DateTime.now().toIso8601String();
+    final paramsJson = jsonEncode(order.parameters);
+    await db.customStatement(
+      '''
+      INSERT INTO lab_orders (hospital_key, order_no, patient_name, uhid, test_name, doctor_name, sample_type, priority, status, ordered_at, params_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        key,
+        order.orderNo,
+        order.patientName,
+        order.uhid,
+        order.testName,
+        order.doctorName,
+        order.sampleType,
+        order.priority,
+        order.status,
+        order.orderedAt,
+        paramsJson,
+        now,
+      ],
+    );
+    await insertAuditLog(
+      'lab',
+      'CREATE',
+      'Lab Order #${order.orderNo}',
+      'Ordered investigation ${order.testName} for ${order.patientName}',
+      hospitalKey: key,
+    );
+    try {
+      await enqueueSyncOperation(
+        operationId:
+            'lab_new_${order.orderNo}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'lab_order',
+        method: 'POST',
+        path: '/api/lab/orders',
+        payloadJson: jsonEncode({
+          'orderNo': order.orderNo,
+          'patientName': order.patientName,
+          'uhid': order.uhid,
+          'testName': order.testName,
+          'doctorName': order.doctorName,
+          'sampleType': order.sampleType,
+          'priority': order.priority,
+          'status': order.status,
+          'orderedAt': order.orderedAt,
+          'parameters': order.parameters,
+        }),
+        hospitalKey: key,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> deleteLabOrder(
+    String orderNo,
+    String testName, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      'DELETE FROM lab_orders WHERE order_no = ? AND hospital_key = ?',
+      variables: [Variable<String>(orderNo), Variable<String>(key)],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'lab',
+        'DELETE',
+        'Lab Order #$orderNo',
+        'Cancelled/Deleted lab order for $testName',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  // Pharmacy
+  Future<List<MedicineModel>> getAllMedicines({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM medicines WHERE hospital_key = ? ORDER BY name ASC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => MedicineModel.fromMap(r.data)).toList();
+  }
+
+  Future<List<MedicineModel>> getLowStockMedicines({
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM medicines WHERE hospital_key = ? AND stock_qty <= reorder_level ORDER BY stock_qty ASC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => MedicineModel.fromMap(r.data)).toList();
+  }
+
+  Future<List<MedicineBatchModel>> getNearExpiryBatches({
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM medicine_batches WHERE hospital_key = ? ORDER BY id ASC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => MedicineBatchModel.fromMap(r.data)).toList();
+  }
+
+  Future<void> dispenseMedicine(
+    int medicineId,
+    int quantity,
+    String patientName, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      'UPDATE medicines SET stock_qty = MAX(0, stock_qty - ?) WHERE id = ? AND hospital_key = ?',
+      variables: [
+        Variable<int>(quantity),
+        Variable<int>(medicineId),
+        Variable<String>(key),
+      ],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'pharmacy',
+        'DISPENSE',
+        'Medicine #$medicineId',
+        'Dispensed $quantity units for patient $patientName',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  Future<void> restockMedicine(
+    int medicineId,
+    int quantity, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      'UPDATE medicines SET stock_qty = stock_qty + ? WHERE id = ? AND hospital_key = ?',
+      variables: [
+        Variable<int>(quantity),
+        Variable<int>(medicineId),
+        Variable<String>(key),
+      ],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'pharmacy',
+        'RESTOCK',
+        'Medicine #$medicineId',
+        'Restocked $quantity units',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  Future<int> insertMedicine(
+    MedicineModel medicine, {
+    String? batchNo,
+    String? expiryDate,
+    int? mrpPaise,
+    int? costPaise,
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    _validateMedicineQuantities(
+      medicine.stockQty,
+      medicine.reorderLevel,
+      mrpPaise ?? medicine.mrpPaise,
+    );
+    final now = DateTime.now().toIso8601String();
+    final uuid = medicine.uuid.isNotEmpty
+        ? medicine.uuid
+        : 'med-${DateTime.now().millisecondsSinceEpoch}';
+    final effectiveMrp = mrpPaise ?? medicine.mrpPaise;
+
+    final newId = await db.customInsert(
+      '''
+      INSERT INTO medicines (
+        hospital_key, name, generic_name, category, stock_qty, reorder_level, unit, supplier,
+        uuid, form, strength, manufacturer, tax_rate_pct, hsn_code, rack_location,
+        mrp_paise, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      variables: [
+        Variable<String>(key),
+        Variable<String>(medicine.name),
+        Variable<String>(medicine.genericName),
+        Variable<String>(medicine.category),
+        Variable<int>(medicine.stockQty),
+        Variable<int>(medicine.reorderLevel),
+        Variable<String>(medicine.unit),
+        Variable<String>(medicine.supplier),
+        Variable<String>(uuid),
+        Variable<String>(medicine.form),
+        Variable<String>(medicine.strength),
+        Variable<String>(medicine.manufacturer.isNotEmpty
+            ? medicine.manufacturer
+            : medicine.supplier),
+        Variable<double>(medicine.taxRatePct),
+        Variable<String>(medicine.hsnCode),
+        Variable<String>(medicine.rackLocation),
+        Variable<int>(effectiveMrp),
+        Variable<String>(now),
+        Variable<String>(now),
+      ],
+    );
+
+    if (batchNo != null &&
+        batchNo.trim().isNotEmpty &&
+        expiryDate != null &&
+        expiryDate.trim().isNotEmpty) {
+      final safeCost = costPaise ?? (effectiveMrp * 0.7).round();
+      await db.customStatement(
+        '''
+        INSERT INTO medicine_batches (hospital_key, medicine_id, medicine_name, batch_no, expiry_date, stock_qty, mrp_paise, cost_paise, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''',
+        [
+          key,
+          newId,
+          medicine.name,
+          batchNo.trim(),
+          expiryDate.trim(),
+          medicine.stockQty,
+          effectiveMrp,
+          safeCost,
+          now,
+        ],
+      );
+    }
+
+    await insertAuditLog(
+      'pharmacy',
+      'CREATE',
+      'Medicine #${medicine.name}',
+      'Added new medicine ${medicine.name} to pharmacy inventory (${medicine.stockQty} ${medicine.unit}s)',
+      hospitalKey: key,
+    );
+    return newId;
+  }
+
+  Future<void> updateMedicine(
+    MedicineModel medicine, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    _validateMedicineQuantities(
+      medicine.stockQty,
+      medicine.reorderLevel,
+      medicine.mrpPaise,
+    );
+    final now = DateTime.now().toIso8601String();
+    final affected = await db.customUpdate(
+      '''
+      UPDATE medicines SET
+        name = ?,
+        generic_name = ?,
+        category = ?,
+        stock_qty = ?,
+        reorder_level = ?,
+        unit = ?,
+        supplier = ?,
+        form = ?,
+        strength = ?,
+        manufacturer = ?,
+        rack_location = ?,
+        mrp_paise = ?,
+        updated_at = ?
+      WHERE id = ? AND hospital_key = ?
+      ''',
+      variables: [
+        Variable<String>(medicine.name),
+        Variable<String>(medicine.genericName),
+        Variable<String>(medicine.category),
+        Variable<int>(medicine.stockQty),
+        Variable<int>(medicine.reorderLevel),
+        Variable<String>(medicine.unit),
+        Variable<String>(medicine.supplier),
+        Variable<String>(medicine.form),
+        Variable<String>(medicine.strength),
+        Variable<String>(medicine.manufacturer.isNotEmpty
+            ? medicine.manufacturer
+            : medicine.supplier),
+        Variable<String>(medicine.rackLocation),
+        Variable<int>(medicine.mrpPaise),
+        Variable<String>(now),
+        Variable<int>(medicine.id),
+        Variable<String>(key),
+      ],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'pharmacy',
+        'UPDATE',
+        'Medicine #${medicine.name}',
+        'Updated medicine information for ${medicine.name}',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  void _validateMedicineQuantities(
+      int stockQty, int reorderLevel, int mrpPaise) {
+    if (stockQty < 0) {
+      throw ArgumentError.value(
+          stockQty, 'stockQty', 'Must be zero or greater');
+    }
+    if (reorderLevel < 0) {
+      throw ArgumentError.value(
+          reorderLevel, 'reorderLevel', 'Must be zero or greater');
+    }
+    if (mrpPaise < 0) {
+      throw ArgumentError.value(
+          mrpPaise, 'mrpPaise', 'Must be zero or greater');
+    }
+  }
+
+  Future<void> deleteMedicine(
+    int id,
+    String name, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      'DELETE FROM medicines WHERE id = ? AND hospital_key = ?',
+      variables: [Variable<int>(id), Variable<String>(key)],
+    );
+    await db.customUpdate(
+      'DELETE FROM medicine_batches WHERE medicine_id = ? AND hospital_key = ?',
+      variables: [Variable<int>(id), Variable<String>(key)],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'pharmacy',
+        'DELETE',
+        'Medicine #$name',
+        'Removed medicine #$id ($name) from inventory',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  // Pharmacy Batches Management
+  Future<List<MedicineBatchModel>> getAllBatches({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM medicine_batches WHERE hospital_key = ? ORDER BY id DESC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => MedicineBatchModel.fromMap(r.data)).toList();
+  }
+
+  Future<void> insertBatch(
+    MedicineBatchModel batch, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final medCheck = await db.customSelect(
+      'SELECT id FROM medicines WHERE id = ? AND hospital_key = ? LIMIT 1',
+      variables: [Variable<int>(batch.medicineId), Variable<String>(key)],
+    ).get();
+    if (medCheck.isEmpty) {
+      throw const TenantContextException(
+        'Cannot add batch for a medicine outside the active hospital.',
+      );
+    }
+    final now = DateTime.now().toIso8601String();
+    await db.customStatement(
+      '''
+      INSERT INTO medicine_batches (hospital_key, medicine_id, medicine_name, batch_no, expiry_date, stock_qty, mrp_paise, cost_paise, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        key,
+        batch.medicineId,
+        batch.medicineName,
+        batch.batchNo,
+        batch.expiryDate,
+        batch.stockQty,
+        batch.mrpPaise,
+        batch.costPaise,
+        now,
+      ],
+    );
+    await db.customUpdate(
+      'UPDATE medicines SET stock_qty = stock_qty + ?, updated_at = ? WHERE id = ? AND hospital_key = ?',
+      variables: [
+        Variable<int>(batch.stockQty),
+        Variable<String>(now),
+        Variable<int>(batch.medicineId),
+        Variable<String>(key),
+      ],
+    );
+    await insertAuditLog(
+      'pharmacy',
+      'BATCH_ADD',
+      'Batch #${batch.batchNo}',
+      'Added new batch ${batch.batchNo} for ${batch.medicineName} (${batch.stockQty} units)',
+      hospitalKey: key,
+    );
+  }
+
+  Future<void> updateBatch(
+    MedicineBatchModel batch, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      '''
+      UPDATE medicine_batches SET
+        batch_no = ?,
+        expiry_date = ?,
+        stock_qty = ?,
+        mrp_paise = ?,
+        cost_paise = ?
+      WHERE id = ? AND hospital_key = ?
+      ''',
+      variables: [
+        Variable<String>(batch.batchNo),
+        Variable<String>(batch.expiryDate),
+        Variable<int>(batch.stockQty),
+        Variable<int>(batch.mrpPaise),
+        Variable<int>(batch.costPaise),
+        Variable<int>(batch.id),
+        Variable<String>(key),
+      ],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'pharmacy',
+        'BATCH_UPDATE',
+        'Batch #${batch.batchNo}',
+        'Updated batch details for ${batch.batchNo}',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  Future<void> deleteBatch(
+    int id,
+    String batchNo,
+    int medicineId, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db.customSelect(
+      'SELECT stock_qty FROM medicine_batches WHERE id = ? AND hospital_key = ?',
+      variables: [Variable<int>(id), Variable<String>(key)],
+    ).get();
+    if (rows.isEmpty) return;
+
+    final qty = (rows.first.data['stock_qty'] as int?) ?? 0;
+    final affected = await db.customUpdate(
+      'DELETE FROM medicine_batches WHERE id = ? AND hospital_key = ?',
+      variables: [Variable<int>(id), Variable<String>(key)],
+    );
+    if (affected > 0 && qty > 0 && medicineId > 0) {
+      await db.customUpdate(
+        'UPDATE medicines SET stock_qty = MAX(0, stock_qty - ?) WHERE id = ? AND hospital_key = ?',
+        variables: [
+          Variable<int>(qty),
+          Variable<int>(medicineId),
+          Variable<String>(key),
+        ],
+      );
+    }
+    if (affected > 0) {
+      await insertAuditLog(
+        'pharmacy',
+        'BATCH_DELETE',
+        'Batch #$batchNo',
+        'Removed batch $batchNo (deducted $qty units from master stock)',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  // Suppliers & Vendors
+  Future<List<SupplierModel>> getAllSuppliers({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM suppliers WHERE hospital_key = ? ORDER BY id ASC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => SupplierModel.fromMap(r.data)).toList();
+  }
+
+  Future<void> insertSupplier(
+    SupplierModel supplier, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final now = DateTime.now().toIso8601String();
+    final uuid = supplier.uuid.isNotEmpty
+        ? supplier.uuid
+        : 'sup-${DateTime.now().millisecondsSinceEpoch}';
+    await db.customStatement(
+      '''
+      INSERT INTO suppliers (hospital_key, uuid, name, contact_person, phone, email, address, gst_no, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        key,
+        uuid,
+        supplier.name,
+        supplier.contactPerson,
+        supplier.phone,
+        supplier.email,
+        supplier.address,
+        supplier.gstNo,
+        now,
+        now,
+      ],
+    );
+    await insertAuditLog(
+      'pharmacy',
+      'SUPPLIER_ADD',
+      'Supplier #${supplier.name}',
+      'Added pharmaceutical vendor ${supplier.name}',
+      hospitalKey: key,
+    );
+  }
+
+  Future<void> updateSupplier(
+    SupplierModel supplier, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    if (supplier.id <= 0 ||
+        supplier.name.trim().isEmpty ||
+        supplier.phone.trim().isEmpty) {
+      throw ArgumentError('Supplier ID, name, and phone are required.');
+    }
+    final now = DateTime.now().toIso8601String();
+    final affected = await db.customUpdate(
+      '''
+      UPDATE suppliers SET name = ?,
+        contact_person = ?,
+        phone = ?,
+        email = ?,
+        address = ?,
+        gst_no = ?, updated_at = ?
+      WHERE id = ? AND hospital_key = ?
+      ''',
+      variables: [
+        Variable<String>(supplier.name.trim()),
+        Variable<String>(supplier.contactPerson.trim()),
+        Variable<String>(supplier.phone.trim()),
+        Variable<String>(supplier.email.trim()),
+        Variable<String>(supplier.address.trim()),
+        Variable<String>(supplier.gstNo.trim()),
+        Variable<String>(now),
+        Variable<int>(supplier.id),
+        Variable<String>(key),
+      ],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'pharmacy',
+        'SUPPLIER_UPDATE',
+        'Supplier #${supplier.name}',
+        'Updated pharmaceutical vendor ${supplier.name}',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  // Purchases / Stock Inward (GRN)
+  Future<List<PurchaseOrderModel>> getAllPurchases({
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM purchases WHERE hospital_key = ? ORDER BY id DESC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) {
+      final data = Map<String, dynamic>.from(r.data);
+      if (data['items_json'] != null && data['items_json'] is String) {
+        try {
+          data['items'] = jsonDecode(data['items_json'] as String);
+        } catch (_) {}
+      }
+      return PurchaseOrderModel.fromMap(data);
+    }).toList();
+  }
+
+  Future<void> recordStockInward(
+    PurchaseOrderModel po, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    if (po.invoiceNo.trim().isEmpty ||
+        po.items.isEmpty ||
+        po.totalAmountPaise < 0) {
+      throw ArgumentError(
+          'A GRN number, at least one item, and a valid total are required.');
+    }
+    for (final item in po.items) {
+      if (item.qty <= 0 ||
+          item.unitPricePaise < 0 ||
+          item.mrpPaise < 0 ||
+          item.batchNo.trim().isEmpty ||
+          item.expiryDate.trim().isEmpty ||
+          item.medicineId <= 0) {
+        throw ArgumentError(
+            'Each stock-inward line must have a medicine, batch, expiry, positive quantity, and valid prices.');
+      }
+    }
+    final now = DateTime.now().toIso8601String();
+    final itemsJson = jsonEncode(po.items.map((i) => i.toMap()).toList());
+    await db.transaction(() async {
+      final duplicate = await db.customSelect(
+        'SELECT id FROM purchases WHERE hospital_key = ? AND lower(invoice_no) = lower(?) LIMIT 1',
+        variables: [Variable<String>(key), Variable<String>(po.invoiceNo.trim())],
+      ).get();
+      if (duplicate.isNotEmpty) {
+        throw StateError(
+            'A stock inward record already exists for this invoice number.');
+      }
+      if (po.supplierId > 0) {
+        final supplierCheck = await db.customSelect(
+          'SELECT hospital_key FROM suppliers WHERE id = ? LIMIT 1',
+          variables: [Variable<int>(po.supplierId)],
+        ).get();
+        if (supplierCheck.isNotEmpty &&
+            supplierCheck.first.data['hospital_key'] != key) {
+          throw const TenantContextException(
+            'Cannot record stock inward for a supplier belonging to another hospital.',
+          );
+        }
+      }
+      await db.customStatement(
+        '''
+        INSERT INTO purchases (hospital_key, invoice_no, supplier_id, supplier_name, invoice_date, total_amount_paise, status, items_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''',
+        [
+          key,
+          po.invoiceNo,
+          po.supplierId,
+          po.supplierName,
+          po.invoiceDate,
+          po.totalAmountPaise,
+          po.status,
+          itemsJson,
+          now,
+        ],
+      );
+
+      for (final item in po.items) {
+        final medicine = await db.customSelect(
+          'SELECT id FROM medicines WHERE id = ? AND hospital_key = ? LIMIT 1',
+          variables: [Variable<int>(item.medicineId), Variable<String>(key)],
+        ).get();
+        if (medicine.isEmpty) {
+          throw StateError('The selected medicine no longer exists.');
+        }
+        await db.customUpdate(
+          'UPDATE medicines SET stock_qty = stock_qty + ?, mrp_paise = ?, updated_at = ? '
+          'WHERE id = ? AND hospital_key = ?',
+          variables: [
+            Variable<int>(item.qty),
+            Variable<int>(item.mrpPaise),
+            Variable<String>(now),
+            Variable<int>(item.medicineId),
+            Variable<String>(key),
+          ],
+        );
+
+        final batchRes = await db.customSelect(
+          'SELECT id, stock_qty FROM medicine_batches '
+          'WHERE hospital_key = ? AND medicine_id = ? AND batch_no = ?',
+          variables: [
+            Variable<String>(key),
+            Variable<int>(item.medicineId),
+            Variable<String>(item.batchNo),
+          ],
+        ).get();
+        if (batchRes.isNotEmpty) {
+          final batchId = batchRes.first.data['id'] as int;
+          await db.customUpdate(
+            'UPDATE medicine_batches SET stock_qty = stock_qty + ?, mrp_paise = ?, cost_paise = ?, expiry_date = ? '
+            'WHERE id = ? AND hospital_key = ?',
+            variables: [
+              Variable<int>(item.qty),
+              Variable<int>(item.mrpPaise),
+              Variable<int>(item.unitPricePaise),
+              Variable<String>(item.expiryDate),
+              Variable<int>(batchId),
+              Variable<String>(key),
+            ],
+          );
+        } else {
+          await db.customStatement(
+            '''
+            INSERT INTO medicine_batches (hospital_key, medicine_id, medicine_name, batch_no, expiry_date, stock_qty, mrp_paise, cost_paise, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''',
+            [
+              key,
+              item.medicineId,
+              item.medicineName,
+              item.batchNo,
+              item.expiryDate,
+              item.qty,
+              item.mrpPaise,
+              item.unitPricePaise,
+              now,
+            ],
+          );
+        }
+      }
+
+      await insertAuditLog(
+        'pharmacy',
+        'STOCK_INWARD',
+        'Inward #${po.invoiceNo}',
+        'Stock inward recorded from ${po.supplierName} (${po.items.length} lines, ${po.totalFormatted})',
+        hospitalKey: key,
+      );
+    });
+  }
+
+  // Stock Adjustments (Wastage / Breakage / Physical Count Audit)
+  Future<List<StockAdjustmentModel>> getAllStockAdjustments({
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM stock_adjustments WHERE hospital_key = ? ORDER BY id DESC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => StockAdjustmentModel.fromMap(r.data)).toList();
+  }
+
+  Future<void> recordStockAdjustment({
+    required int medicineId,
+    required String medicineName,
+    required String batchNo,
+    required int adjustmentQty,
+    required String reason,
+    String adjustedBy = 'Pharmacist',
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    if (adjustmentQty == 0 || reason.trim().isEmpty) {
+      throw ArgumentError('A non-zero adjustment and reason are required.');
+    }
+    final now = DateTime.now().toIso8601String();
+    await db.transaction(() async {
+      final medicineRows = await db.customSelect(
+        'SELECT stock_qty FROM medicines WHERE id = ? AND hospital_key = ? LIMIT 1',
+        variables: [Variable<int>(medicineId), Variable<String>(key)],
+      ).get();
+      if (medicineRows.isEmpty) {
+        throw StateError('The selected medicine no longer exists.');
+      }
+      final medicineQty = medicineRows.first.data['stock_qty'] as int? ?? 0;
+      if (adjustmentQty < 0 && adjustmentQty.abs() > medicineQty) {
+        throw StateError('Adjustment exceeds the recorded medicine stock.');
+      }
+      if (batchNo.isNotEmpty && batchNo != 'All Batches') {
+        final allMedBatches = await db.customSelect(
+          'SELECT batch_no, stock_qty FROM medicine_batches WHERE medicine_id = ? AND hospital_key = ?',
+          variables: [Variable<int>(medicineId), Variable<String>(key)],
+        ).get();
+        if (allMedBatches.isNotEmpty) {
+          final batchRows = allMedBatches
+              .where((row) =>
+                  (row.data['batch_no']?.toString() ?? '') == batchNo)
+              .toList();
+          if (batchRows.isEmpty) {
+            throw StateError('The selected stock batch was not found.');
+          }
+          final batchQty = batchRows.first.data['stock_qty'] as int? ?? 0;
+          if (adjustmentQty < 0 && adjustmentQty.abs() > batchQty) {
+            throw StateError('Adjustment exceeds the recorded batch stock.');
+          }
+        }
+      }
+      await db.customStatement(
+        '''
+        INSERT INTO stock_adjustments (hospital_key, medicine_id, medicine_name, batch_no, adjustment_qty, reason, adjusted_by, adjusted_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ''',
+        [
+          key,
+          medicineId,
+          medicineName,
+          batchNo,
+          adjustmentQty,
+          reason,
+          adjustedBy,
+          now,
+        ],
+      );
+
+      if (adjustmentQty < 0) {
+        await db.customUpdate(
+          'UPDATE medicines SET stock_qty = MAX(0, stock_qty - ?), updated_at = ? '
+          'WHERE id = ? AND hospital_key = ?',
+          variables: [
+            Variable<int>(adjustmentQty.abs()),
+            Variable<String>(now),
+            Variable<int>(medicineId),
+            Variable<String>(key),
+          ],
+        );
+      } else {
+        await db.customUpdate(
+          'UPDATE medicines SET stock_qty = stock_qty + ?, updated_at = ? '
+          'WHERE id = ? AND hospital_key = ?',
+          variables: [
+            Variable<int>(adjustmentQty),
+            Variable<String>(now),
+            Variable<int>(medicineId),
+            Variable<String>(key),
+          ],
+        );
+      }
+
+      if (batchNo.isNotEmpty && batchNo != 'All Batches') {
+        if (adjustmentQty < 0) {
+          await db.customUpdate(
+            'UPDATE medicine_batches SET stock_qty = MAX(0, stock_qty - ?) '
+            'WHERE medicine_id = ? AND batch_no = ? AND hospital_key = ?',
+            variables: [
+              Variable<int>(adjustmentQty.abs()),
+              Variable<int>(medicineId),
+              Variable<String>(batchNo),
+              Variable<String>(key),
+            ],
+          );
+        } else {
+          await db.customUpdate(
+            'UPDATE medicine_batches SET stock_qty = stock_qty + ? '
+            'WHERE medicine_id = ? AND batch_no = ? AND hospital_key = ?',
+            variables: [
+              Variable<int>(adjustmentQty),
+              Variable<int>(medicineId),
+              Variable<String>(batchNo),
+              Variable<String>(key),
+            ],
+          );
+        }
+      }
+
+      await insertAuditLog(
+        'pharmacy',
+        'ADJUSTMENT',
+        'Stock Adjustment #$medicineName',
+        'Adjusted $adjustmentQty units of $medicineName (Batch: $batchNo). Reason: $reason',
+        hospitalKey: key,
+      );
+    });
+  }
+
+  // Billing
+  Future<List<InvoiceModel>> getAllInvoices({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM invoices WHERE hospital_key = ? ORDER BY id DESC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => InvoiceModel.fromMap(r.data)).toList();
+  }
+
+  Future<InvoiceModel?> getInvoiceById(
+    String invoiceNo, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM invoices WHERE hospital_key = ? AND (invoice_no = ? OR CAST(id AS TEXT) = ?)',
+          variables: [
+            Variable<String>(key),
+            Variable<String>(invoiceNo),
+            Variable<String>(invoiceNo),
+          ],
+        )
+        .get();
+    if (rows.isEmpty) return null;
+    return InvoiceModel.fromMap(rows.first.data);
+  }
+
+  Future<void> quickDischargePatient(
+    int admissionId,
+    String bedNo, {
+    String admissionUuid = '',
+    String summary = '',
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      "UPDATE ipd_admissions SET status = 'Discharged' WHERE id = ? AND hospital_key = ?",
+      variables: [Variable<int>(admissionId), Variable<String>(key)],
+    );
+    if (affected <= 0) return;
+
+    if (bedNo.isNotEmpty) {
+      await updateBedStatus(bedNo, 'Cleaning', hospitalKey: key);
+    }
+    await insertAuditLog(
+      'ipd',
+      'DISCHARGE',
+      'Admission #$admissionId',
+      'Patient discharged from bed $bedNo. Bed marked for cleaning.',
+      hospitalKey: key,
+    );
+    if (admissionUuid.isNotEmpty) {
+      final stableOperationId = 'ipd_discharge_$admissionUuid';
+      await enqueueSyncOperation(
+        operationId: stableOperationId,
+        resourceType: 'ipd-discharge',
+        method: 'POST',
+        path: '/api/ipd/admissions/$admissionUuid/discharge',
+        payloadJson: jsonEncode({
+          'uuid': admissionUuid,
+          'disposition': 'HOME',
+          'summary': summary.isEmpty
+              ? 'Discharge processed from CareSync IPD.'
+              : summary,
+        }),
+        hospitalKey: key,
+      );
+    }
+  }
+
+  Future<void> updateIpdAdmission(
+    IpdAdmissionModel admission, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final notesJson = jsonEncode(admission.notes);
+    final medsJson = jsonEncode(admission.medications);
+    final affected = await db.customUpdate(
+      '''
+      UPDATE ipd_admissions SET
+        patient_name = ?,
+        uhid = ?,
+        ward = ?,
+        bed_no = ?,
+        doctor_name = ?,
+        admit_date = ?,
+        days = ?,
+        diagnosis = ?,
+        status = ?,
+        deposit_paise = ?,
+        notes_json = ?,
+        medications_json = ?
+      WHERE id = ? AND hospital_key = ?
+      ''',
+      variables: [
+        Variable<String>(admission.patientName),
+        Variable<String>(admission.uhid),
+        Variable<String>(admission.ward),
+        Variable<String>(admission.bedNo),
+        Variable<String>(admission.doctorName),
+        Variable<String>(admission.admitDate),
+        Variable<int>(admission.days),
+        Variable<String>(admission.diagnosis),
+        Variable<String>(admission.status),
+        Variable<int>(admission.depositPaise),
+        Variable<String>(notesJson),
+        Variable<String>(medsJson),
+        Variable<int>(admission.id),
+        Variable<String>(key),
+      ],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'ipd',
+        'UPDATE',
+        'Admission #${admission.patientName}',
+        'Updated IPD admission record for ${admission.patientName}',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  Future<void> cancelIpdAdmission({
+    required IpdAdmissionModel admission,
+    required String reason,
+    required String actor,
+    required bool remoteSession,
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final trimmedReason = reason.trim();
+    if (trimmedReason.isEmpty) {
+      throw ArgumentError('Cancellation reason is required');
+    }
+    await db.transaction(() async {
+      final rows = await db
+          .customSelect(
+            'SELECT * FROM ipd_admissions WHERE id = ? AND hospital_key = ? LIMIT 1',
+            variables: [Variable<int>(admission.id), Variable<String>(key)],
+          )
+          .get();
+      if (rows.isEmpty) throw StateError('Admission not found');
+      final local = rows.first.data;
+      final status = (local['status']?.toString() ?? '').toUpperCase();
+      if (status == 'DISCHARGED') {
+        throw StateError('Discharged admissions cannot be cancelled');
+      }
+      if (status == 'CANCELLED') return;
+      final noteData = IpdAdmissionModel.fromMap(local);
+      if (noteData.notes.isNotEmpty || noteData.medications.isNotEmpty) {
+        throw StateError(
+            'Admissions with nursing or treatment records cannot be cancelled');
+      }
+
+      final uuid = local['uuid']?.toString() ?? '';
+      final careSyncRows = uuid.isEmpty
+          ? <QueryRow>[]
+          : await db.customSelect(
+              '''
+              SELECT status, attempts FROM sync_outbox
+              WHERE hospital_key = ?
+                AND resource_type IN ('ipd-nursing-note','ipd-treatment','ipd-discharge')
+                AND path LIKE ?
+              ''',
+              variables: [
+                Variable<String>(key),
+                Variable<String>('/api/ipd/admissions/$uuid/%'),
+              ],
+            ).get();
+      if (careSyncRows.any((row) =>
+          row.data['status'] == 'completed' ||
+          (row.data['attempts'] as int? ?? 0) > 0)) {
+        throw StateError(
+            'A care operation may already have reached the server; synchronize before cancelling.');
+      }
+      final createRows = uuid.isEmpty
+          ? <QueryRow>[]
+          : await db.customSelect(
+              'SELECT status, attempts FROM sync_outbox WHERE operation_id = ? AND hospital_key = ? LIMIT 1',
+              variables: [Variable<String>(uuid), Variable<String>(key)],
+            ).get();
+      final createPending =
+          createRows.isNotEmpty && createRows.first.data['status'] == 'pending';
+      final attempts = createRows.isEmpty
+          ? 0
+          : (createRows.first.data['attempts'] as int? ?? 0);
+      final definitelyUnsent = (createPending && attempts == 0) ||
+          (!remoteSession && createRows.isEmpty);
+
+      await db.customUpdate(
+        "UPDATE ipd_admissions SET status = 'CANCELLED' WHERE id = ? AND hospital_key = ?",
+        variables: [Variable<int>(admission.id), Variable<String>(key)],
+      );
+      if (uuid.isNotEmpty) {
+        await db.customUpdate(
+          '''
+          UPDATE sync_outbox SET status = 'cancelled'
+          WHERE hospital_key = ? AND status = 'pending' AND attempts = 0
+            AND resource_type IN ('ipd-nursing-note','ipd-treatment','ipd-discharge')
+            AND path LIKE ?
+          ''',
+          variables: [
+            Variable<String>(key),
+            Variable<String>('/api/ipd/admissions/$uuid/%'),
+          ],
+        );
+        if (definitelyUnsent) {
+          await db.customUpdate(
+            "UPDATE sync_outbox SET status = 'cancelled' "
+            "WHERE operation_id = ? AND hospital_key = ? AND status = 'pending' AND attempts = 0",
+            variables: [Variable<String>(uuid), Variable<String>(key)],
+          );
+          if (createRows.isNotEmpty &&
+              createRows.first.data['status'] == 'failed' &&
+              attempts == 0) {
+            await db.customUpdate(
+              "UPDATE sync_outbox SET status='cancelled' WHERE operation_id = ? AND hospital_key = ?",
+              variables: [Variable<String>(uuid), Variable<String>(key)],
+            );
+          }
+        } else {
+          await db.customUpdate(
+            "UPDATE sync_outbox SET status='pending' WHERE operation_id = ? AND hospital_key = ? AND status='failed'",
+            variables: [Variable<String>(uuid), Variable<String>(key)],
+          );
+          final cancelId = 'ipd-cancel-$uuid';
+          final payload = jsonEncode({'reason': trimmedReason});
+          await db.customStatement(
+            '''
+            INSERT OR IGNORE INTO sync_outbox
+              (operation_id, hospital_key, resource_type, method, path, payload_json, created_at)
+            VALUES (?, ?, 'ipd-cancel', 'POST', ?, ?, ?)
+            ''',
+            [
+              cancelId,
+              key,
+              '/api/ipd/admissions/$uuid/cancel',
+              payload,
+              DateTime.now().toUtc().toIso8601String(),
+            ],
+          );
+          await db.customUpdate(
+            "UPDATE sync_outbox SET status='pending', last_error=NULL WHERE operation_id = ? AND hospital_key = ? AND status='failed'",
+            variables: [Variable<String>(cancelId), Variable<String>(key)],
+          );
+        }
+      }
+
+      final bedNo = local['bed_no']?.toString() ?? '';
+      final patientName = local['patient_name']?.toString() ?? '';
+      final uhid = local['uhid']?.toString() ?? '';
+      if (bedNo.isNotEmpty) {
+        await db.customUpdate(
+          '''
+          UPDATE beds SET status='Available', patient_name=NULL, uhid=NULL
+          WHERE hospital_key = ? AND bed_no = ? AND LOWER(status)='occupied'
+            AND COALESCE(patient_name,'') = ?
+            AND COALESCE(uhid,'') = ?
+          ''',
+          variables: [
+            Variable<String>(key),
+            Variable<String>(bedNo),
+            Variable<String>(patientName),
+            Variable<String>(uhid),
+          ],
+        );
+      }
+      await insertAuditLog(
+        actor,
+        'CANCEL',
+        'Admission #${admission.id}',
+        'Cancelled IPD admission for $patientName; reason: $trimmedReason',
+        hospitalKey: key,
+      );
+    });
+  }
+
+  Future<void> deleteIpdAdmission(
+    int id,
+    String bedNo,
+    String patientName, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    await db.transaction(() async {
+      final rows = await db
+          .customSelect(
+            'SELECT * FROM ipd_admissions WHERE id = ? AND hospital_key = ? LIMIT 1',
+            variables: [Variable<int>(id), Variable<String>(key)],
+          )
+          .get();
+
+      if (rows.isEmpty) {
+        throw StateError('IPD admission not found: $id');
+      }
+
+      final admission = rows.first.data;
+      final actualBedNo = admission['bed_no']?.toString() ?? '';
+      final actualPatientName = admission['patient_name']?.toString() ?? '';
+      final uhid = admission['uhid']?.toString() ?? '';
+
+      if (actualBedNo != bedNo || actualPatientName != patientName) {
+        throw StateError('IPD admission details do not match');
+      }
+
+      if (actualBedNo.isNotEmpty) {
+        await db.customUpdate(
+          '''
+          UPDATE beds
+          SET status = 'Available', patient_name = NULL, uhid = NULL
+          WHERE hospital_key = ?
+            AND bed_no = ?
+            AND LOWER(status) = 'occupied'
+            AND COALESCE(patient_name, '') = ?
+            AND COALESCE(uhid, '') = ?
+          ''',
+          variables: [
+            Variable<String>(key),
+            Variable<String>(actualBedNo),
+            Variable<String>(actualPatientName),
+            Variable<String>(uhid),
+          ],
+        );
+      }
+
+      await db.customUpdate(
+        'DELETE FROM ipd_admissions WHERE id = ? AND hospital_key = ?',
+        variables: [Variable<int>(id), Variable<String>(key)],
+      );
+
+      await insertAuditLog(
+        'admin',
+        'DELETE',
+        'IPD Admission #$id',
+        'Deleted admission for $actualPatientName and released bed $actualBedNo',
+        hospitalKey: key,
+      );
+    });
+  }
+
+  Future<void> insertInvoice(
+    InvoiceModel invoice, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final now = DateTime.now().toIso8601String();
+    final itemsJson = jsonEncode(invoice.items);
+    await db.customStatement(
+      '''
+      INSERT INTO invoices (hospital_key, invoice_no, patient_name, uhid, bill_type, subtotal_paise, tax_paise, total_paise, paid_paise, due_paise, payment_mode, status, date_time, items_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        key,
+        invoice.invoiceNo,
+        invoice.patientName,
+        invoice.uhid,
+        invoice.billType,
+        invoice.subtotalPaise,
+        invoice.taxPaise,
+        invoice.totalPaise,
+        invoice.paidPaise,
+        invoice.duePaise,
+        invoice.paymentMode,
+        invoice.status,
+        invoice.dateTime,
+        itemsJson,
+        now,
+      ],
+    );
+    await insertAuditLog(
+      'accounts',
+      'INVOICE',
+      'Invoice #${invoice.invoiceNo}',
+      'Generated invoice ${invoice.invoiceNo} for ${invoice.patientName} total ₹${(invoice.totalPaise / 100).toStringAsFixed(2)}',
+      hospitalKey: key,
+    );
+    try {
+      await enqueueSyncOperation(
+        operationId:
+            'inv_${invoice.invoiceNo}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'invoice',
+        method: 'POST',
+        path: '/api/billing/invoices',
+        payloadJson: jsonEncode({
+          'invoiceNo': invoice.invoiceNo,
+          'patientName': invoice.patientName,
+          'uhid': invoice.uhid,
+          'billType': invoice.billType,
+          'subtotalPaise': invoice.subtotalPaise,
+          'taxPaise': invoice.taxPaise,
+          'totalPaise': invoice.totalPaise,
+          'paidPaise': invoice.paidPaise,
+          'duePaise': invoice.duePaise,
+          'paymentMode': invoice.paymentMode,
+          'status': invoice.status,
+          'dateTime': invoice.dateTime,
+          'items': invoice.items,
+        }),
+        hospitalKey: key,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> updateInvoiceStatus(
+    String invoiceNo,
+    String status,
+    int paidPaise, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      '''
+      UPDATE invoices SET status = ?, paid_paise = ?, due_paise = MAX(0, total_paise - ?)
+      WHERE invoice_no = ? AND hospital_key = ?
+      ''',
+      variables: [
+        Variable<String>(status),
+        Variable<int>(paidPaise),
+        Variable<int>(paidPaise),
+        Variable<String>(invoiceNo),
+        Variable<String>(key),
+      ],
+    );
+    if (affected <= 0) return;
+
+    await insertAuditLog(
+      'accounts',
+      'UPDATE',
+      'Invoice #$invoiceNo',
+      'Updated payment status to $status (Paid ₹${(paidPaise / 100).toStringAsFixed(2)})',
+      hospitalKey: key,
+    );
+    try {
+      await enqueueSyncOperation(
+        operationId:
+            'inv_pay_${invoiceNo}_${DateTime.now().millisecondsSinceEpoch}',
+        resourceType: 'payment',
+        method: 'POST',
+        path: '/api/billing/invoices/$invoiceNo/payments',
+        payloadJson: jsonEncode({
+          'invoiceNo': invoiceNo,
+          'status': status,
+          'paidPaise': paidPaise,
+        }),
+        hospitalKey: key,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> deleteInvoice(
+    int id,
+    String invoiceNo, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final affected = await db.customUpdate(
+      'DELETE FROM invoices WHERE hospital_key = ? AND (id = ? OR invoice_no = ?)',
+      variables: [
+        Variable<String>(key),
+        Variable<int>(id),
+        Variable<String>(invoiceNo),
+      ],
+    );
+    if (affected > 0) {
+      await insertAuditLog(
+        'accounts',
+        'VOID',
+        'Invoice #$invoiceNo',
+        'Voided/Deleted invoice $invoiceNo',
+        hospitalKey: key,
+      );
+    }
+  }
+
+  // Audit Logs
+  Future<List<AuditLogModel>> getAllAuditLogs({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM audit_logs WHERE hospital_key = ? ORDER BY id DESC',
+          variables: [Variable<String>(key)],
+        )
+        .get();
+    return rows.map((r) => AuditLogModel.fromMap(r.data)).toList();
+  }
+
+  Future<void> insertAuditLog(
+    String user,
+    String action,
+    String entity,
+    String details, {
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final now = DateTime.now().toIso8601String();
+    final timeStr =
+        'Today, ${DateTime.now().hour.toString().padLeft(2, '0')}:${DateTime.now().minute.toString().padLeft(2, '0')}';
+    await db.customStatement(
+      '''
+      INSERT INTO audit_logs (hospital_key, user_name, action, entity, details, timestamp, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [key, user, action, entity, details, timeStr, now],
+    );
+  }
+
+  // Dashboard Aggregates
+  Future<Map<String, dynamic>> getDashboardStats({
+    String? targetDate,
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final today =
+        targetDate ?? DateTime.now().toIso8601String().substring(0, 10);
+
+    // 1. Today's OPD Visits & Distinct Patients
+    final opdVisitsTodayRow = await db.customSelect(
+      '''
+      SELECT
+        COUNT(*) as total_visits,
+        COUNT(DISTINCT uhid) as distinct_patients
+      FROM opd_visits
+      WHERE hospital_key = ?
+        AND (substr(COALESCE(NULLIF(created_at, ''), ''), 1, 10) = ?)
+        AND LOWER(status) != 'cancelled'
+      ''',
+      variables: [Variable<String>(key), Variable<String>(today)],
+    ).getSingle();
+
+    final appointmentsRow = await db.customSelect(
+      '''
+      SELECT count(*) as count FROM appointments
+      WHERE hospital_key = ?
+        AND (substr(COALESCE(NULLIF(date, ''), ''), 1, 10) = ?)
+        AND LOWER(status) != 'cancelled'
+      ''',
+      variables: [Variable<String>(key), Variable<String>(today)],
+    ).getSingle();
+
+    final admissionsRow = await db.customSelect(
+      "SELECT count(*) as count FROM ipd_admissions WHERE hospital_key = ? AND LOWER(status) = 'admitted'",
+      variables: [Variable<String>(key)],
+    ).getSingle();
+
+    // 2. Today's Revenue (completed payments for invoices created/paid today, excluding cancelled)
+    final revenueTodayRow = await db.customSelect(
+      '''
+      SELECT coalesce(sum(paid_paise), 0) as sum_paid FROM invoices
+      WHERE hospital_key = ?
+        AND (substr(COALESCE(NULLIF(created_at, ''), date_time), 1, 10) = ?)
+        AND LOWER(status) != 'cancelled'
+      ''',
+      variables: [Variable<String>(key), Variable<String>(today)],
+    ).getSingle();
+
+    final int todayRevenuePaise =
+        (revenueTodayRow.data['sum_paid'] as int?) ?? 0;
+
+    final pharmacySalesRow = await db.customSelect(
+      '''
+      SELECT COALESCE(SUM(paid_paise), 0) AS sales
+      FROM invoices
+      WHERE hospital_key = ?
+        AND substr(COALESCE(NULLIF(created_at, ''), date_time), 1, 10) = ?
+        AND LOWER(bill_type) LIKE '%pharmacy%'
+        AND LOWER(status) IN ('paid', 'completed')
+      ''',
+      variables: [Variable<String>(key), Variable<String>(today)],
+    ).getSingle();
+    final pharmacySalesPaise =
+        (pharmacySalesRow.data['sales'] as int?) ?? 0;
+
+    // 3. Bed Occupancy
+    final totalBedsRow = await db.customSelect(
+      'SELECT count(*) as count FROM beds WHERE hospital_key = ?',
+      variables: [Variable<String>(key)],
+    ).getSingle();
+    final occupiedBedsRow = await db.customSelect(
+      "SELECT count(*) as count FROM beds WHERE hospital_key = ? AND LOWER(status) = 'occupied'",
+      variables: [Variable<String>(key)],
+    ).getSingle();
+    final availableBedsRow = await db.customSelect(
+      "SELECT count(*) as count FROM beds WHERE hospital_key = ? AND LOWER(status) = 'available'",
+      variables: [Variable<String>(key)],
+    ).getSingle();
+
+    final totalBeds = totalBedsRow.data['count'] as int;
+    final occupiedBeds = occupiedBedsRow.data['count'] as int;
+    int availableBeds = availableBedsRow.data['count'] as int;
+    if (availableBeds == 0 && occupiedBeds < totalBeds) {
+      availableBeds = totalBeds - occupiedBeds;
+    }
+    final occupancyPercentage =
+        totalBeds > 0 ? ((occupiedBeds / totalBeds) * 100.0) : 0.0;
+
+    // 4. Pending Lab Orders
+    final pendingLabRow = await db.customSelect(
+      '''
+      SELECT count(*) as count FROM lab_orders
+      WHERE hospital_key = ?
+        AND LOWER(status) IN ('pending', 'pending collection', 'collected', 'processing')
+        AND LOWER(status) NOT IN ('completed', 'cancelled', 'rejected', 'resulted', 'verified')
+      ''',
+      variables: [Variable<String>(key)],
+    ).getSingle();
+
+    final lowStockRow = await db.customSelect(
+      'SELECT count(*) as count FROM medicines WHERE hospital_key = ? AND stock_qty <= reorder_level',
+      variables: [Variable<String>(key)],
+    ).getSingle();
+
+    final int distinctOpd = opdVisitsTodayRow.data['distinct_patients'] as int;
+    final int todayVisits = opdVisitsTodayRow.data['total_visits'] as int;
+
+    return {
+      'todayOpdPatients': distinctOpd,
+      'todayOpdVisits': todayVisits,
+      'todayAppointments': appointmentsRow.data['count'] as int,
+      'currentAdmissions': admissionsRow.data['count'] as int,
+      'todayRevenuePaise': todayRevenuePaise,
+      'todayRevenue': todayRevenuePaise / 100.0,
+      'pharmacySalesPaise': pharmacySalesPaise,
+      'pharmacy_sales_formatted':
+          '₹${(pharmacySalesPaise / 100).toStringAsFixed(2)}',
+      'availableBeds': availableBeds,
+      'totalBeds': totalBeds,
+      'occupiedBeds': occupiedBeds,
+      'occupancyPercentage': occupancyPercentage,
+      'pendingLabOrders': pendingLabRow.data['count'] as int,
+      'lowStockMedicines': lowStockRow.data['count'] as int,
+    };
+  }
+
+  // Reports Aggregates
+  Future<Map<String, dynamic>> getReportsData({
+    String? from,
+    String? to,
+    String? hospitalKey,
+  }) async {
+    final key = _requireHospitalKey(hospitalKey);
+    const reportDate = "date(COALESCE(NULLIF(created_at, ''), date_time))";
+    final invoiceWhere = StringBuffer('WHERE hospital_key = ?');
+    final variables = <Variable<Object>>[Variable<String>(key)];
+    if (from != null && to != null) {
+      invoiceWhere.write(' AND $reportDate BETWEEN date(?) AND date(?)');
+      variables.add(Variable<String>(from));
+      variables.add(Variable<String>(to));
+    } else if (from != null) {
+      invoiceWhere.write(' AND $reportDate >= date(?)');
+      variables.add(Variable<String>(from));
+    } else if (to != null) {
+      invoiceWhere.write(' AND $reportDate <= date(?)');
+      variables.add(Variable<String>(to));
+    }
+
+    final revenueRow = await db
+        .customSelect(
+          '''
+          SELECT
+            COALESCE(SUM(CASE WHEN LOWER(status) NOT IN ('cancelled', 'canceled', 'void', 'voided') THEN paid_paise ELSE 0 END), 0) AS total,
+            COALESCE(SUM(CASE WHEN LOWER(status) NOT IN ('cancelled', 'canceled', 'void', 'voided') THEN due_paise ELSE 0 END), 0) AS due
+          FROM invoices $invoiceWhere
+          ''',
+          variables: variables,
+        )
+        .getSingle();
+
+    final opdVisitsRow = await db
+        .customSelect(
+          'SELECT COUNT(*) AS count FROM opd_visits WHERE hospital_key = ?',
+          variables: [Variable<String>(key)],
+        )
+        .getSingle();
+
+    final admissionsRow = await db
+        .customSelect(
+          'SELECT COUNT(*) AS count FROM ipd_admissions WHERE hospital_key = ?',
+          variables: [Variable<String>(key)],
+        )
+        .getSingle();
+
+    final deptRows = await db
+        .customSelect(
+          '''
+          SELECT
+            bill_type,
+            COUNT(*) AS tx_count,
+            SUM(paid_paise) AS dept_total,
+            MAX($reportDate) AS latest_date
+          FROM invoices $invoiceWhere
+          GROUP BY bill_type
+          ''',
+          variables: variables,
+        )
+        .get();
+
+    final deptList = deptRows
+        .map((r) => {
+              'name': r.data['bill_type'] as String,
+              'count': (r.data['tx_count'] as int).toString(),
+              'totalPaise': (r.data['dept_total'] as int?) ?? 0,
+              'transactionDate': r.data['latest_date']?.toString(),
+            })
+        .toList();
+
+    return {
+      'totalRevenuePaise': (revenueRow.data['total'] as int?) ?? 0,
+      'totalDuePaise': (revenueRow.data['due'] as int?) ?? 0,
+      'totalOpdVisits': opdVisitsRow.data['count'] as int,
+      'totalAdmissions': admissionsRow.data['count'] as int,
+      'departments': deptList,
+    };
+  }
+
+  /// Wipes operational and clinical data ONLY for the active hospital (`hospitalKey`),
+  /// never touching other hospitals' records or quarantined legacy rows.
+  Future<void> clearAllData({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    await db.transaction(() async {
+      for (final table in const [
+        'opd_visits',
+        'ipd_admissions',
+        'appointments',
+        'lab_orders',
+        'invoices',
+        'audit_logs',
+        'stock_adjustments',
+        'purchases',
+        'patients',
+        'patient_allergies',
+        'sync_outbox',
+        'opd_sync_mappings',
+        'patient_sync_outbox',
+        'patient_sync_states',
+      ]) {
+        await db.customStatement(
+          'DELETE FROM $table WHERE hospital_key = ?',
+          [key],
+        );
+      }
+      await db.customStatement(
+        "UPDATE beds SET status = 'Available', patient_name = '', uhid = '' WHERE hospital_key = ?",
+        [key],
+      );
+      await insertAuditLog(
+        'admin',
+        'RESET',
+        'Database',
+        'All operational and clinical data cleared for active hospital.',
+        hospitalKey: key,
+      );
+    });
+  }
+}
