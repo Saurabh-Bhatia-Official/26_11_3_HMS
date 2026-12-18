@@ -331,8 +331,17 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final currentUser = ref.watch(currentUserProvider);
+    final isRemoteHospitalAccount =
+        currentUser?.isHospitalScopedRemote == true &&
+            currentUser?.backendRole != 'STAFF';
     final hospitalsAsync = ref.watch(allHospitalsProvider);
-    final activeHospital = ref.watch(activeHospitalProvider);
+    final remoteHospitalAsync = isRemoteHospitalAccount
+        ? ref.watch(remoteCurrentHospitalProvider)
+        : null;
+    final activeHospital = isRemoteHospitalAccount
+        ? remoteHospitalAsync?.valueOrNull
+        : ref.watch(activeHospitalProvider);
     final checker = ref.watch(permissionCheckerProvider);
 
     return Scaffold(
@@ -340,7 +349,8 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
       appBar: AppBar(
         title: const Text('Hospitals & Multi-Branch Network'),
         actions: [
-          if (checker.can(Modules.hospitals, AppActions.create)) ...[
+          if (!isRemoteHospitalAccount &&
+              checker.can(Modules.hospitals, AppActions.create)) ...[
             FilledButton.icon(
               onPressed: () => _showAddEditHospitalDialog(),
               icon: const Icon(Icons.add_business_rounded, size: 18),
@@ -494,8 +504,8 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
                                   children: [
                                     OutlinedButton(
                                       onPressed: () async {
-                                        final id = reg['registrationId']
-                                            ?.toString();
+                                        final id =
+                                            reg['registrationId']?.toString();
                                         if (id == null) return;
                                         await ref
                                             .read(backendApiClientProvider)
@@ -508,8 +518,8 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
                                     const Gap(8),
                                     FilledButton(
                                       onPressed: () async {
-                                        final id = reg['registrationId']
-                                            ?.toString();
+                                        final id =
+                                            reg['registrationId']?.toString();
                                         if (id == null) return;
                                         final approved = await ref
                                             .read(backendApiClientProvider)
@@ -727,7 +737,7 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
                               Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  if (!isActive)
+                                  if (!isActive && !isRemoteHospitalAccount)
                                     FilledButton.icon(
                                       onPressed: () async {
                                         final switched =
@@ -763,16 +773,18 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
                                               TextStyle(color: Colors.green)),
                                     ),
                                   const Gap(8),
-                                  IconButton(
-                                    icon: const Icon(Icons.badge_outlined,
-                                        size: 20),
-                                    tooltip: 'View Staff & Logins',
-                                    onPressed: () =>
-                                        _showHospitalCredentialsDialog(
-                                            context, h),
-                                  ),
-                                  if (checker.can(
-                                      Modules.hospitals, AppActions.edit))
+                                  if (!isRemoteHospitalAccount)
+                                    IconButton(
+                                      icon: const Icon(Icons.badge_outlined,
+                                          size: 20),
+                                      tooltip: 'View Staff & Logins',
+                                      onPressed: () =>
+                                          _showHospitalCredentialsDialog(
+                                              context, h),
+                                    ),
+                                  if (!isRemoteHospitalAccount &&
+                                      checker.can(
+                                          Modules.hospitals, AppActions.edit))
                                     IconButton(
                                       icon: const Icon(Icons.edit_outlined),
                                       tooltip: 'Edit Hospital Details',
@@ -780,8 +792,9 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
                                           _showAddEditHospitalDialog(
                                               hospital: h),
                                     ),
-                                  if (checker.can(
-                                      Modules.hospitals, AppActions.delete))
+                                  if (!isRemoteHospitalAccount &&
+                                      checker.can(
+                                          Modules.hospitals, AppActions.delete))
                                     IconButton(
                                       icon: const Icon(Icons.delete_outline,
                                           color: Colors.red),

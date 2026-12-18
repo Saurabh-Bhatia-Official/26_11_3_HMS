@@ -2,13 +2,17 @@ package com.caresync.backend.hospital.controller;
 
 import com.caresync.backend.hospital.dto.HospitalApprovalResponse;
 import com.caresync.backend.hospital.dto.HospitalLoginOption;
+import com.caresync.backend.hospital.dto.HospitalOnlyRegistrationRequest;
 import com.caresync.backend.hospital.dto.HospitalRegistrationRequest;
 import com.caresync.backend.hospital.dto.HospitalRegistrationReviewResponse;
 import com.caresync.backend.hospital.dto.HospitalRegistrationSubmitted;
+import com.caresync.backend.hospital.dto.HospitalStepRegistrationResponse;
 import com.caresync.backend.hospital.dto.HospitalProfileResponse;
 import com.caresync.backend.hospital.dto.HospitalProfileUpdateRequest;
 import com.caresync.backend.hospital.dto.HospitalTimeZoneRequest;
 import com.caresync.backend.hospital.dto.PlatformHospitalResponse;
+import com.caresync.backend.hospital.dto.SuperAdminProvisionedResponse;
+import com.caresync.backend.hospital.dto.SuperAdminSetupRequest;
 import com.caresync.backend.common.dto.PaginationResponse;
 import com.caresync.backend.hospital.service.HospitalManagementService;
 import com.caresync.backend.security.BearerTokenFilter;
@@ -45,6 +49,21 @@ public class HospitalController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     public HospitalRegistrationSubmitted register(@Valid @RequestBody HospitalRegistrationRequest request) {
         return hospitals.submit(request);
+    }
+
+    @PostMapping("/hospital-registrations/hospital")
+    @ResponseStatus(HttpStatus.CREATED)
+    public HospitalStepRegistrationResponse registerHospitalOnly(
+            @Valid @RequestBody HospitalOnlyRegistrationRequest request) {
+        return hospitals.submitHospitalOnly(request);
+    }
+
+    @PostMapping("/hospital-registrations/{hospitalId}/super-admin")
+    @ResponseStatus(HttpStatus.CREATED)
+    public SuperAdminProvisionedResponse createInitialSuperAdmin(
+            @PathVariable String hospitalId,
+            @Valid @RequestBody SuperAdminSetupRequest request) {
+        return hospitals.provisionInitialSuperAdmin(hospitalId, request);
     }
 
     @GetMapping("/platform/hospital-registrations")

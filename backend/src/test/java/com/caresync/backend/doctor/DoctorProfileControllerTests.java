@@ -370,8 +370,8 @@ class DoctorProfileControllerTests {
     }
 
     private String loginPlatform(String username) throws Exception {
-        String response = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"" + username + "\",\"password\":\"StrongPassword9!\"}"))
+        String response = mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + username + "\",\"password\":\"StrongPassword9!\",\"loginType\":\"SUPER_ADMIN\"}"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         return mapper.readTree(response).path("accessToken").asText();
     }

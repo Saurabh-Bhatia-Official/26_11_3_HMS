@@ -23,7 +23,8 @@ public class PublicHospitalRegistrationRateLimitInterceptor implements HandlerIn
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler)
             throws IOException {
         if (!"POST".equalsIgnoreCase(request.getMethod())
-                || !REGISTRATION_PATH.equals(request.getServletPath())) return true;
+                || !(REGISTRATION_PATH.equals(request.getServletPath())
+                    || request.getServletPath().startsWith(REGISTRATION_PATH + "/"))) return true;
         if (limiter.tryAcquire(request.getRemoteAddr())) return true;
 
         response.setStatus(429);

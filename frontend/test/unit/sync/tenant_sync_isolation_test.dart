@@ -180,7 +180,8 @@ void main() {
       activeKey = _hospAKey;
       await repo.changeStatus(createdA.id, 'INACTIVE');
       final pendingA = await db.patientSyncDao.pending(hospitalKey: _hospAKey);
-      expect(pendingA.map((e) => e.operation), containsAll(['CREATE', 'STATUS']));
+      expect(
+          pendingA.map((e) => e.operation), containsAll(['CREATE', 'STATUS']));
 
       // Active hospital null throws TenantContextException
       activeKey = null;
@@ -248,7 +249,8 @@ void main() {
       final patientApi = PatientApiClient(
         baseUri: Uri.parse('https://api.test'),
         client: MockClient((request) async {
-          if (request.method == 'POST' && request.url.path == '/api/v1/patients') {
+          if (request.method == 'POST' &&
+              request.url.path == '/api/v1/patients') {
             final body = jsonDecode(request.body) as Map<String, dynamic>;
             sentUuids.add(body['uuid'] as String);
             return http.Response(
@@ -263,7 +265,8 @@ void main() {
               201,
             );
           }
-          if (request.method == 'GET' && request.url.path == '/api/v1/patients') {
+          if (request.method == 'GET' &&
+              request.url.path == '/api/v1/patients') {
             return http.Response(
               jsonEncode({
                 'totalPages': 1,
@@ -294,13 +297,16 @@ void main() {
       expect(sentUuids, ['11111111-1111-4111-8111-000000000001']);
 
       // Hospital B's pending operation remains PENDING and was never touched
-      final remainingB = await db.patientSyncDao.pending(hospitalKey: _hospBKey);
+      final remainingB =
+          await db.patientSyncDao.pending(hospitalKey: _hospBKey);
       expect(remainingB.map((e) => e.operationId), ['op-patient-b']);
 
       // Quarantined row was never touched
-      final quarantinedRows = await db.customSelect(
-        "SELECT state FROM patient_sync_outbox WHERE operation_id = 'op-quarantined'",
-      ).get();
+      final quarantinedRows = await db
+          .customSelect(
+            "SELECT state FROM patient_sync_outbox WHERE operation_id = 'op-quarantined'",
+          )
+          .get();
       expect(quarantinedRows.single.read<String>('state'), 'PENDING');
 
       // Pulled patient exists ONLY under Hospital A
@@ -318,6 +324,252 @@ void main() {
         ),
         isNull,
       );
+    });
+
+    test(
+        'returns a failed sync result and retains the patient outbox when the server is unavailable',
+        () async {
+      final session = await _signInOnlineHospital(
+        hospitalId: '1001',
+        hospitalUuid: _hospAUuid,
+        hospitalName: 'Hospital A',
+        username: 'admin_sync_failure',
+      );
+      addTearDown(session.dispose);
+
+      const patientUuid = '33333333-3333-4333-8333-333333333333';
+      await db.customStatement(
+        'INSERT INTO patients (hospital_key, uuid, uhid, name, created_at, updated_at, is_deleted) '
+        "VALUES (?, ?, ?, 'Pending Patient', '2026-01-01', '2026-01-01', 0)",
+        [_hospAKey, patientUuid, 'A-PENDING'],
+      );
+      await db.patientSyncDao.enqueue(
+        operationId: 'op-server-unavailable',
+        patientUuid: patientUuid,
+        operation: 'CREATE',
+        payload: jsonEncode({'uuid': patientUuid, 'name': 'Pending Patient'}),
+        createdAt: '2026-01-01',
+        hospitalKey: _hospAKey,
+      );
+
+      var pullRequested = false;
+      final patientApi = PatientApiClient(
+        baseUri: Uri.parse('https://api.test'),
+        client: MockClient((request) async {
+          if (request.method == 'POST' &&
+              request.url.path == '/api/v1/patients') {
+            return http.Response(
+              jsonEncode({'message': 'Service temporarily unavailable'}),
+              503,
+            );
+          }
+          if (request.method == 'GET' &&
+              request.url.path == '/api/v1/patients') {
+            pullRequested = true;
+            return http.Response(
+              jsonEncode({'totalPages': 1, 'items': []}),
+              200,
+            );
+          }
+          return http.Response('{"error":"unexpected"}', 400);
+        }),
+      );
+
+      final result =
+          await PatientSyncCoordinator(db, patientApi, session).synchronize();
+
+      expect(result.blocked, isFalse);
+      expect(result.error, contains('HTTP 503'));
+      expect(result.acknowledged, 0);
+      expect(pullRequested, isFalse);
+      expect(
+        (await db.patientSyncDao.pending(hospitalKey: _hospAKey))
+            .map((entry) => entry.operationId),
+        ['op-server-unavailable'],
+      );
+      expect(
+        await db.patientSyncDao.serverPatientId(
+          patientUuid,
+          hospitalKey: _hospAKey,
+        ),
+        isNull,
+      );
+      expect(
+        await db.patientSyncDao.syncState(
+          patientUuid,
+          hospitalKey: _hospAKey,
+        ),
+        'PENDING',
+      );
+    });
+
+    test(
+        'synchronizes a patient status change with the acknowledged server version',
+        () async {
+      final session = await _signInOnlineHospital(
+        hospitalId: '1001',
+        hospitalUuid: _hospAUuid,
+        hospitalName: 'Hospital A',
+        username: 'admin_status_success',
+      );
+      addTearDown(session.dispose);
+
+      const patientUuid = '44444444-4444-4444-8444-444444444444';
+      await db.customStatement(
+        'INSERT INTO patients (hospital_key, uuid, uhid, name, created_at, updated_at, is_deleted) '
+        "VALUES (?, ?, ?, 'Status Patient', '2026-01-01', '2026-01-01', 0)",
+        [_hospAKey, patientUuid, 'A-STATUS'],
+      );
+      await db.customStatement(
+        'INSERT INTO patient_sync_states '
+        '(hospital_key, patient_uuid, server_patient_id, canonical_uhid, server_version, server_status, sync_state, updated_at) '
+        "VALUES (?, ?, 804, 'SRV-A-804', 4, 'ACTIVE', 'SYNCED', '2026-01-01')",
+        [_hospAKey, patientUuid],
+      );
+      await db.patientSyncDao.enqueue(
+        operationId: 'op-status-success',
+        patientUuid: patientUuid,
+        operation: 'STATUS',
+        payload: jsonEncode({'status': 'INACTIVE'}),
+        baseVersion: 4,
+        createdAt: '2026-01-02',
+        hospitalKey: _hospAKey,
+      );
+
+      var patchCount = 0;
+      var requestedVersion = -1;
+      final patientApi = PatientApiClient(
+        baseUri: Uri.parse('https://api.test'),
+        client: MockClient((request) async {
+          if (request.method == 'PATCH' &&
+              request.url.path == '/api/v1/patients/$patientUuid/status') {
+            patchCount++;
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            requestedVersion = (body['version'] as num).toInt();
+            expect(body['status'], 'INACTIVE');
+            return http.Response(
+              jsonEncode({
+                'id': 804,
+                'uuid': patientUuid,
+                'uhid': 'SRV-A-804',
+                'version': 5,
+                'status': 'INACTIVE',
+                'hospitalUuid': _hospAUuid,
+              }),
+              200,
+            );
+          }
+          if (request.method == 'GET' &&
+              request.url.path == '/api/v1/patients') {
+            return http.Response(
+                jsonEncode({'totalPages': 1, 'items': []}), 200);
+          }
+          return http.Response('{"error":"unexpected"}', 400);
+        }),
+      );
+
+      final result =
+          await PatientSyncCoordinator(db, patientApi, session).synchronize();
+
+      expect(result.error, isNull);
+      expect(result.blocked, isFalse);
+      expect(result.acknowledged, 1);
+      expect(patchCount, 1);
+      expect(requestedVersion, 4);
+      expect(
+          await db.patientSyncDao
+              .serverVersion(patientUuid, hospitalKey: _hospAKey),
+          5);
+      expect(
+          await db.patientSyncDao
+              .serverPatientId(patientUuid, hospitalKey: _hospAKey),
+          804);
+      expect(
+          await db.patientSyncDao
+              .syncState(patientUuid, hospitalKey: _hospAKey),
+          'SYNCED');
+      final state = await db.customSelect(
+        'SELECT server_status FROM patient_sync_states WHERE patient_uuid = ? AND hospital_key = ?',
+        variables: [
+          const Variable<String>(patientUuid),
+          const Variable<String>(_hospAKey)
+        ],
+      ).getSingle();
+      expect(state.read<String>('server_status'), 'INACTIVE');
+      expect(await db.patientSyncDao.pending(hospitalKey: _hospAKey), isEmpty);
+    });
+
+    test('retains a failed patient status change and previous server state',
+        () async {
+      final session = await _signInOnlineHospital(
+        hospitalId: '1001',
+        hospitalUuid: _hospAUuid,
+        hospitalName: 'Hospital A',
+        username: 'admin_status_failure',
+      );
+      addTearDown(session.dispose);
+
+      const patientUuid = '55555555-5555-4555-8555-555555555555';
+      await db.customStatement(
+        'INSERT INTO patients (hospital_key, uuid, uhid, name, created_at, updated_at, is_deleted) '
+        "VALUES (?, ?, ?, 'Status Retry Patient', '2026-01-01', '2026-01-01', 0)",
+        [_hospAKey, patientUuid, 'A-STATUS-RETRY'],
+      );
+      await db.customStatement(
+        'INSERT INTO patient_sync_states '
+        '(hospital_key, patient_uuid, server_patient_id, canonical_uhid, server_version, server_status, sync_state, updated_at) '
+        "VALUES (?, ?, 805, 'SRV-A-805', 7, 'ACTIVE', 'SYNCED', '2026-01-01')",
+        [_hospAKey, patientUuid],
+      );
+      await db.patientSyncDao.enqueue(
+        operationId: 'op-status-failure',
+        patientUuid: patientUuid,
+        operation: 'STATUS',
+        payload: jsonEncode({'status': 'INACTIVE'}),
+        baseVersion: 7,
+        createdAt: '2026-01-02',
+        hospitalKey: _hospAKey,
+      );
+
+      final patientApi = PatientApiClient(
+        baseUri: Uri.parse('https://api.test'),
+        client: MockClient((request) async {
+          if (request.method == 'PATCH' &&
+              request.url.path == '/api/v1/patients/$patientUuid/status') {
+            return http.Response('{"message":"temporarily unavailable"}', 503);
+          }
+          if (request.method == 'GET' &&
+              request.url.path == '/api/v1/patients') {
+            fail('Pull must not run after a failed status mutation.');
+          }
+          return http.Response('{"error":"unexpected"}', 400);
+        }),
+      );
+
+      final result =
+          await PatientSyncCoordinator(db, patientApi, session).synchronize();
+
+      expect(result.error, contains('HTTP 503'));
+      expect(result.blocked, isFalse);
+      expect(result.acknowledged, 0);
+      final pending = await db.patientSyncDao.pending(hospitalKey: _hospAKey);
+      expect(pending.map((entry) => entry.operationId), ['op-status-failure']);
+      expect(
+          await db.patientSyncDao
+              .serverVersion(patientUuid, hospitalKey: _hospAKey),
+          7);
+      expect(
+          await db.patientSyncDao
+              .syncState(patientUuid, hospitalKey: _hospAKey),
+          'PENDING');
+      final state = await db.customSelect(
+        'SELECT server_status FROM patient_sync_states WHERE patient_uuid = ? AND hospital_key = ?',
+        variables: [
+          const Variable<String>(patientUuid),
+          const Variable<String>(_hospAKey)
+        ],
+      ).getSingle();
+      expect(state.read<String>('server_status'), 'ACTIVE');
     });
 
     test('rejects pulled snapshot belonging to another hospital', () async {
@@ -427,7 +679,8 @@ void main() {
       expect(result.acknowledged, 0);
 
       // ACK was discarded; Hospital A outbox stays cleanly PENDING (not corrupted)
-      final remainingA = await db.patientSyncDao.pending(hospitalKey: _hospAKey);
+      final remainingA =
+          await db.patientSyncDao.pending(hospitalKey: _hospAKey);
       expect(remainingA.map((e) => e.operationId), ['op-switch-a']);
       expect(
         await db.patientSyncDao.syncState(
@@ -446,15 +699,15 @@ void main() {
       String? activeKey = _hospAKey;
       db.activeHospitalKeyResolver = () => activeKey;
 
-      // Seed matching bed_no 'B-101' in both hospitals
+      // Seed matching bed_no 'B-101' in room 'R-101' in both hospitals
       await db.customStatement(
-        'INSERT INTO beds (hospital_key, bed_no, ward, bed_type, tariff_paise, status, created_at) '
-        "VALUES (?, 'B-101', 'Ward A', 'General', 100000, 'Available', '2026-01-01')",
+        'INSERT INTO beds (hospital_key, room_id, room_no, bed_no, ward, bed_type, tariff_paise, status, created_at) '
+        "VALUES (?, 1, 'R-101', 'B-101', 'Ward A', 'General', 100000, 'Available', '2026-01-01')",
         [_hospAKey],
       );
       await db.customStatement(
-        'INSERT INTO beds (hospital_key, bed_no, ward, bed_type, tariff_paise, status, created_at) '
-        "VALUES (?, 'B-101', 'Ward B', 'General', 100000, 'Available', '2026-01-01')",
+        'INSERT INTO beds (hospital_key, room_id, room_no, bed_no, ward, bed_type, tariff_paise, status, created_at) '
+        "VALUES (?, 1, 'R-101', 'B-101', 'Ward B', 'General', 100000, 'Available', '2026-01-01')",
         [_hospBKey],
       );
 
@@ -515,13 +768,23 @@ void main() {
             return http.Response(
               jsonEncode([
                 {
+                  'id': 501,
+                  'bedNo': 'B-101',
                   'bedNumber': 'B-101',
+                  'roomId': 1,
+                  'roomNumber': 'R-101',
+                  'wardName': 'Ward A',
                   'status': 'OCCUPIED',
                   'hospitalUuid': _hospAUuid,
                 },
                 {
                   // Cross-hospital bed record injected by mistake; must be ignored!
+                  'id': 502,
+                  'bedNo': 'B-101',
                   'bedNumber': 'B-101',
+                  'roomId': 1,
+                  'roomNumber': 'R-101',
+                  'wardName': 'Ward B',
                   'status': 'CLEANING',
                   'hospitalUuid': _hospBUuid,
                 },
@@ -621,7 +884,8 @@ void main() {
           if (!requestStarted.isCompleted) requestStarted.complete();
           await finishResponse.future;
           return http.Response(
-            jsonEncode({'id': 91, 'uuid': 'visit-91', 'hospitalUuid': _hospAUuid}),
+            jsonEncode(
+                {'id': 91, 'uuid': 'visit-91', 'hospitalUuid': _hospAUuid}),
             200,
           );
         }),
@@ -656,7 +920,8 @@ void main() {
       );
     });
 
-    test('HmsRemoteRepository rejects stale responses and cross-hospital payloads',
+    test(
+        'HmsRemoteRepository rejects stale responses and cross-hospital payloads',
         () async {
       String? activeKey = _hospAKey;
 

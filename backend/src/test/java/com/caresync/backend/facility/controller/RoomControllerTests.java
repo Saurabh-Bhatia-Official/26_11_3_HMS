@@ -145,6 +145,27 @@ class RoomControllerTests {
                 .andExpect(jsonPath("$.uuid").exists());
     }
 
+
+    @Test
+    void cannotCreateRoomUnderInactiveWard() throws Exception {
+        hospital42Ward.setActive(false);
+        wardRepository.saveAndFlush(hospital42Ward);
+
+        mvc.perform(post("/api/v1/facilities/rooms")
+                        .header("Authorization", hospital42Token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "wardId": %d,
+                                  "roomNumber": "ROOM-INACTIVE",
+                                  "roomType": "General",
+                                  "floor": "First Floor",
+                                  "description": "Should be rejected"
+                                }
+                                """.formatted(hospital42Ward.getId())))
+                .andExpect(status().isConflict());
+    }
+
     @Test
     void userCanOnlySeeRoomsBelongingToTheirHospital() throws Exception {
         createRoom(TEST_HOSPITAL_ID, hospital42Ward, "ROOM-101");

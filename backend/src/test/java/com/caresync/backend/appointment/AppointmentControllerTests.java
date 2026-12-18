@@ -385,6 +385,32 @@ class AppointmentControllerTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(4));
     }
 
+    @Test
+    void unscheduledSlotReturnsConflictAndUtcBoundaryInstantResolvesHospitalTimezoneDate() throws Exception {
+        Fixture f = fixture("timezone-boundary");
+        String admin = login(f.hospital(), MembershipRole.ADMIN, "tz-admin");
+
+        // 14:00 is outside the fixture's 09:00-11:00 schedule -> HTTP 409 conflict
+        mvc.perform(post("/api/v1/appointments").header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content(createJson(f, "14:00")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("Requested start time is not an available Doctor Schedule slot"));
+
+        // Create an early-morning Asia/Kolkata schedule (00:00-01:00) where 00:20+05:30 equals previous UTC day 18:50Z
+        LocalDate kolkataDay = f.day().plusDays(1);
+        schedules.saveAndFlush(new DoctorSchedule(UUID.randomUUID(), f.hospital(), f.doctor(),
+                kolkataDay.getDayOfWeek().getValue(), LocalTime.of(0, 0), LocalTime.of(1, 0),
+                20, kolkataDay, null, Instant.now()));
+        OffsetDateTime utcEquivalent = kolkataDay.atTime(0, 20)
+                .atZone(ZoneId.of("Asia/Kolkata")).withZoneSameInstant(java.time.ZoneOffset.UTC).toOffsetDateTime();
+        String body = "{\"patientUuid\":\"" + f.patient().getUuid() + "\",\"doctorUuid\":\"" + f.doctor().getId()
+                + "\",\"startsAt\":\"" + utcEquivalent + "\",\"appointmentType\":\"CONSULTATION\",\"reason\":\"TZ check\"}";
+        mvc.perform(post("/api/v1/appointments").header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.doctorUuid").value(f.doctor().getId().toString()));
+    }
+
     private Fixture fixture(String key) {
         Hospital hospital = hospital("Appointment " + key, 247_890_123_010L + Math.abs(key.hashCode() % 1000));
         String doctorUsername = key + "-doctor";

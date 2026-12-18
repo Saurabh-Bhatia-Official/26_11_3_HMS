@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/permissions/permission_service.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
@@ -11,6 +12,9 @@ import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
+import 'package:hospital_management/data/remote/hms_remote_repository.dart';
+import 'package:hospital_management/features/staff/presentation/widgets/doctor_schedule_dialog.dart';
 
 class StaffListScreen extends ConsumerStatefulWidget {
   const StaffListScreen({super.key});
@@ -30,6 +34,90 @@ class _StaffListScreenState extends ConsumerState<StaffListScreen> {
         setState(() => _roleFilter = 'All Roles');
       }
     });
+  }
+
+  String _normalizedSessionRole() =>
+      (ref.read(sessionProvider).user?.role ?? '')
+          .trim()
+          .toUpperCase()
+          .replaceAll(' ', '_');
+
+  Future<void> _openSchedules(StaffModel staff, bool isDoctor) async {
+    final hospitalKey = ref.read(activeHospitalKeyProvider);
+    final remoteEnabled = ref.read(backendApiClientProvider).isConfigured &&
+        (ref.read(sessionProvider).user?.isHospitalScopedRemote ?? false) &&
+        hospitalKey != null &&
+        !hospitalKey.startsWith('local_id:');
+    if (!isDoctor || !remoteEnabled) {
+      if (mounted) context.go(AppRoutes.appointments);
+      return;
+    }
+
+    final guard = TenantRequestGuard(hospitalKey);
+    final repo = ref.read(hmsRemoteRepositoryProvider);
+    try {
+      final remoteDoctors = await repo.doctors();
+      if (!mounted || !guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        return;
+      }
+      final serverId = staff.effectiveServerId;
+      StaffModel? matched;
+      if (serverId > 0) {
+        final byId = remoteDoctors
+            .where((d) => d.effectiveServerId == serverId)
+            .toList();
+        if (byId.length == 1) matched = byId.single;
+      }
+      if (matched == null && staff.uuid.isNotEmpty) {
+        final byUuid = remoteDoctors.where((d) => d.uuid == staff.uuid).toList();
+        if (byUuid.length == 1) matched = byUuid.single;
+      }
+      if (matched == null) {
+        final targetName = staff.name.trim().toLowerCase();
+        final byName = remoteDoctors
+            .where((d) => d.name.trim().toLowerCase() == targetName)
+            .toList();
+        if (byName.length == 1) matched = byName.single;
+      }
+      if (matched == null || matched.uuid.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'No online Doctor Profile found for ${staff.name}. Link or provision the doctor profile first.',
+            ),
+          ),
+        );
+        return;
+      }
+      final canManage = const {
+        'HOSPITAL_SUPER_ADMIN',
+        'HOSPITAL_ADMIN',
+        'ADMIN',
+      }.contains(_normalizedSessionRole());
+      await showDialog<bool>(
+        context: context,
+        builder: (_) => DoctorScheduleDialog(
+          repository: repo,
+          doctorUuid: matched!.uuid,
+          doctorName: staff.name,
+          canManage: canManage,
+        ),
+      );
+    } on BackendConnectionException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Unable to reach server to load Doctor Schedules.',
+          ),
+        ),
+      );
+    } on BackendApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not load schedules: ${e.message}')),
+      );
+    }
   }
 
   void _confirmDeleteStaff(StaffModel staff) {
@@ -56,18 +144,70 @@ class _StaffListScreenState extends ConsumerState<StaffListScreen> {
                 return;
               }
               final db = ref.read(appDatabaseProvider);
-              await db.hmsDao
-                  .deleteStaff(staff.id, staff.name, hospitalKey: hospitalKey);
-              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
-                return;
-              }
-              ref.invalidate(staffListProvider);
-              ref.invalidate(dashboardStatsProvider);
-              if (mounted) {
+              final remoteEnabled =
+                  ref.read(backendApiClientProvider).isConfigured &&
+                      (ref.read(sessionProvider).user?.isHospitalScopedRemote ??
+                          false) &&
+                      !hospitalKey.startsWith('local_id:');
+              final remoteId = staff.effectiveServerId;
+              var queuedOffline = false;
+              try {
+                if (remoteEnabled && remoteId > 0) {
+                  try {
+                    await ref
+                        .read(hmsRemoteRepositoryProvider)
+                        .deleteStaff(remoteId);
+                    await db.hmsDao.deleteStaff(
+                      staff.id,
+                      staff.name,
+                      uuid: staff.uuid,
+                      serverId: remoteId,
+                      hospitalKey: hospitalKey,
+                    );
+                  } on BackendConnectionException {
+                    queuedOffline = true;
+                    await db.hmsDao.deleteStaff(
+                      staff.id,
+                      staff.name,
+                      uuid: staff.uuid,
+                      serverId: remoteId,
+                      hospitalKey: hospitalKey,
+                      enqueueSync: true,
+                    );
+                  }
+                } else {
+                  await db.hmsDao.deleteStaff(
+                    staff.id,
+                    staff.name,
+                    uuid: staff.uuid,
+                    serverId: remoteId > 0 ? remoteId : null,
+                    hospitalKey: hospitalKey,
+                  );
+                }
+                if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                  return;
+                }
+                ref.invalidate(staffListProvider);
+                ref.invalidate(ipdDoctorMembershipsProvider);
+                ref.invalidate(dashboardStatsProvider);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(queuedOffline
+                          ? 'Staff record for ${staff.name} deleted locally (sync queued).'
+                          : 'Staff record for ${staff.name} deleted.'),
+                      backgroundColor: queuedOffline
+                          ? Colors.orange.shade800
+                          : Colors.red.shade800,
+                    ),
+                  );
+                }
+              } catch (e) {
+                if (!mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                    content: Text('Staff record for ${staff.name} deleted.'),
-                    backgroundColor: Colors.red.shade800,
+                    content: Text('Could not delete ${staff.name}: $e'),
+                    backgroundColor: Colors.red.shade900,
                   ),
                 );
               }
@@ -298,9 +438,11 @@ class _StaffListScreenState extends ConsumerState<StaffListScreen> {
                                 IconButton(
                                   icon:
                                       const Icon(Icons.calendar_month_outlined),
-                                  tooltip: 'Schedules',
+                                  tooltip: isDoctor
+                                      ? 'Doctor Schedules'
+                                      : 'Appointments',
                                   onPressed: () =>
-                                      context.go(AppRoutes.appointments),
+                                      _openSchedules(item, isDoctor),
                                 ),
                               if (checker.can(Modules.staff, AppActions.delete))
                                 IconButton(

@@ -44,6 +44,11 @@ class _IpdListScreenState extends ConsumerState<IpdListScreen> {
       hospitalKey: hospitalKey,
     );
     if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+    if ((ref.read(sessionProvider).user?.isHospitalScopedRemote ?? false) &&
+        !hospitalKey.startsWith('local_id:')) {
+      await ref.read(hmsSyncServiceProvider).syncPending();
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+    }
     ref.invalidate(ipdAdmissionsListProvider);
     ref.invalidate(bedsListProvider);
     ref.invalidate(dashboardStatsProvider);
@@ -270,18 +275,19 @@ class _IpdListScreenState extends ConsumerState<IpdListScreen> {
                             child: Icon(Icons.hotel,
                                 color: colorScheme.onPrimaryContainer),
                           ),
-                          title: Row(
+                          title: Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(item.patientName,
                                   style: const TextStyle(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 16)),
-                              const Gap(8),
                               Text(item.uhid,
                                   style: TextStyle(
                                       fontSize: 12,
                                       color: colorScheme.onSurfaceVariant)),
-                              const Gap(12),
                               Container(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 8, vertical: 2),
@@ -297,7 +303,6 @@ class _IpdListScreenState extends ConsumerState<IpdListScreen> {
                                       color: Colors.blue.shade900),
                                 ),
                               ),
-                              const Gap(8),
                               StatusChip(label: item.status),
                             ],
                           ),

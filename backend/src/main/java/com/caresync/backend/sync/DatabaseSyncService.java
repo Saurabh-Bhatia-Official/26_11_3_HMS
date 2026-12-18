@@ -106,7 +106,8 @@ public class DatabaseSyncService {
     ) {
         this.primaryDataSource = primaryDataSource;
         this.environment = environment;
-        this.syncEnabled = syncEnabled;
+        this.syncEnabled = syncEnabled
+                && !isProductionProfile(environment);
         this.primaryUrl = primaryUrl == null ? "" : primaryUrl.trim();
         this.peerPostgresUrl = resolvePostgresPeerUrl(peerPostgresUrl);
         this.peerPostgresUser = resolvePostgresPeerUser(peerPostgresUser);
@@ -115,12 +116,13 @@ public class DatabaseSyncService {
 
         boolean primaryIsPg = isPostgresUrl(this.primaryUrl);
         boolean primaryIsSqlite = isSqliteUrl(this.primaryUrl);
-        boolean peerConfigured = (primaryIsSqlite && !this.peerPostgresUrl.isBlank())
-                || (primaryIsPg && !this.peerSqliteUrl.isBlank());
+        boolean peerConfigured = this.syncEnabled
+                && ((primaryIsSqlite && !this.peerPostgresUrl.isBlank())
+                || (primaryIsPg && !this.peerSqliteUrl.isBlank()));
         this.status = new SyncStatusSnapshot(
                 primaryIsPg ? "postgresql" : (primaryIsSqlite ? "sqlite" : "other"),
                 primaryIsPg ? "sqlite" : (primaryIsSqlite && !this.peerPostgresUrl.isBlank() ? "postgresql" : "none"),
-                syncEnabled,
+                this.syncEnabled,
                 peerConfigured,
                 false,
                 false,
@@ -210,6 +212,17 @@ public class DatabaseSyncService {
                 || environment.acceptsProfiles(Profiles.of("test"))
                 || isH2Url(primaryUrl)
                 || !status.peerConfigured();
+    }
+
+    private static boolean isProductionProfile(Environment environment) {
+        for (String profile : environment.getActiveProfiles()) {
+            if ("neon".equalsIgnoreCase(profile)
+                    || "prod".equalsIgnoreCase(profile)
+                    || "production".equalsIgnoreCase(profile)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Connection openPeerConnection() throws SQLException {

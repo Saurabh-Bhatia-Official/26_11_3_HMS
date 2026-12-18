@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
@@ -6,6 +7,8 @@ import 'package:hospital_management/core/auth/auto_lock_service.dart';
 import 'package:hospital_management/core/auth/hospital_switch_auth.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/permissions/permission_service.dart';
+import 'package:hospital_management/core/providers/hms_providers.dart'
+    as hms_providers;
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/theme/theme_provider.dart';
@@ -595,6 +598,40 @@ class _AppShellState extends ConsumerState<AppShell> {
           ),
         ),
         actions: [
+          if (status.isConfigured)
+            FilledButton.icon(
+              onPressed: status.isSyncing
+                  ? null
+                  : () async {
+                      Navigator.pop(ctx);
+                      final errors = await ref
+                          .read(syncStatusNotifierProvider.notifier)
+                          .triggerSync();
+                      ref.invalidate(patientListProvider);
+                      ref.invalidate(hms_providers.staffListProvider);
+                      ref.invalidate(hms_providers.bedsListProvider);
+                      ref.invalidate(hms_providers.appointmentsListProvider);
+                      ref.invalidate(hms_providers.opdQueueProvider);
+                      ref.invalidate(hms_providers.ipdAdmissionsListProvider);
+                      ref.invalidate(hms_providers.labOrdersListProvider);
+                      ref.invalidate(hms_providers.medicinesListProvider);
+                      ref.invalidate(hms_providers.invoicesListProvider);
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(errors.isEmpty
+                                ? 'Synchronization completed successfully.'
+                                : errors.first),
+                            backgroundColor: errors.isEmpty
+                                ? Colors.green.shade700
+                                : Colors.orange.shade800,
+                          ),
+                        );
+                      }
+                    },
+              icon: const Icon(Icons.sync_rounded, size: 18),
+              label: const Text('Sync Now'),
+            ),
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Close'),
@@ -608,15 +645,18 @@ class _AppShellState extends ConsumerState<AppShell> {
   Widget build(BuildContext context) {
     final location = GoRouterState.of(context).matchedLocation;
     final checker = ref.watch(permissionCheckerProvider);
+    final user = ref.watch(currentUserProvider);
     final visibleDestinations = kNavDestinations
-        .where((d) => checker.canAccessModule(d.module))
+        .where((d) => user?.isRemote == true
+            ? remoteRoleCanAccessModule(user!.role, d.module)
+            : checker.canAccessModule(d.module))
         .toList();
-    final effectiveDestinations =
-        visibleDestinations.isEmpty ? kNavDestinations : visibleDestinations;
+    final effectiveDestinations = visibleDestinations.isEmpty
+        ? kNavDestinations.where((d) => d.module == Modules.dashboard).toList()
+        : visibleDestinations;
     final selectedIndex = _getSelectedIndex(location, effectiveDestinations);
     final isDesktop = MediaQuery.sizeOf(context).width >= 900;
     final colorScheme = Theme.of(context).colorScheme;
-    final user = ref.watch(currentUserProvider);
     final hospitalName = ref.watch(hospitalNameProvider).value ?? 'CareSync';
     final themeMode = ref.watch(themeModeProvider);
 
@@ -660,7 +700,10 @@ class _AppShellState extends ConsumerState<AppShell> {
                     ),
                   ),
                   Text(
-                    'CareSync • Connecting Care. Simplifying Healthcare.',
+                    (user?.publicHospitalId != null &&
+                            user!.publicHospitalId!.isNotEmpty)
+                        ? 'CareSync • Hospital ID: ${user.publicHospitalId}'
+                        : 'CareSync • Connecting Care. Simplifying Healthcare.',
                     style: TextStyle(
                       fontSize: 11,
                       color: colorScheme.onSurfaceVariant,
@@ -669,6 +712,30 @@ class _AppShellState extends ConsumerState<AppShell> {
                   ),
                 ],
               ),
+              if (user?.publicHospitalId != null &&
+                  user!.publicHospitalId!.isNotEmpty) ...[
+                const Gap(8),
+                Tooltip(
+                  message: 'Copy 12-digit Hospital ID',
+                  child: IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.copy_rounded,
+                        size: 16, color: colorScheme.primary),
+                    onPressed: () async {
+                      await Clipboard.setData(
+                          ClipboardData(text: user.publicHospitalId!));
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Hospital ID copied to clipboard.'),
+                          behavior: SnackBarBehavior.floating,
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
             ],
           ),
           actions: [
@@ -988,11 +1055,12 @@ class _AppShellState extends ConsumerState<AppShell> {
                   badgeColor = Colors.blue;
                   badgeIcon = Icons.sync_rounded;
                   tooltipText = 'Auto-syncing SQLite ⇄ PostgreSQL...';
-                } else if (status.failedCount > 0) {
+                } else if (status.hasIssues) {
                   badgeColor = Colors.redAccent;
                   badgeIcon = Icons.sync_problem_rounded;
-                  tooltipText =
-                      '${status.failedCount} sync notice(s) — Auto-retrying';
+                  tooltipText = status.failedCount > 0
+                      ? '${status.failedCount} sync operation(s) need attention'
+                      : (status.lastError ?? 'Synchronization needs attention');
                 } else if (status.pendingCount > 0) {
                   badgeColor = Colors.amber.shade700;
                   badgeIcon = Icons.cloud_upload_rounded;
@@ -1040,8 +1108,10 @@ class _AppShellState extends ConsumerState<AppShell> {
                           Text(
                             status.isSyncing
                                 ? 'Syncing...'
-                                : status.failedCount > 0
-                                    ? '${status.failedCount} Failed'
+                                : status.hasIssues
+                                    ? (status.failedCount > 0
+                                        ? '${status.failedCount} Failed'
+                                        : 'Sync Issue')
                                     : status.pendingCount > 0
                                         ? '${status.pendingCount} Pending'
                                         : 'Synced',
@@ -1141,8 +1211,12 @@ class _AppShellState extends ConsumerState<AppShell> {
                     children: [
                       const Icon(Icons.badge_outlined, size: 18),
                       const Gap(10),
-                      Text(
-                          'Signed in as ${user?.username ?? ""} • ${user?.role ?? "Staff"}'),
+                      Flexible(
+                        child: Text(
+                          'Signed in as ${user?.username ?? ""} • ${user?.role ?? "Staff"}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -1265,23 +1339,93 @@ class _AppShellState extends ConsumerState<AppShell> {
         body: Row(
           children: [
             if (isDesktop)
-              NavigationRail(
-                selectedIndex: selectedIndex,
-                extended: true,
-                minExtendedWidth: 210,
-                leading: const Gap(8),
-                destinations: [
-                  for (final item in effectiveDestinations)
-                    NavigationRailDestination(
-                      icon: Icon(item.icon),
-                      selectedIcon: Icon(item.selectedIcon),
-                      label: Text(item.label),
+              Builder(
+                builder: (context) {
+                  final isLight =
+                      Theme.of(context).brightness == Brightness.light;
+                  return NavigationRail(
+                    selectedIndex: selectedIndex,
+                    extended: true,
+                    minExtendedWidth: 210,
+                    backgroundColor: isLight ? const Color(0xFF0E3B6C) : null,
+                    indicatorColor: isLight ? const Color(0xFF1B5599) : null,
+                    selectedIconTheme: isLight
+                        ? const IconThemeData(color: Colors.white)
+                        : null,
+                    unselectedIconTheme: isLight
+                        ? const IconThemeData(color: Color(0xFFDCE8F7))
+                        : null,
+                    selectedLabelTextStyle: isLight
+                        ? const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          )
+                        : null,
+                    unselectedLabelTextStyle: isLight
+                        ? const TextStyle(
+                            color: Color(0xFFDCE8F7),
+                            fontWeight: FontWeight.w500,
+                          )
+                        : null,
+                    leading: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                      child: SizedBox(
+                        width: 186,
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: isLight
+                                    ? const Color(0xFF1B5599)
+                                    : Theme.of(context)
+                                        .colorScheme
+                                        .primaryContainer,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Icon(
+                                Icons.health_and_safety_rounded,
+                                size: 20,
+                                color: isLight
+                                    ? Colors.white
+                                    : Theme.of(context)
+                                        .colorScheme
+                                        .onPrimaryContainer,
+                              ),
+                            ),
+                            const Gap(10),
+                            Expanded(
+                              child: Text(
+                                'CareSync HMS',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: isLight
+                                      ? Colors.white
+                                      : Theme.of(context).colorScheme.onSurface,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 15,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                ],
-                onDestinationSelected: (index) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    context.go(effectiveDestinations[index].route);
-                  });
+                    destinations: [
+                      for (final item in effectiveDestinations)
+                        NavigationRailDestination(
+                          icon: Icon(item.icon),
+                          selectedIcon: Icon(item.selectedIcon),
+                          label: Text(item.label),
+                        ),
+                    ],
+                    onDestinationSelected: (index) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        context.go(effectiveDestinations[index].route);
+                      });
+                    },
+                  );
                 },
               ),
             if (isDesktop) const VerticalDivider(thickness: 1, width: 1),

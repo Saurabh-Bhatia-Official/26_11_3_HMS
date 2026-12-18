@@ -313,7 +313,12 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
       _slot = null;
     });
     try {
-      _slots = await widget.api.availability(_doctor!, _date);
+      final raw = await widget.api.availability(_doctor!, _date);
+      final nowUtc = DateTime.now().toUtc();
+      _slots = raw.where((s) {
+        final parsed = DateTime.tryParse(s['startsAt']?.toString() ?? '');
+        return parsed != null && parsed.toUtc().isAfter(nowUtc);
+      }).toList();
       if (mounted) {
         setState(() {
           _loading = false;
@@ -396,6 +401,7 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
                                     color:
                                         Theme.of(context).colorScheme.error))),
                       DropdownButtonFormField<String>(
+                          isExpanded: true,
                           initialValue: _patient,
                           decoration:
                               const InputDecoration(labelText: 'Patient'),
@@ -403,7 +409,7 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
                               .map((p) => DropdownMenuItem(
                                   value: p['uuid']?.toString(),
                                   child: Text(
-                                      '${p['name'] ?? 'Patient'} Â· ${p['uhid'] ?? ''}')))
+                                      '${p['name'] ?? 'Patient'} · ${p['uhid'] ?? ''}')))
                               .toList(),
                           onChanged: (v) => setState(() => _patient = v),
                           validator: (v) => v == null
@@ -411,6 +417,7 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
                               : null),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
+                          isExpanded: true,
                           initialValue: _doctor,
                           decoration:
                               const InputDecoration(labelText: 'Doctor'),
@@ -418,7 +425,7 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
                               .map((d) => DropdownMenuItem(
                                   value: d['id']?.toString(),
                                   child: Text(
-                                      '${d['displayName'] ?? 'Doctor'} Â· ${d['specialization'] ?? ''}')))
+                                      '${d['displayName'] ?? 'Doctor'} · ${d['specialization'] ?? ''}')))
                               .toList(),
                           onChanged: (v) {
                             setState(() {
@@ -451,6 +458,7 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
                             child: const Text('Choose date'))
                       ]),
                       DropdownButtonFormField<String>(
+                          isExpanded: true,
                           initialValue: _slot,
                           decoration: const InputDecoration(
                               labelText: 'Available slot (Hospital timezone)'),
@@ -458,12 +466,29 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
                               .map((s) => DropdownMenuItem(
                                   value: s['startsAt']?.toString(),
                                   child: Text(
-                                      '${s['localStartTime']} â€“ ${s['localEndTime']}')))
+                                      '${s['localStartTime']} – ${s['localEndTime']}')))
                               .toList(),
                           onChanged: (v) => setState(() => _slot = v),
                           validator: (v) => v == null
                               ? 'Select a server-available slot.'
                               : null),
+                      if (!_loading && _slots.isEmpty && _error == null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.amber.shade50,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.amber.shade300),
+                            ),
+                            child: Text(
+                              '0 available slots for this doctor on ${_date.toIso8601String().substring(0, 10)}. Configure a recurring Doctor Schedule or pick another date.',
+                              style: TextStyle(color: Colors.amber.shade900),
+                            ),
+                          ),
+                        ),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
                           initialValue: _type,
@@ -492,7 +517,14 @@ class _AppointmentBookingDialogState extends State<_AppointmentBookingDialog> {
               onPressed: _saving ? null : () => Navigator.pop(context, false),
               child: const Text('Close')),
           FilledButton(
-              onPressed: _saving || _loading ? null : _submit,
+              onPressed: _saving ||
+                      _loading ||
+                      _patient == null ||
+                      _doctor == null ||
+                      _slots.isEmpty ||
+                      _slot == null
+                  ? null
+                  : _submit,
               child: _saving
                   ? const SizedBox(
                       width: 18,

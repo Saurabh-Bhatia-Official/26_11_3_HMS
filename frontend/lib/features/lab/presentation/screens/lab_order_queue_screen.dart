@@ -2,13 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
-import 'package:hospital_management/core/router/app_routes.dart';
-import 'package:hospital_management/core/widgets/status_chip.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/tenant_context_provider.dart';
+import 'package:hospital_management/core/router/app_routes.dart';
+import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/lab_models.dart';
-import 'package:hospital_management/features/patients/patients_provider.dart';
+import 'package:hospital_management/data/remote/hms_sync_service.dart';
+import 'package:uuid/uuid.dart';
 
 class LabOrderQueueScreen extends ConsumerStatefulWidget {
   const LabOrderQueueScreen({super.key});
@@ -580,8 +582,21 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                       .map((p) => Map<String, dynamic>.from(p))
                       .toList();
 
+                  final matchedPatient = selectedUhid.isNotEmpty &&
+                          selectedUhid != 'WALK-IN'
+                      ? await db.patientsDao.findPatientByUhid(
+                          selectedUhid,
+                          hospitalKey: hospitalKey,
+                        )
+                      : null;
+                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                    return;
+                  }
                   final newOrder = LabOrderModel(
                     id: 0,
+                    uuid: const Uuid().v4(),
+                    patientUuid: matchedPatient?.uuid ?? '',
+                    patientId: matchedPatient?.id ?? 0,
                     orderNo: orderNum,
                     patientName: selectedPatientName,
                     uhid: selectedUhid,
@@ -598,6 +613,15 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                       .insertLabOrder(newOrder, hospitalKey: hospitalKey);
                   if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
                     return;
+                  }
+                  if ((ref.read(sessionProvider).user?.isHospitalScopedRemote ??
+                          false) &&
+                      !hospitalKey.startsWith('local_id:')) {
+                    await ref.read(hmsSyncServiceProvider).syncPending();
+                    if (!guard.isStillActive(
+                        ref.read(activeHospitalKeyProvider))) {
+                      return;
+                    }
                   }
                   ref.invalidate(labOrdersListProvider);
                   ref.invalidate(dashboardStatsProvider);
@@ -639,6 +663,11 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
       hospitalKey: hospitalKey,
     );
     if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+    if ((ref.read(sessionProvider).user?.isHospitalScopedRemote ?? false) &&
+        !hospitalKey.startsWith('local_id:')) {
+      await ref.read(hmsSyncServiceProvider).syncPending();
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+    }
     ref.invalidate(labOrdersListProvider);
     ref.invalidate(labOrderDetailProvider(item.orderNo));
     ref.invalidate(dashboardStatsProvider);
@@ -874,24 +903,24 @@ class _LabOrderQueueScreenState extends ConsumerState<LabOrderQueueScreen> {
                                   : colorScheme.onPrimaryContainer,
                             ),
                           ),
-                          title: Row(
+                          title: Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(item.orderNo,
                                   style: const TextStyle(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 16)),
-                              const Gap(8),
                               Text(
                                 '${item.patientName} (${item.uhid})',
                                 style: const TextStyle(
                                     fontWeight: FontWeight.w600),
                               ),
-                              const Gap(12),
                               if (isUrgent)
                                 Container(
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 8, vertical: 2),
-                                  margin: const EdgeInsets.only(right: 8),
                                   decoration: BoxDecoration(
                                     color: Colors.red.shade100,
                                     borderRadius: BorderRadius.circular(4),

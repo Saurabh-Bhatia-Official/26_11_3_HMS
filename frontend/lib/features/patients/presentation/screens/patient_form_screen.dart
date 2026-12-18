@@ -127,8 +127,8 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
   Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
-    final hospitalKey =
-        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final hospitalKey = TenantScope.requireScopedHospitalKey(
+        ref.read(activeHospitalKeyProvider));
     final guard = TenantRequestGuard(hospitalKey);
     if (_isEditing &&
         (_loadedPatient == null ||
@@ -137,7 +137,8 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Patient record is not available in the active hospital.'),
+            content:
+                Text('Patient record is not available in the active hospital.'),
           ),
         );
       }
@@ -152,7 +153,7 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
       final age = int.tryParse(_ageController.text.trim()) ?? 30;
 
       if (_isEditing && _loadedPatient != null) {
-        final updated = _loadedPatient!.copyWith(
+        final patientToUpdate = _loadedPatient!.copyWith(
           name: _nameController.text.trim(),
           gender: _gender,
           ageYears: age,
@@ -166,15 +167,19 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
           notes: _notesController.text.trim(),
         );
 
-        await mutation.updatePatient(updated);
+        final updated = await mutation.updatePatient(patientToUpdate);
         if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
 
         if (!mounted) return;
+        final updateSynced = updated.syncState == 'SYNCED';
+        final syncNotice = ref.read(patientSyncNoticeProvider);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-                'Patient records updated: ${updated.name} (${updated.uhid})'),
-            backgroundColor: Colors.teal.shade700,
+            content: Text(updateSynced
+                ? 'Patient records updated: ${updated.name} (${updated.uhid})'
+                : 'Patient updated locally: ${updated.name}. ${syncNotice ?? 'Server synchronization is pending.'}'),
+            backgroundColor:
+                updateSynced ? Colors.teal.shade700 : Colors.orange.shade800,
           ),
         );
         context.go('/patients/${updated.id}');
@@ -202,11 +207,15 @@ class _PatientFormScreenState extends ConsumerState<PatientFormScreen> {
         if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
 
         if (!mounted) return;
+        final createSynced = created.syncState == 'SYNCED';
+        final syncNotice = ref.read(patientSyncNoticeProvider);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-                'Patient registered successfully: ${created.name} (${created.uhid})'),
-            backgroundColor: Colors.green.shade700,
+            content: Text(createSynced
+                ? 'Patient registered and synchronized: ${created.name} (${created.uhid})'
+                : 'Patient saved locally: ${created.name}. ${syncNotice ?? 'Server synchronization is pending; it will retry automatically.'}'),
+            backgroundColor:
+                createSynced ? Colors.green.shade700 : Colors.orange.shade800,
           ),
         );
         context.go('/patients/${created.id}');

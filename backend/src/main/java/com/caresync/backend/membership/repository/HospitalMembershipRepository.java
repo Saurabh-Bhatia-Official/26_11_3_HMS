@@ -1,6 +1,7 @@
 package com.caresync.backend.membership.repository;
 
 import com.caresync.backend.membership.entity.HospitalMembership;
+import com.caresync.backend.membership.entity.MembershipRole;
 import com.caresync.backend.membership.entity.MembershipStatus;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -21,6 +22,8 @@ public interface HospitalMembershipRepository extends JpaRepository<HospitalMemb
     List<HospitalMembership> findAllByHospital_IdOrderByCreatedAtDesc(UUID hospitalId);
 
     Optional<HospitalMembership> findByIdAndHospital_Id(UUID membershipId, UUID hospitalId);
+
+    boolean existsByHospital_IdAndRole(UUID hospitalId, MembershipRole role);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select m from HospitalMembership m where m.id = :membershipId and m.hospital.id = :hospitalId")

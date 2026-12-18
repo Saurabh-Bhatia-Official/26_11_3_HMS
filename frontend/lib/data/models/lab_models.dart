@@ -21,6 +21,9 @@ class LabOrderModel {
     this.technicianNotes = '',
     this.createdAt = '',
     this.updatedAt = '',
+    this.serverId,
+    this.uuid = '',
+    this.patientUuid = '',
   });
 
   factory LabOrderModel.fromMap(Map<String, dynamic> map) {
@@ -36,7 +39,7 @@ class LabOrderModel {
     }
 
     return LabOrderModel(
-      id: map['id'] as int? ?? 0,
+      id: (map['id'] as num?)?.toInt() ?? 0,
       orderNo: map['order_no'] as String? ?? '',
       patientName: map['patient_name'] as String? ?? '',
       uhid: map['uhid'] as String? ?? '',
@@ -47,13 +50,16 @@ class LabOrderModel {
       status: map['status'] as String? ?? 'Pending Collection',
       orderedAt: map['ordered_at'] as String? ?? '',
       parameters: parsedParams,
-      patientId: map['patient_id'] as int? ?? 0,
-      testId: map['test_id'] as int? ?? 0,
+      patientId: (map['patient_id'] as num?)?.toInt() ?? 0,
+      testId: (map['test_id'] as num?)?.toInt() ?? 0,
       sampleCollectedAt: map['sample_collected_at'] as String? ?? '',
       resultDate: map['result_date'] as String? ?? '',
       technicianNotes: map['technician_notes'] as String? ?? '',
       createdAt: map['created_at'] as String? ?? '',
       updatedAt: map['updated_at'] as String? ?? '',
+      serverId: (map['server_id'] as num?)?.toInt(),
+      uuid: map['uuid'] as String? ?? '',
+      patientUuid: map['patient_uuid'] as String? ?? '',
     );
   }
 
@@ -77,6 +83,11 @@ class LabOrderModel {
   final String technicianNotes;
   final String createdAt;
   final String updatedAt;
+  final int? serverId;
+  final String uuid;
+  final String patientUuid;
+
+  int get effectiveServerId => serverId ?? id;
 
   bool get isPendingCollection =>
       status.toLowerCase() == 'pending collection' ||
@@ -105,6 +116,9 @@ class LabOrderModel {
         'technician_notes': technicianNotes,
         'created_at': createdAt,
         'updated_at': updatedAt,
+        if (serverId != null) 'server_id': serverId,
+        if (uuid.isNotEmpty) 'uuid': uuid,
+        if (patientUuid.isNotEmpty) 'patient_uuid': patientUuid,
       };
 
   String toJson() => jsonEncode(toMap());
@@ -128,6 +142,9 @@ class LabOrderModel {
     String? technicianNotes,
     String? createdAt,
     String? updatedAt,
+    int? serverId,
+    String? uuid,
+    String? patientUuid,
   }) {
     return LabOrderModel(
       id: id ?? this.id,
@@ -148,6 +165,9 @@ class LabOrderModel {
       technicianNotes: technicianNotes ?? this.technicianNotes,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      serverId: serverId ?? this.serverId,
+      uuid: uuid ?? this.uuid,
+      patientUuid: patientUuid ?? this.patientUuid,
     );
   }
 

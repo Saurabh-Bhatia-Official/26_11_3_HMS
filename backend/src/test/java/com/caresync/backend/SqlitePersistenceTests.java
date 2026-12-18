@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
         "spring.datasource.driver-class-name=org.sqlite.JDBC",
         "spring.datasource.hikari.maximum-pool-size=1",
         "spring.jpa.database-platform=org.hibernate.community.dialect.SQLiteDialect",
+        "spring.jpa.properties.hibernate.hbm2ddl.jdbc_metadata_extraction_strategy=individually",
         "spring.jpa.hibernate.ddl-auto=create-drop"
 })
 class SqlitePersistenceTests {

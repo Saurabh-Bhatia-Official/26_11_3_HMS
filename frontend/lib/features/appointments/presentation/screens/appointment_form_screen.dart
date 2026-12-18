@@ -3,11 +3,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
+import 'package:hospital_management/data/remote/hms_remote_repository.dart';
+import 'package:hospital_management/data/remote/hms_sync_service.dart';
+import 'package:hospital_management/features/staff/presentation/widgets/doctor_schedule_dialog.dart';
+import 'package:uuid/uuid.dart';
 
 class AppointmentFormScreen extends ConsumerStatefulWidget {
   const AppointmentFormScreen({
@@ -38,6 +44,18 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
   String _visitType = 'Scheduled Consultation';
   String? _initialHospitalKey;
 
+  int _availabilityEpoch = 0;
+  String? _slotsLoadedKey;
+  String? _resolvedDoctorUuid;
+  String? _cachedDoctorsHospitalKey;
+  List<StaffModel>? _cachedRemoteDoctors;
+  List<Map<String, dynamic>> _serverSlots = const [];
+  String? _selectedStartsAtIso;
+  bool _slotsLoading = false;
+  bool _slotsOfflineFallback = false;
+  bool _allDaySlotsPassed = false;
+  String? _slotsError;
+
   final List<String> _slots = [
     '09:00 AM',
     '09:20 AM',
@@ -61,6 +79,17 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
       if (previous != next && mounted) {
         setState(() {
           _selectedDoctorId = null;
+          _availabilityEpoch++;
+          _slotsLoadedKey = null;
+          _resolvedDoctorUuid = null;
+          _cachedDoctorsHospitalKey = null;
+          _cachedRemoteDoctors = null;
+          _serverSlots = const [];
+          _selectedStartsAtIso = null;
+          _slotsLoading = false;
+          _slotsOfflineFallback = false;
+          _allDaySlotsPassed = false;
+          _slotsError = null;
           if (widget.appointment == null) {
             _patientSearchController.clear();
             _notesController.clear();
@@ -193,6 +222,231 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
     super.dispose();
   }
 
+  bool _isRemoteModeActive(String? hospitalKey) {
+    return ref.read(backendApiClientProvider).isConfigured &&
+        (ref.read(sessionProvider).user?.isHospitalScopedRemote ?? false) &&
+        hospitalKey != null &&
+        !hospitalKey.startsWith('local_id:');
+  }
+
+  static String _formatIsoDate(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-'
+      '${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
+
+  String _availabilityRequestKey(String hospitalKey, StaffModel doctor) =>
+      '$hospitalKey|${doctor.id}|${doctor.uuid}|${_formatIsoDate(_selectedDate)}';
+
+  static String _formatTime24To12(String? rawTime) {
+    if (rawTime == null || rawTime.trim().isEmpty) return '';
+    final parts = rawTime.trim().split(':');
+    final h24 = int.tryParse(parts[0]);
+    final min = parts.length > 1 ? int.tryParse(parts[1]) : 0;
+    if (h24 == null || min == null) return rawTime;
+    final period = h24 >= 12 ? 'PM' : 'AM';
+    final h12 = h24 % 12 == 0 ? 12 : h24 % 12;
+    return '${h12.toString().padLeft(2, '0')}:${min.toString().padLeft(2, '0')} $period';
+  }
+
+  bool _canManageSchedules() {
+    final role = (ref.read(sessionProvider).user?.role ?? '')
+        .trim()
+        .toUpperCase()
+        .replaceAll(' ', '_');
+    return const {'HOSPITAL_SUPER_ADMIN', 'HOSPITAL_ADMIN', 'ADMIN'}
+        .contains(role);
+  }
+
+  bool get _hasBookableSlot {
+    final hospitalKey = ref.read(activeHospitalKeyProvider);
+    if (!_isRemoteModeActive(hospitalKey) || _slotsOfflineFallback) {
+      return true;
+    }
+    return !_slotsLoading &&
+        _slotsError == null &&
+        _resolvedDoctorUuid != null &&
+        _selectedStartsAtIso != null &&
+        _serverSlots.any((s) => s['startsAt'] == _selectedStartsAtIso);
+  }
+
+  Future<String?> _resolveDoctorUuid(
+    StaffModel doctor,
+    HmsRemoteRepository repo,
+    String hospitalKey,
+  ) async {
+    final existingUuid = widget.appointment?.doctorUuid.trim() ?? '';
+    if (existingUuid.isNotEmpty) return existingUuid;
+    List<StaffModel> remoteDocs;
+    if (_cachedDoctorsHospitalKey == hospitalKey &&
+        _cachedRemoteDoctors != null) {
+      remoteDocs = _cachedRemoteDoctors!;
+    } else {
+      remoteDocs = await repo.doctors();
+      _cachedDoctorsHospitalKey = hospitalKey;
+      _cachedRemoteDoctors = remoteDocs;
+    }
+    final staffId = doctor.effectiveServerId;
+    if (staffId > 0) {
+      final byStaffId =
+          remoteDocs.where((d) => d.effectiveServerId == staffId).toList();
+      if (byStaffId.length == 1) return byStaffId.single.uuid;
+    }
+    if (doctor.uuid.isNotEmpty) {
+      final byUuid = remoteDocs.where((d) => d.uuid == doctor.uuid).toList();
+      if (byUuid.length == 1) return byUuid.single.uuid;
+    }
+    final normalizedName = doctor.name.trim().toLowerCase();
+    final byName = remoteDocs
+        .where((d) => d.name.trim().toLowerCase() == normalizedName)
+        .toList();
+    if (byName.length == 1) return byName.single.uuid;
+    return null;
+  }
+
+  Future<void> _loadRemoteAvailability(
+    StaffModel doctor, {
+    bool force = false,
+  }) async {
+    final hospitalKey = ref.read(activeHospitalKeyProvider);
+    if (!_isRemoteModeActive(hospitalKey) || hospitalKey == null) return;
+    final requestKey = _availabilityRequestKey(hospitalKey, doctor);
+    if (!force && _slotsLoadedKey == requestKey) return;
+
+    final epoch = ++_availabilityEpoch;
+    final guard = TenantRequestGuard(hospitalKey);
+    final repo = ref.read(hmsRemoteRepositoryProvider);
+    setState(() {
+      _slotsLoadedKey = requestKey;
+      _slotsLoading = true;
+      _slotsError = null;
+      _slotsOfflineFallback = false;
+      _allDaySlotsPassed = false;
+      _serverSlots = const [];
+      _selectedStartsAtIso = null;
+      _resolvedDoctorUuid = null;
+    });
+
+    try {
+      final doctorUuid = await _resolveDoctorUuid(doctor, repo, hospitalKey);
+      if (!mounted ||
+          epoch != _availabilityEpoch ||
+          !guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        return;
+      }
+      if (doctorUuid == null || doctorUuid.isEmpty) {
+        setState(() {
+          _slotsLoading = false;
+          _resolvedDoctorUuid = null;
+          _serverSlots = const [];
+          _selectedStartsAtIso = null;
+          _slotsError =
+              'Selected doctor has no linked online Doctor Profile in this hospital.';
+        });
+        return;
+      }
+
+      final rawSlots = await repo.doctorAvailability(doctorUuid, _selectedDate);
+      if (!mounted ||
+          epoch != _availabilityEpoch ||
+          !guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        return;
+      }
+
+      final nowUtc = DateTime.now().toUtc();
+      final futureSlots = rawSlots.where((slot) {
+        final startsAt = slot['startsAt']?.toString() ?? '';
+        final parsed = DateTime.tryParse(startsAt);
+        return parsed != null && parsed.toUtc().isAfter(nowUtc);
+      }).toList();
+
+      String? selectedIso;
+      String? selectedLabel;
+      final existingStartsAt = widget.appointment?.startsAt.trim() ?? '';
+      if (existingStartsAt.isNotEmpty) {
+        final match = futureSlots
+            .where((s) => s['startsAt']?.toString() == existingStartsAt)
+            .toList();
+        if (match.isNotEmpty) {
+          selectedIso = match.first['startsAt']?.toString();
+          selectedLabel =
+              _formatTime24To12(match.first['localStartTime']?.toString());
+        }
+      }
+      if (selectedIso == null && futureSlots.isNotEmpty) {
+        selectedIso = futureSlots.first['startsAt']?.toString();
+        selectedLabel =
+            _formatTime24To12(futureSlots.first['localStartTime']?.toString());
+      }
+
+      setState(() {
+        _slotsLoading = false;
+        _resolvedDoctorUuid = doctorUuid;
+        _serverSlots = futureSlots;
+        _allDaySlotsPassed = rawSlots.isNotEmpty && futureSlots.isEmpty;
+        _selectedStartsAtIso = selectedIso;
+        if (selectedLabel != null && selectedLabel.isNotEmpty) {
+          _selectedSlot = selectedLabel;
+        }
+      });
+    } on BackendConnectionException {
+      if (!mounted ||
+          epoch != _availabilityEpoch ||
+          !guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        return;
+      }
+      setState(() {
+        _slotsLoading = false;
+        _slotsOfflineFallback = true;
+        _slotsError = null;
+      });
+    } on BackendApiException catch (e) {
+      if (!mounted ||
+          epoch != _availabilityEpoch ||
+          !guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        return;
+      }
+      setState(() {
+        _slotsLoading = false;
+        _slotsOfflineFallback = false;
+        _serverSlots = const [];
+        _selectedStartsAtIso = null;
+        _slotsError = e.message;
+      });
+    } catch (_) {
+      if (!mounted ||
+          epoch != _availabilityEpoch ||
+          !guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        return;
+      }
+      setState(() {
+        _slotsLoading = false;
+        _slotsOfflineFallback = false;
+        _serverSlots = const [];
+        _selectedStartsAtIso = null;
+        _slotsError = 'Could not load doctor availability from the server.';
+      });
+    }
+  }
+
+  Future<void> _openDoctorScheduleConfig(StaffModel doctor) async {
+    final doctorUuid = _resolvedDoctorUuid;
+    if (doctorUuid == null || doctorUuid.isEmpty) return;
+    final repo = ref.read(hmsRemoteRepositoryProvider);
+    final changed = await showDialog<bool>(
+      context: context,
+      builder: (_) => DoctorScheduleDialog(
+        repository: repo,
+        doctorUuid: doctorUuid,
+        doctorName: doctor.name,
+        canManage: _canManageSchedules(),
+        initialDate: _selectedDate,
+      ),
+    );
+    if (changed == true && mounted) {
+      await _loadRemoteAvailability(doctor, force: true);
+    }
+  }
+
   bool _isPastAppointmentSlot() {
     final now = DateTime.now();
 
@@ -232,8 +486,37 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
   Future<void> _book() async {
     debugPrint('BOOK BUTTON CLICKED');
 
-    // 1. Validate the form first.
-    if (_isPastAppointmentSlot()) {
+    final activeHospitalKey = ref.read(activeHospitalKeyProvider);
+    final usingOnlineSlots =
+        _isRemoteModeActive(activeHospitalKey) && !_slotsOfflineFallback;
+
+    // 1. Validate the form and slot availability first.
+    if (usingOnlineSlots) {
+      if (!_hasBookableSlot) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'No available Doctor Schedule slot is selected for this date.',
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+      final parsedStart = DateTime.tryParse(_selectedStartsAtIso ?? '');
+      if (parsedStart == null ||
+          !parsedStart.toUtc().isAfter(DateTime.now().toUtc())) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Selected slot is no longer in the future. Please refresh slots.',
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+    } else if (_isPastAppointmentSlot()) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -314,10 +597,13 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
       }
 
       if (slotAlreadyBooked) {
+        final doctorLabel = doctor.name.trimLeft().startsWith('Dr.')
+            ? doctor.name.trim()
+            : 'Dr. ${doctor.name}';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Dr. ${doctor.name} already has an appointment '
+              '$doctorLabel already has an appointment '
               'at $_selectedSlot on '
               '${_selectedDate.day}/${_selectedDate.month}/${_selectedDate.year}. '
               'Please select another time slot.',
@@ -368,9 +654,60 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
       uhid = nameText.split('(').last.replaceAll(')', '').trim();
     }
 
+    final String startsAtIso;
+    if (usingOnlineSlots && _selectedStartsAtIso != null) {
+      startsAtIso = _selectedStartsAtIso!;
+    } else {
+      final slotParts = _selectedSlot.split(' ');
+      final hm = slotParts[0].split(':');
+      var slotHour = int.tryParse(hm[0]) ?? 10;
+      final slotMin = int.tryParse(hm[1]) ?? 0;
+      final slotPeriod = slotParts.length > 1 ? slotParts[1].toUpperCase() : 'AM';
+      if (slotPeriod == 'PM' && slotHour != 12) slotHour += 12;
+      if (slotPeriod == 'AM' && slotHour == 12) slotHour = 0;
+      final localStart = DateTime(
+        _selectedDate.year,
+        _selectedDate.month,
+        _selectedDate.day,
+        slotHour,
+        slotMin,
+      );
+      final tzOffset = localStart.timeZoneOffset;
+      final sign = tzOffset.isNegative ? '-' : '+';
+      final absMinutes = tzOffset.inMinutes.abs();
+      final offsetStr =
+          '$sign${(absMinutes ~/ 60).toString().padLeft(2, '0')}:${(absMinutes % 60).toString().padLeft(2, '0')}';
+      startsAtIso =
+          '${localStart.year.toString().padLeft(4, '0')}-${localStart.month.toString().padLeft(2, '0')}-${localStart.day.toString().padLeft(2, '0')}T'
+          '${localStart.hour.toString().padLeft(2, '0')}:${localStart.minute.toString().padLeft(2, '0')}:00$offsetStr';
+    }
+
+    var patientUuid = existing?.patientUuid ?? '';
+    if (patientUuid.isEmpty && uhid.isNotEmpty && uhid != 'WALK-IN') {
+      final matchedPatient = await db.patientsDao
+          .findPatientByUhid(uhid, hospitalKey: hospitalKey);
+      patientUuid = matchedPatient?.uuid ?? '';
+    }
+    var doctorUuid = _resolvedDoctorUuid ?? existing?.doctorUuid ?? '';
+    final remoteEnabled = _isRemoteModeActive(hospitalKey);
+    if (doctorUuid.isEmpty && remoteEnabled) {
+      try {
+        doctorUuid = await _resolveDoctorUuid(
+              doctor,
+              ref.read(hmsRemoteRepositoryProvider),
+              hospitalKey,
+            ) ??
+            '';
+      } catch (_) {}
+    }
+
     // 7. Prepare appointment.
     final apt = AppointmentModel(
       id: existing?.id ?? 0,
+      uuid: existing?.uuid ?? const Uuid().v4(),
+      patientUuid: patientUuid,
+      doctorUuid: doctorUuid,
+      startsAt: startsAtIso,
       tokenNo: token,
       patientName: patientName,
       uhid: uhid,
@@ -386,14 +723,107 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
     // 8. Save appointment.
     try {
       if (existing != null) {
-        await db.hmsDao.updateAppointment(
-          apt,
+        if (remoteEnabled && existing.uuid.isNotEmpty) {
+          try {
+            final remoteUpdated = await ref
+                .read(hmsRemoteRepositoryProvider)
+                .rescheduleAppointment(existing.uuid, startsAtIso);
+            await db.hmsDao.upsertRemoteAppointmentsCache(
+              [remoteUpdated.copyWith(tokenNo: token, department: doctor.department)],
+              hospitalKey: hospitalKey,
+            );
+          } on BackendConnectionException {
+            await db.hmsDao.updateAppointment(apt, hospitalKey: hospitalKey);
+          }
+        } else {
+          await db.hmsDao.updateAppointment(
+            apt,
+            hospitalKey: hospitalKey,
+            enqueueSync: remoteEnabled,
+          );
+        }
+      } else if (remoteEnabled &&
+          patientUuid.isNotEmpty &&
+          doctorUuid.isNotEmpty) {
+        var serverPatientId = await db.patientSyncDao.serverPatientId(
+          patientUuid,
           hospitalKey: hospitalKey,
         );
+        if (serverPatientId == null || serverPatientId <= 0) {
+          final syncResult =
+              await ref.read(patientSyncCoordinatorProvider).synchronize();
+          if (!mounted) return;
+          if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+            return;
+          }
+          ref.invalidate(patientListProvider);
+          ref.invalidate(syncStatusNotifierProvider);
+          serverPatientId = await db.patientSyncDao.serverPatientId(
+            patientUuid,
+            hospitalKey: hospitalKey,
+          );
+          if (serverPatientId == null || serverPatientId <= 0) {
+            if (syncResult.networkUnavailable) {
+              await db.hmsDao.insertAppointment(
+                apt,
+                hospitalKey: hospitalKey,
+                enqueueSync: true,
+              );
+              if (!mounted) return;
+              if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                return;
+              }
+              ref.invalidate(appointmentsListProvider);
+              ref.invalidate(dashboardStatsProvider);
+              ref.invalidate(syncStatusNotifierProvider);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Offline: Appointment #$token saved locally and queued for sync for $patientName.',
+                  ),
+                  backgroundColor: Colors.orange.shade800,
+                ),
+              );
+              context.go(AppRoutes.appointments);
+              return;
+            }
+            throw StateError(
+              syncResult.error ??
+                  'Patient $patientName must be synchronized with the server before booking an online appointment.',
+            );
+          }
+        }
+        try {
+          final remoteCreated =
+              await ref.read(hmsRemoteRepositoryProvider).createAppointment({
+            'doctorUuid': doctorUuid,
+            'patientUuid': patientUuid,
+            'startsAt': startsAtIso,
+            'appointmentType': _visitType,
+            'reason': _notesController.text.trim(),
+            'notes': _notesController.text.trim(),
+          });
+          await db.hmsDao.upsertRemoteAppointmentsCache(
+            [
+              remoteCreated.copyWith(
+                tokenNo: token,
+                department: doctor.department,
+              ),
+            ],
+            hospitalKey: hospitalKey,
+          );
+        } on BackendConnectionException {
+          await db.hmsDao.insertAppointment(
+            apt,
+            hospitalKey: hospitalKey,
+            enqueueSync: true,
+          );
+        }
       } else {
         await db.hmsDao.insertAppointment(
           apt,
           hospitalKey: hospitalKey,
+          enqueueSync: remoteEnabled,
         );
       }
 
@@ -414,6 +844,9 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
           backgroundColor: Colors.red,
         ),
       );
+      if (usingOnlineSlots) {
+        await _loadRemoteAvailability(doctor, force: true);
+      }
       return;
     }
 
@@ -454,6 +887,8 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
     final patients = patientsAsync.value ?? [];
 
     final doctors = _availableDoctors(staffList);
+    final activeHospitalKey = ref.watch(activeHospitalKeyProvider);
+    final remoteMode = _isRemoteModeActive(activeHospitalKey);
 
     final int? selectedDoctorId = doctors.any(
       (doctor) => doctor.id == _selectedDoctorId,
@@ -462,6 +897,21 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
         : doctors.isNotEmpty
             ? doctors.first.id
             : null;
+    final StaffModel? selectedDoctor = selectedDoctorId == null
+        ? null
+        : doctors.firstWhere((doctor) => doctor.id == selectedDoctorId);
+
+    if (remoteMode &&
+        activeHospitalKey != null &&
+        selectedDoctor != null &&
+        !_slotsLoading &&
+        _slotsLoadedKey != _availabilityRequestKey(activeHospitalKey, selectedDoctor)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _loadRemoteAvailability(selectedDoctor);
+        }
+      });
+    }
 
     return Scaffold(
       backgroundColor: colorScheme.surfaceContainerLowest,
@@ -507,10 +957,11 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
                             prefixIcon: Icon(Icons.person_search_outlined),
                           ),
                           items: patients.map((p) {
+                            final displayUhid = p.serverUhid ?? p.uhid;
                             return DropdownMenuItem<String>(
-                              value: '${p.name} (${p.uhid})',
+                              value: '${p.name} ($displayUhid)',
                               child: Text(
-                                  '${p.name} (${p.uhid}) - ${p.phone ?? "-"}'),
+                                  '${p.name} ($displayUhid) - ${p.phone ?? "-"}'),
                             );
                           }).toList(),
                           onChanged: (val) {
@@ -560,6 +1011,14 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
                         onChanged: (value) {
                           setState(() {
                             _selectedDoctorId = value;
+                            _availabilityEpoch++;
+                            _slotsLoadedKey = null;
+                            _serverSlots = const [];
+                            _selectedStartsAtIso = null;
+                            _resolvedDoctorUuid = null;
+                            _slotsError = null;
+                            _slotsOfflineFallback = false;
+                            _allDaySlotsPassed = false;
                           });
                         },
                       ),
@@ -580,29 +1039,28 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
                                 'Date: ${_selectedDate.day}/${_selectedDate.month}/${_selectedDate.year}',
                               ),
                               onPressed: () async {
+                                final today = DateUtils.dateOnly(DateTime.now());
+                                final normalizedSelected =
+                                    DateUtils.dateOnly(_selectedDate);
                                 final picked = await showDatePicker(
                                   context: context,
-                                  initialDate: _selectedDate.isBefore(
-                                    DateTime.now().subtract(
-                                      Duration(
-                                        hours: DateTime.now().hour,
-                                        minutes: DateTime.now().minute,
-                                        seconds: DateTime.now().second,
-                                        milliseconds:
-                                            DateTime.now().millisecond,
-                                        microseconds:
-                                            DateTime.now().microsecond,
-                                      ),
-                                    ),
-                                  )
-                                      ? DateTime.now()
-                                      : _selectedDate,
-                                  firstDate: DateTime.now(),
-                                  lastDate: DateTime.now()
-                                      .add(const Duration(days: 60)),
+                                  initialDate: normalizedSelected.isBefore(today)
+                                      ? today
+                                      : normalizedSelected,
+                                  firstDate: today,
+                                  lastDate: today.add(const Duration(days: 60)),
                                 );
                                 if (picked != null) {
-                                  setState(() => _selectedDate = picked);
+                                  setState(() {
+                                    _selectedDate = picked;
+                                    _availabilityEpoch++;
+                                    _slotsLoadedKey = null;
+                                    _serverSlots = const [];
+                                    _selectedStartsAtIso = null;
+                                    _slotsError = null;
+                                    _slotsOfflineFallback = false;
+                                    _allDaySlotsPassed = false;
+                                  });
                                 }
                               },
                             ),
@@ -610,6 +1068,7 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
                           const Gap(16),
                           Expanded(
                             child: DropdownButtonFormField<String>(
+                              isExpanded: true,
                               initialValue: const [
                                 'Scheduled Consultation',
                                 'Walk-in Token',
@@ -644,37 +1103,206 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
                       ),
                       const Gap(24),
 
-                      Text(
-                        'Available Time Slots',
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.bold,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Available Time Slots',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.bold),
                             ),
+                          ),
+                          if (remoteMode && selectedDoctor != null)
+                            TextButton.icon(
+                              onPressed: _slotsLoading
+                                  ? null
+                                  : () => _loadRemoteAvailability(
+                                        selectedDoctor,
+                                        force: true,
+                                      ),
+                              icon: const Icon(Icons.refresh, size: 16),
+                              label: const Text('Refresh Slots'),
+                            ),
+                        ],
                       ),
                       const Gap(12),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: _slots.map((slot) {
-                          final isSelected = _selectedSlot == slot;
+                      if (remoteMode && !_slotsOfflineFallback) ...[
+                        if (_slotsLoading)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 12),
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                ),
+                                Gap(12),
+                                Text('Checking doctor schedule availability...'),
+                              ],
+                            ),
+                          )
+                        else if (_slotsError != null)
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: colorScheme.errorContainer
+                                  .withValues(alpha: 0.45),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: colorScheme.error.withValues(alpha: 0.4),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _slotsError!,
+                                  style: TextStyle(
+                                    color: colorScheme.onErrorContainer,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                if (selectedDoctor != null) ...[
+                                  const Gap(8),
+                                  TextButton.icon(
+                                    onPressed: () => _loadRemoteAvailability(
+                                      selectedDoctor,
+                                      force: true,
+                                    ),
+                                    icon: const Icon(Icons.refresh, size: 16),
+                                    label: const Text('Retry'),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          )
+                        else if (_serverSlots.isEmpty)
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: Colors.amber.shade50,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Colors.amber.shade300),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Icon(
+                                      Icons.event_busy_outlined,
+                                      color: Colors.amber.shade900,
+                                      size: 20,
+                                    ),
+                                    const Gap(10),
+                                    Expanded(
+                                      child: Text(
+                                        _allDaySlotsPassed
+                                            ? '0 available slots remaining on ${_selectedDate.day}/${_selectedDate.month}/${_selectedDate.year} for ${selectedDoctor?.name ?? 'this doctor'}. All scheduled slots for today have already passed.'
+                                            : '0 available slots on ${_selectedDate.day}/${_selectedDate.month}/${_selectedDate.year} for ${selectedDoctor?.name ?? 'this doctor'}. No active Doctor Schedule is configured for this day, or leave/exceptions cover this date.',
+                                        style: TextStyle(
+                                          color: Colors.amber.shade900,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (_canManageSchedules() &&
+                                    selectedDoctor != null &&
+                                    _resolvedDoctorUuid != null) ...[
+                                  const Gap(10),
+                                  OutlinedButton.icon(
+                                    onPressed: () => _openDoctorScheduleConfig(
+                                      selectedDoctor,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.calendar_month_outlined,
+                                      size: 16,
+                                    ),
+                                    label: const Text(
+                                      'Configure Doctor Schedule',
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          )
+                        else
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: _serverSlots.map((slot) {
+                              final startsAt =
+                                  slot['startsAt']?.toString() ?? '';
+                              final localStart =
+                                  slot['localStartTime']?.toString() ?? '';
+                              final label = _formatTime24To12(localStart);
+                              final isSelected =
+                                  _selectedStartsAtIso == startsAt;
+                              return ChoiceChip(
+                                label: Text(
+                                  label.isNotEmpty ? label : localStart,
+                                ),
+                                selected: isSelected,
+                                onSelected: (val) {
+                                  if (val) {
+                                    setState(() {
+                                      _selectedStartsAtIso = startsAt;
+                                      if (label.isNotEmpty) {
+                                        _selectedSlot = label;
+                                      }
+                                    });
+                                  }
+                                },
+                              );
+                            }).toList(),
+                          ),
+                      ] else ...[
+                        if (_slotsOfflineFallback)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Text(
+                              'Server unreachable: showing offline default slots (appointment will be queued for sync).',
+                              style: TextStyle(
+                                color: Colors.orange.shade800,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: _slots.map((slot) {
+                            final isSelected = _selectedSlot == slot;
 
-                          final previousSlot = _selectedSlot;
-                          _selectedSlot = slot;
-                          final isPast = _isPastAppointmentSlot();
-                          _selectedSlot = previousSlot;
+                            final previousSlot = _selectedSlot;
+                            _selectedSlot = slot;
+                            final isPast = _isPastAppointmentSlot();
+                            _selectedSlot = previousSlot;
 
-                          return ChoiceChip(
-                            label: Text(slot),
-                            selected: isSelected,
-                            onSelected: isPast
-                                ? null
-                                : (val) {
-                                    if (val) {
-                                      setState(() => _selectedSlot = slot);
-                                    }
-                                  },
-                          );
-                        }).toList(),
-                      ),
+                            return ChoiceChip(
+                              label: Text(slot),
+                              selected: isSelected,
+                              onSelected: isPast
+                                  ? null
+                                  : (val) {
+                                      if (val) {
+                                        setState(() => _selectedSlot = slot);
+                                      }
+                                    },
+                            );
+                          }).toList(),
+                        ),
+                      ],
                       const Gap(20),
 
                       TextFormField(
@@ -695,7 +1323,8 @@ class _AppointmentFormScreenState extends ConsumerState<AppointmentFormScreen> {
                         child: FilledButton.icon(
                           onPressed: doctors.isNotEmpty &&
                                   !staffAsync.isLoading &&
-                                  !staffAsync.hasError
+                                  !staffAsync.hasError &&
+                                  _hasBookableSlot
                               ? _book
                               : null,
                           icon: const Icon(Icons.check_circle_outline),

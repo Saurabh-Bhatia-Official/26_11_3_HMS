@@ -1,12 +1,16 @@
 package com.caresync.backend.lab.service;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import com.caresync.backend.common.dto.PaginationRequest;
 import com.caresync.backend.common.dto.PaginationResponse;
 
@@ -95,8 +99,18 @@ public class LabService {
 
     @Transactional(readOnly = true)
     public PaginationResponse<LabDtos.OrderResponse> pageOrders(String status, PaginationRequest page) {
-        String normalizedStatus = status == null || status.isBlank() ? null : status.trim();
-        Page<LabOrder> result = orders.searchHospitalOrders(access.hospitalId(), normalizedStatus,
+        String normalizedStatus = status == null || status.isBlank() ? null : status.trim().toLowerCase(Locale.ROOT);
+        long hospitalId = access.hospitalId();
+        Specification<LabOrder> spec = (root, criteriaQuery, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("hospitalId"), hospitalId));
+            predicates.add(cb.isFalse(root.get("deleted")));
+            if (normalizedStatus != null) {
+                predicates.add(cb.equal(cb.lower(root.get("status")), normalizedStatus));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+        Page<LabOrder> result = orders.findAll(spec,
                 PageRequest.of(page.page(), page.size(), Sort.by(Sort.Order.desc("orderedAt"),
                         Sort.Order.desc("id"))));
         return PaginationResponse.of(result.getContent().stream().map(LabService::orderResponse).toList(),
@@ -113,8 +127,20 @@ public class LabService {
                 .orElseThrow(() -> BusinessException.notFound("Doctor"));
         Long visitId = references.resolveVisitId(request.visitId(), request.visitUuid(), patient.getId());
         LabTest test = findTest(request.testId());
+        String uuid = request.uuid() == null ? null : UUID.fromString(request.uuid()).toString();
+        if (uuid != null) {
+            LabOrder prior = orders.findByUuid(uuid).orElse(null);
+            if (prior != null) {
+                if (prior.getHospitalId().equals(hospitalId) && !prior.isDeleted()
+                        && prior.getPatientId() == patient.getId()
+                        && prior.getTest().getId().equals(test.getId())) {
+                    return orderResponse(prior);
+                }
+                throw BusinessException.conflict("Lab order UUID is already associated with a different record");
+            }
+        }
         String number = "LAB-" + UUID.randomUUID().toString().substring(0, 12).toUpperCase();
-        LabOrder order = new LabOrder(hospitalId, number, patient.getId(), patient.getName(),
+        LabOrder order = new LabOrder(hospitalId, uuid, number, patient.getId(), patient.getName(),
                 patient.getUhid(), visitId, doctor == null ? null : doctor.getId(),
                 doctor == null ? null : doctor.getName(), test,
                 request.priority() == null ? "routine" : request.priority(), request.notes());

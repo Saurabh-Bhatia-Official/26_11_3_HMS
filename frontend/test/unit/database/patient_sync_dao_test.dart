@@ -25,6 +25,19 @@ void main() {
       hospitalKey: hospitalKey,
     );
 
+    expect(
+      await database.patientSyncDao.countPendingOutbox(
+        hospitalKey: hospitalKey,
+      ),
+      1,
+    );
+    expect(
+      await database.patientSyncDao.countFailedOutbox(
+        hospitalKey: hospitalKey,
+      ),
+      0,
+    );
+
     final entry =
         (await database.patientSyncDao.pending(hospitalKey: hospitalKey))
             .single;
@@ -44,6 +57,18 @@ void main() {
       await database.patientSyncDao.pending(hospitalKey: hospitalKey),
       isEmpty,
     );
+    expect(
+      await database.patientSyncDao.countPendingOutbox(
+        hospitalKey: hospitalKey,
+      ),
+      0,
+    );
+    expect(
+      await database.patientSyncDao.countFailedOutbox(
+        hospitalKey: hospitalKey,
+      ),
+      1,
+    );
 
     await database.patientSyncDao
         .requeueAuthorizationBlocked(hospitalKey: hospitalKey);
@@ -52,6 +77,18 @@ void main() {
           .single
           .operationId,
       operationId,
+    );
+    expect(
+      await database.patientSyncDao.countPendingOutbox(
+        hospitalKey: hospitalKey,
+      ),
+      1,
+    );
+    expect(
+      await database.patientSyncDao.countFailedOutbox(
+        hospitalKey: hospitalKey,
+      ),
+      0,
     );
   });
 }

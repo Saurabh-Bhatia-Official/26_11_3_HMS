@@ -109,7 +109,7 @@ From the repository root, start the backend in PowerShell with:
 .\backend\run-local.cmd
 ```
 
-The backend listens on port `12223` by default. The local launcher allows the Flutter web origin `http://localhost:12221` unless `CARESYNC_CORS_ALLOWED_ORIGINS` is already set. It also generates a fresh random JWT secret on every run, replacing any value inherited from the current shell. The generated key is kept in memory and is not saved or committed; restarting the backend invalidates tokens from the previous run. Production must provide its own private secret of at least 32 bytes through `CARESYNC_JWT_SECRET`.
+The backend listens on port `12223` by default. The local profile allows Flutter web apps served from `localhost` or `127.0.0.1` on any port, in addition to the explicit origins in `CARESYNC_CORS_ALLOWED_ORIGINS`; credentials are not allowed. This supports Flutter's dynamically assigned development port. It also generates a fresh random JWT secret on every run, replacing any value inherited from the current shell. The generated key is kept in memory and is not saved or committed; restarting the backend invalidates tokens from the previous run. Production must provide its own private secret of at least 32 bytes through `CARESYNC_JWT_SECRET`.
 
 Alternatively, run Maven directly from `backend/`. The `spring-boot:run` goal activates the `local` profile and generates a new ephemeral JWT secret if `CARESYNC_JWT_SECRET` is not set:
 
@@ -247,3 +247,7 @@ Do not commit real passwords, API keys, database credentials or private configur
 ---
 
 **CareSync – Connecting Care. Simplifying Healthcare.**
+
+## Documentation
+
+For a structured project overview, architecture guide, setup instructions, workflows, and current limitations, see [PROJECT_DOCUMENTATION.md](PROJECT_DOCUMENTATION.md). For a plain-language feature list, see [feature.md](feature.md).

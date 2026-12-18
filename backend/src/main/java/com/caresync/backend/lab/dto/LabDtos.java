@@ -34,7 +34,14 @@ public final class LabDtos {
                                String visitUuid, @Min(1) Long doctorId,
                                @Size(max = 160) String doctorName, @Min(1) long testId,
                                @Pattern(regexp = "routine|urgent|stat") String priority,
-                               @Size(max = 1000) String notes) {}
+                               @Size(max = 1000) String notes,
+                               @Pattern(regexp = "(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+                               String uuid) {
+        public OrderRequest(long patientId, String patientName, String uhid, Long visitId, String visitUuid,
+                            Long doctorId, String doctorName, long testId, String priority, String notes) {
+            this(patientId, patientName, uhid, visitId, visitUuid, doctorId, doctorName, testId, priority, notes, null);
+        }
+    }
     public record ResultRequest(@NotEmpty List<@NotNull @Valid ResultValueRequest> results) {}
     public record ResultValueRequest(@NotBlank @Size(max = 160) String parameterName,
                                      @NotBlank @Size(max = 500) String value, @Size(max = 32) String unit,

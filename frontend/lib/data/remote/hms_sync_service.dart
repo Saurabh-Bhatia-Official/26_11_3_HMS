@@ -1,12 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:drift/drift.dart' show Variable;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/data/database/app_database.dart';
+import 'package:hospital_management/data/models/bed_models.dart';
 import 'package:hospital_management/data/remote/backend_api_client.dart';
+import 'package:hospital_management/data/remote/hms_remote_repository.dart';
+import 'package:hospital_management/data/sync/patient_sync_coordinator.dart';
+import 'package:hospital_management/features/patients/patients_provider.dart';
 
 class SyncStatusInfo {
   const SyncStatusInfo({
@@ -33,7 +38,7 @@ class SyncStatusInfo {
 
   bool get hasIssues =>
       failedCount > 0 || (lastError != null && lastError!.isNotEmpty);
-  bool get isClean => pendingCount == 0 && failedCount == 0;
+  bool get isClean => pendingCount == 0 && failedCount == 0 && !hasIssues;
 }
 
 class HmsSyncService {
@@ -44,8 +49,12 @@ class HmsSyncService {
     this.isHospitalScoped = false,
     String? hospitalKey,
     String? Function()? activeHospitalKeyResolver,
+    Future<void> Function()? beforeSyncPending,
+    Future<PatientSyncResult> Function()? syncPatients,
   })  : _explicitHospitalKey = hospitalKey,
-        _activeHospitalKeyResolver = activeHospitalKeyResolver;
+        _activeHospitalKeyResolver = activeHospitalKeyResolver,
+        _beforeSyncPending = beforeSyncPending,
+        _syncPatients = syncPatients;
 
   static final Set<String> _activeSyncHospitalKeys = <String>{};
 
@@ -53,6 +62,9 @@ class HmsSyncService {
   final BackendApiClient _api;
   final String? _explicitHospitalKey;
   final String? Function()? _activeHospitalKeyResolver;
+  final Future<void> Function()? _beforeSyncPending;
+  final Future<PatientSyncResult> Function()? _syncPatients;
+  VoidCallback? onSyncFinished;
   bool isAuthenticated;
   bool isHospitalScoped;
 
@@ -93,12 +105,18 @@ class HmsSyncService {
       );
     }
 
-    final pending = await _database.hmsDao.getPendingSyncCount(
+    // The sync badge represents both durable outboxes. A green status must
+    // never hide patient operations waiting in patient_sync_outbox.
+    final hmsPending = await _database.hmsDao.getPendingSyncCount(
       hospitalKey: hospitalKey,
     );
-    final failed = await _database.hmsDao.getFailedSyncCount(
+    final hmsFailed = await _database.hmsDao.getFailedSyncCount(
       hospitalKey: hospitalKey,
     );
+    final patientPending = await _database.patientSyncDao
+        .countPendingOutbox(hospitalKey: hospitalKey);
+    final patientFailed = await _database.patientSyncDao
+        .countFailedOutbox(hospitalKey: hospitalKey);
     final lastSync = await _database.getSetting(
       'last_synced_at',
       hospitalKey: hospitalKey,
@@ -108,12 +126,26 @@ class HmsSyncService {
       hospitalKey: hospitalKey,
     );
 
+    if (!_isStillActiveHospital(hospitalKey)) {
+      throw const TenantContextException(
+        'Hospital changed while reading synchronization status.',
+      );
+    }
+
+    final pending = hmsPending + patientPending;
+    final failed = hmsFailed + patientFailed;
+
     String? backendPrimaryDb;
     String? backendPeerDb;
     bool backendPeerConnected = false;
     if (_api.isConfigured && isAuthenticated) {
       final remoteStatus = await _api.syncStatus();
-      if (remoteStatus != null && _isStillActiveHospital(hospitalKey)) {
+      if (!_isStillActiveHospital(hospitalKey)) {
+        throw const TenantContextException(
+          'Hospital changed while fetching backend synchronization status.',
+        );
+      }
+      if (remoteStatus != null) {
         backendPrimaryDb = remoteStatus['primaryDatabase']?.toString();
         backendPeerDb = remoteStatus['peerDatabase']?.toString();
         backendPeerConnected = remoteStatus['peerConnected'] == true;
@@ -143,6 +175,29 @@ class HmsSyncService {
     }
     _activeSyncHospitalKeys.add(hospitalKey);
     try {
+      final errors = <String>[];
+      final syncPatients = _syncPatients;
+      if (syncPatients != null) {
+        try {
+          final result = await syncPatients();
+          if (result.error != null && result.error!.trim().isNotEmpty) {
+            errors.add(result.error!.trim());
+          }
+        } catch (e) {
+          errors.add(e.toString());
+        }
+        if (!_isStillActiveHospital(hospitalKey)) return const [];
+      }
+      final beforeSyncPending = _beforeSyncPending;
+      if (beforeSyncPending != null) {
+        try {
+          await beforeSyncPending();
+        } catch (e) {
+          errors.add(e.toString());
+        }
+        if (!_isStillActiveHospital(hospitalKey)) return const [];
+      }
+
       final queued = await _database.hmsDao.getPendingSyncOperations(
         hospitalKey: hospitalKey,
       );
@@ -153,14 +208,13 @@ class HmsSyncService {
           return priority != 0 ? priority : a.$1.compareTo(b.$1);
         });
       final operations = indexed.map((entry) => entry.$2).toList();
-      final errors = <String>[];
       for (final operation in operations) {
         if (!_isStillActiveHospital(hospitalKey)) break;
         final operationId = operation['operation_id'] as String;
         try {
           final method = (operation['method'] as String).toUpperCase();
-          final path = operation['path'] as String;
-          final payload =
+          var path = operation['path'] as String;
+          Object? payload =
               jsonDecode(operation['payload_json'] as String) as Object?;
           if (payload is Map &&
               !TenantScope.snapshotMatchesHospitalKey(
@@ -180,8 +234,7 @@ class HmsSyncService {
           if (resourceType == 'admission' && payload is Map) {
             final visitUuid = payload['visitUuid']?.toString();
             if (visitUuid != null) {
-              final dependency =
-                  await _database.hmsDao.getSyncOperationStatus(
+              final dependency = await _database.hmsDao.getSyncOperationStatus(
                 visitUuid,
                 hospitalKey: hospitalKey,
               );
@@ -198,22 +251,231 @@ class HmsSyncService {
               admissionUuid,
               hospitalKey: hospitalKey,
             );
-            // A missing create outbox row means this admission was imported from
-            // the server or its create operation was already compacted. Pending,
-            // failed, or otherwise nonterminal creates still block cancellation.
             if (dependency != null && dependency != 'completed') continue;
           }
           if (const {'ipd-nursing-note', 'ipd-treatment', 'ipd-discharge'}
               .contains(resourceType)) {
             final admissionUuid = _admissionUuidFromPath(path);
             if (admissionUuid != null) {
-              final dependency =
-                  await _database.hmsDao.getSyncOperationStatus(
+              final dependency = await _database.hmsDao.getSyncOperationStatus(
                 admissionUuid,
                 hospitalKey: hospitalKey,
               );
               if (dependency != null && dependency != 'completed') continue;
             }
+          }
+
+          // Resource-specific pre-send ID resolution and payload normalization.
+          int? localBedIdForCreate;
+          int? localAppointmentIdForCreate;
+          String? localLabOrderNoForCreate;
+          String? localInvoiceNoForCreate;
+          int? initialPaidPaiseForInvoice;
+          String? initialPaymentModeForInvoice;
+          String? paymentIdempotencyKeyForInvoice;
+          List<Map<String, dynamic>>? pendingLabParams;
+
+          if (resourceType == 'bed-create' && payload is Map) {
+            final map = Map<String, dynamic>.from(payload);
+            localBedIdForCreate = (map.remove('localBedId') as num?)?.toInt();
+            payload = map;
+          } else if (resourceType == 'bed-status' &&
+              path == '/api/v1/facilities/beds/resolve/status' &&
+              payload is Map) {
+            final map = Map<String, dynamic>.from(payload);
+            final bedId = await _resolveServerBedId(
+              hospitalKey: hospitalKey,
+              bedId: (map['bedId'] as num?)?.toInt(),
+              roomId: (map['roomId'] as num?)?.toInt(),
+              roomNo: map['roomNo']?.toString(),
+              bedNo: map['bedNo']?.toString() ?? '',
+            );
+            path = '/api/v1/facilities/beds/$bedId/status';
+            payload = {'status': map['status']};
+          } else if (resourceType == 'bed-status' && payload is Map) {
+            payload = {'status': payload['status']};
+          } else if (resourceType == 'appointment' && payload is Map) {
+            final map = Map<String, dynamic>.from(payload);
+            localAppointmentIdForCreate =
+                (map['localAppointmentId'] as num?)?.toInt();
+            var patientUuid = map['patientUuid']?.toString() ?? '';
+            final uhid = map['uhid']?.toString() ?? '';
+            if (patientUuid.isEmpty && uhid.isNotEmpty) {
+              final p = await _database.patientsDao
+                  .findPatientByUhid(uhid, hospitalKey: hospitalKey);
+              patientUuid = p?.uuid ?? '';
+            }
+            if (patientUuid.isEmpty) {
+              throw const BackendApiException(
+                'Patient must be registered before synchronizing this appointment.',
+              );
+            }
+            var doctorUuid = map['doctorUuid']?.toString() ?? '';
+            final doctorName = map['doctorName']?.toString() ?? '';
+            if (doctorUuid.isEmpty && doctorName.isNotEmpty) {
+              doctorUuid = await _resolveDoctorUuid(
+                    hospitalKey: hospitalKey,
+                    doctorName: doctorName,
+                    department: map['department']?.toString() ?? '',
+                  ) ??
+                  '';
+            }
+            if (doctorUuid.isEmpty) {
+              throw const BackendApiException(
+                'Assigned doctor profile could not be resolved on the server.',
+              );
+            }
+            payload = {
+              'doctorUuid': doctorUuid,
+              'patientUuid': patientUuid,
+              'startsAt': map['startsAt'],
+              'appointmentType': map['appointmentType'],
+              'reason': map['reason'],
+              'notes': map['notes'],
+            };
+          } else if (resourceType == 'lab-order' && payload is Map) {
+            final map = Map<String, dynamic>.from(payload);
+            localLabOrderNoForCreate = map['orderNo']?.toString();
+            final serverPatientId = await _resolveServerPatientId(
+              hospitalKey: hospitalKey,
+              fallbackId: (map['patientId'] as num?)?.toInt(),
+              patientUuid: map['patientUuid']?.toString(),
+              uhid: map['uhid']?.toString(),
+            );
+            var testId = (map['testId'] as num?)?.toInt() ?? 0;
+            if (testId <= 0) {
+              testId = await _resolveLabTestId(
+                    hospitalKey: hospitalKey,
+                    testName: map['testName']?.toString() ?? '',
+                  ) ??
+                  0;
+            }
+            if (testId <= 0) {
+              throw BackendApiException(
+                'Lab test "${map['testName']}" is not configured on the backend.',
+              );
+            }
+            payload = {
+              'uuid': map['uuid'],
+              'patientId': serverPatientId,
+              'patientName': map['patientName'],
+              'uhid': map['uhid'],
+              'testId': testId,
+              'priority': map['priority'] ?? 'routine',
+              'notes': map['notes'] ?? '',
+            };
+          } else if (const {'lab-collect', 'lab-start', 'lab-results'}
+                  .contains(resourceType) &&
+              payload is Map) {
+            final map = Map<String, dynamic>.from(payload);
+            var serverId = (map['serverId'] as num?)?.toInt() ?? 0;
+            final orderNo = map['orderNo']?.toString() ?? '';
+            if (serverId <= 0 && orderNo.isNotEmpty) {
+              final rows = await _database
+                  .customSelect(
+                    'SELECT server_id FROM lab_orders WHERE order_no = ? AND hospital_key = ? LIMIT 1',
+                    variables: [
+                      Variable<String>(orderNo),
+                      Variable<String>(hospitalKey),
+                    ],
+                  )
+                  .get();
+              if (rows.isNotEmpty) {
+                serverId =
+                    (rows.first.data['server_id'] as num?)?.toInt() ?? 0;
+              }
+            }
+            if (serverId <= 0) {
+              throw const BackendApiException(
+                'Lab order must be synced with the server before updating status/results.',
+              );
+            }
+            if (resourceType == 'lab-collect') {
+              path = '/api/lab/orders/$serverId/collect';
+              payload = null;
+            } else if (resourceType == 'lab-start') {
+              path = '/api/lab/orders/$serverId/start';
+              payload = null;
+            } else {
+              path = '/api/lab/orders/$serverId/results';
+              final rawParams = (map['parameters'] as List?)
+                      ?.whereType<Map>()
+                      .map((e) => Map<String, dynamic>.from(e))
+                      .toList() ??
+                  const <Map<String, dynamic>>[];
+              pendingLabParams = rawParams;
+              await _ensureLabOrderReadyForResults(serverId);
+              payload = {
+                'results': rawParams
+                    .map((p) => {
+                          'parameterName': p['param']?.toString() ?? '',
+                          'value': p['val']?.toString() ?? '',
+                          'unit': p['unit']?.toString() ?? '',
+                          'referenceRange': (p['refLow'] != null &&
+                                  p['refHigh'] != null)
+                              ? '${p['refLow']} - ${p['refHigh']}'
+                              : (p['ref']?.toString() ?? ''),
+                          'abnormalFlag': _labAbnormalFlag(p),
+                        })
+                    .toList(),
+              };
+            }
+          } else if (resourceType == 'invoice' && payload is Map) {
+            final map = Map<String, dynamic>.from(payload);
+            localInvoiceNoForCreate = map['invoiceNo']?.toString();
+            initialPaidPaiseForInvoice =
+                (map['initialPaidPaise'] as num?)?.toInt();
+            initialPaymentModeForInvoice =
+                map['initialPaymentMode']?.toString() ?? 'Cash';
+            paymentIdempotencyKeyForInvoice =
+                map['paymentIdempotencyKey']?.toString();
+            final serverPatientId = await _resolveServerPatientId(
+              hospitalKey: hospitalKey,
+              fallbackId: (map['patientId'] as num?)?.toInt(),
+              patientUuid: map['patientUuid']?.toString(),
+              uhid: map['uhid']?.toString(),
+            );
+            payload = {
+              'uuid': map['uuid'],
+              'patientId': serverPatientId,
+              'patientName': map['patientName'],
+              'uhid': map['uhid'],
+              'invoiceType': map['invoiceType'] ?? 'opd',
+              'discountPaise': map['discountPaise'] ?? 0,
+              'discountReason': map['discountReason'],
+              'notes': map['notes'],
+              'items': map['items'],
+            };
+          } else if (resourceType == 'payment' && payload is Map) {
+            final map = Map<String, dynamic>.from(payload);
+            var serverId = (map['serverId'] as num?)?.toInt() ?? 0;
+            final invoiceNo = map['invoiceNo']?.toString() ?? '';
+            if (serverId <= 0 && invoiceNo.isNotEmpty) {
+              final rows = await _database
+                  .customSelect(
+                    'SELECT server_id FROM invoices WHERE invoice_no = ? AND hospital_key = ? LIMIT 1',
+                    variables: [
+                      Variable<String>(invoiceNo),
+                      Variable<String>(hospitalKey),
+                    ],
+                  )
+                  .get();
+              if (rows.isNotEmpty) {
+                serverId =
+                    (rows.first.data['server_id'] as num?)?.toInt() ?? 0;
+              }
+            }
+            if (serverId <= 0) {
+              throw const BackendApiException(
+                'Invoice must be synced before recording remote payments.',
+              );
+            }
+            path = '/api/billing/invoices/$serverId/payments';
+            payload = {
+              'paymentMode': map['paymentMode'] ?? 'Cash',
+              'amountPaise': map['amountPaise'],
+              'idempotencyKey': map['idempotencyKey'] ?? operationId,
+            };
           }
 
           if (!_isStillActiveHospital(hospitalKey)) break;
@@ -242,6 +504,71 @@ class HmsSyncService {
             );
           }
 
+          if (method == 'POST' &&
+              resourceType == 'bed-create' &&
+              localBedIdForCreate != null &&
+              response is Map &&
+              response['id'] is num) {
+            await _database.customUpdate(
+              'UPDATE beds SET server_id = ? WHERE id = ? AND hospital_key = ?',
+              variables: [
+                Variable<int>((response['id'] as num).toInt()),
+                Variable<int>(localBedIdForCreate),
+                Variable<String>(hospitalKey),
+              ],
+            );
+          }
+          if (method == 'POST' &&
+              resourceType == 'appointment' &&
+              localAppointmentIdForCreate != null &&
+              response is Map &&
+              response['appointmentUuid'] is String) {
+            await _database.hmsDao.saveAppointmentUuid(
+              localAppointmentIdForCreate,
+              response['appointmentUuid'] as String,
+              hospitalKey: hospitalKey,
+            );
+          }
+          if (method == 'POST' &&
+              resourceType == 'lab-order' &&
+              localLabOrderNoForCreate != null &&
+              response is Map &&
+              response['id'] is num) {
+            await _database.hmsDao.saveLabOrderServerMapping(
+              localOrderNo: localLabOrderNoForCreate,
+              serverId: (response['id'] as num).toInt(),
+              serverOrderNo:
+                  response['orderNo']?.toString() ?? localLabOrderNoForCreate,
+              serverUuid: response['uuid']?.toString(),
+              hospitalKey: hospitalKey,
+            );
+          }
+          if (method == 'POST' &&
+              resourceType == 'invoice' &&
+              localInvoiceNoForCreate != null &&
+              response is Map &&
+              response['id'] is num) {
+            final serverInvoiceId = (response['id'] as num).toInt();
+            await _database.hmsDao.saveInvoiceServerMapping(
+              localInvoiceNo: localInvoiceNoForCreate,
+              serverId: serverInvoiceId,
+              serverInvoiceNo:
+                  response['invoiceNo']?.toString() ?? localInvoiceNoForCreate,
+              hospitalKey: hospitalKey,
+            );
+            if ((initialPaidPaiseForInvoice ?? 0) > 0 &&
+                paymentIdempotencyKeyForInvoice != null) {
+              await _api.post(
+                '/api/billing/invoices/$serverInvoiceId/payments',
+                idempotencyKey: paymentIdempotencyKeyForInvoice,
+                body: {
+                  'paymentMode': initialPaymentModeForInvoice ?? 'Cash',
+                  'amountPaise': initialPaidPaiseForInvoice,
+                  'idempotencyKey': paymentIdempotencyKeyForInvoice,
+                },
+              );
+            }
+          }
           if (method == 'POST' &&
               operation['resource_type'] == 'visit' &&
               response is Map &&
@@ -277,6 +604,10 @@ class HmsSyncService {
                   'Backend acknowledgement did not confirm admission cancellation.');
             }
           }
+          if (resourceType == 'lab-results' && pendingLabParams != null) {
+            // Best-effort confirmation only; response was 2xx.
+            pendingLabParams.clear();
+          }
           if (!_isStillActiveHospital(hospitalKey)) break;
           await _database.hmsDao.markSyncOperationComplete(
             operationId,
@@ -306,38 +637,24 @@ class HmsSyncService {
           );
         } on BackendApiException catch (error) {
           if (!_isStillActiveHospital(hospitalKey)) break;
-          // If conflict/already exists (e.g. 409), treat as completed to avoid blocking the queue
-          final isOpd = const {
-            'visit',
-            'consultation',
-            'vitals',
-            'visit-status',
-            'admission',
-            'ipd-nursing-note',
-            'ipd-treatment',
-            'ipd-discharge',
-            'ipd-cancel'
-          }.contains(operation['resource_type']);
-          if (!isOpd &&
-              (error.statusCode == 409 ||
-                  error.message.toLowerCase().contains('already exists'))) {
-            await _database.hmsDao.markSyncOperationComplete(
-              operationId,
-              hospitalKey: hospitalKey,
-            );
-          } else {
-            await _database.hmsDao.markSyncOperationFailed(
-              operationId,
-              error.message,
-              hospitalKey: hospitalKey,
-            );
-            errors.add(error.message);
-            await _database.saveSetting(
-              'last_sync_error',
-              error.message,
-              hospitalKey: hospitalKey,
-            );
-          }
+          // A conflict is not proof that this queued mutation was applied.
+          // Keep it visible as failed until a resource-specific reconciliation
+          // confirms that the server record matches this operation.
+          final failureMessage = error.statusCode == 409
+              ? 'Sync conflict for $operationId: ${error.message}. '
+                  'The operation was not marked complete; reconcile it before retrying.'
+              : error.message;
+          await _database.hmsDao.markSyncOperationFailed(
+            operationId,
+            failureMessage,
+            hospitalKey: hospitalKey,
+          );
+          errors.add(failureMessage);
+          await _database.saveSetting(
+            'last_sync_error',
+            failureMessage,
+            hospitalKey: hospitalKey,
+          );
         } on FormatException catch (error) {
           if (!_isStillActiveHospital(hospitalKey)) break;
           await _database.hmsDao.markSyncOperationFailed(
@@ -367,18 +684,47 @@ class HmsSyncService {
         }
       }
 
-      if (errors.isEmpty && _isStillActiveHospital(hospitalKey)) {
-        final nowIso = DateTime.now().toLocal().toIso8601String();
-        await _database.saveSetting(
-          'last_synced_at',
-          nowIso,
-          hospitalKey: hospitalKey,
-        );
-        await _database.saveSetting(
-          'last_sync_error',
-          '',
-          hospitalKey: hospitalKey,
-        );
+      if (_isStillActiveHospital(hospitalKey)) {
+        final remainingPatientPending = await _database.patientSyncDao
+            .countPendingOutbox(hospitalKey: hospitalKey);
+        final remainingPatientFailed = await _database.patientSyncDao
+            .countFailedOutbox(hospitalKey: hospitalKey);
+        final remainingHmsPending = await _database.hmsDao
+            .getPendingSyncCount(hospitalKey: hospitalKey);
+        final remainingHmsFailed = await _database.hmsDao
+            .getFailedSyncCount(hospitalKey: hospitalKey);
+
+        if (errors.isEmpty &&
+            (remainingPatientPending > 0 ||
+                remainingPatientFailed > 0 ||
+                remainingHmsPending > 0 ||
+                remainingHmsFailed > 0)) {
+          errors.add(
+            'Pending local mutations remain unsynchronized '
+            '(pending: ${remainingPatientPending + remainingHmsPending}, '
+            'failed: ${remainingPatientFailed + remainingHmsFailed}).',
+          );
+        }
+
+        if (errors.isEmpty) {
+          final nowIso = DateTime.now().toLocal().toIso8601String();
+          await _database.saveSetting(
+            'last_synced_at',
+            nowIso,
+            hospitalKey: hospitalKey,
+          );
+          await _database.saveSetting(
+            'last_sync_error',
+            '',
+            hospitalKey: hospitalKey,
+          );
+        } else {
+          await _database.saveSetting(
+            'last_sync_error',
+            errors.join('\n'),
+            hospitalKey: hospitalKey,
+          );
+        }
       }
       return errors;
     } finally {
@@ -388,11 +734,25 @@ class HmsSyncService {
 
   static int _syncPriority(String resourceType) => switch (resourceType) {
         'patient' => 0,
-        'visit' => 1,
-        'admission' => 2,
-        'ipd-cancel' => 3,
-        'ipd-nursing-note' || 'ipd-treatment' || 'ipd-discharge' => 4,
-        _ => 10,
+        'staff' || 'staff-update' || 'staff-delete' => 1,
+        'bed-create' || 'bed-update' || 'bed-status' => 2,
+        'appointment' ||
+        'appointment-reschedule' ||
+        'appointment-status' =>
+          3,
+        'visit' => 4,
+        'admission' => 5,
+        'ipd-cancel' => 6,
+        'ipd-nursing-note' || 'ipd-treatment' || 'ipd-discharge' => 7,
+        'lab-order' || 'lab-collect' || 'lab-start' || 'lab-results' => 8,
+        'pharmacy-medicine' ||
+        'pharmacy-receive' ||
+        'pharmacy-adjust' ||
+        'pharmacy-dispense' =>
+          9,
+        'invoice' => 10,
+        'payment' => 11,
+        _ => 12,
       };
 
   static String? _admissionUuidFromPath(String path) {
@@ -400,7 +760,163 @@ class HmsSyncService {
     return match?.group(1);
   }
 
+  Future<int> _resolveServerBedId({
+    required String hospitalKey,
+    int? bedId,
+    int? roomId,
+    String? roomNo,
+    required String bedNo,
+  }) async {
+    if (bedId != null && bedId > 0) return bedId;
+    final rows = await _database
+        .customSelect(
+          'SELECT server_id FROM beds WHERE hospital_key = ? AND bed_no = ? '
+          'AND ((? IS NOT NULL AND room_id = ?) OR (? IS NOT NULL AND room_no = ?)) LIMIT 1',
+          variables: [
+            Variable<String>(hospitalKey),
+            Variable<String>(bedNo),
+            roomId != null ? Variable<int>(roomId) : const Variable<int>(null),
+            roomId != null ? Variable<int>(roomId) : const Variable<int>(null),
+            roomNo != null
+                ? Variable<String>(roomNo)
+                : const Variable<String>(null),
+            roomNo != null
+                ? Variable<String>(roomNo)
+                : const Variable<String>(null),
+          ],
+        )
+        .get();
+    if (rows.isNotEmpty) {
+      final cached = (rows.first.data['server_id'] as num?)?.toInt();
+      if (cached != null && cached > 0) return cached;
+    }
+    final res = await _api.get('/api/v1/facilities/beds');
+    if (res is List) {
+      final matches = <int>[];
+      for (final raw in res.whereType<Map>()) {
+        final m = Map<String, dynamic>.from(raw);
+        if (!TenantScope.snapshotMatchesHospitalKey(m, hospitalKey)) continue;
+        final remoteBedNo = (m['bedNo'] ?? m['bedNumber'])?.toString() ?? '';
+        if (remoteBedNo != bedNo) continue;
+        final remoteRoomId = (m['roomId'] as num?)?.toInt();
+        final remoteRoomNo = m['roomNumber']?.toString() ?? '';
+        if (roomId != null && roomId > 0 && remoteRoomId != roomId) continue;
+        if ((roomId == null || roomId <= 0) &&
+            roomNo != null &&
+            roomNo.isNotEmpty &&
+            remoteRoomNo != roomNo) {
+          continue;
+        }
+        final id = (m['id'] as num?)?.toInt();
+        if (id != null && id > 0) matches.add(id);
+      }
+      if (matches.length == 1) return matches.single;
+    }
+    throw BackendApiException(
+      'Bed $bedNo could not be uniquely matched on the server.',
+    );
+  }
+
+  Future<String?> _resolveDoctorUuid({
+    required String hospitalKey,
+    required String doctorName,
+    String department = '',
+  }) async {
+    final res = await _api.get('/api/v1/doctors', query: {
+      'active': 'true',
+      'page': '0',
+      'size': '100',
+    });
+    if (res is! Map || res['items'] is! List) return null;
+    final root = Map<String, dynamic>.from(res);
+    if (!TenantScope.snapshotMatchesHospitalKey(root, hospitalKey)) return null;
+    final matches = (root['items'] as List).whereType<Map>().where((item) {
+      final m = Map<String, dynamic>.from(item);
+      if (!TenantScope.snapshotMatchesHospitalKey(m, hospitalKey)) return false;
+      final nameOk = m['displayName']?.toString().trim().toLowerCase() ==
+          doctorName.trim().toLowerCase();
+      if (!nameOk) return false;
+      if (department.trim().isEmpty) return true;
+      final d = (m['departmentName']?.toString().trim().isNotEmpty == true
+              ? m['departmentName']
+              : m['specialization'])
+          ?.toString()
+          .trim()
+          .toLowerCase();
+      return d == department.trim().toLowerCase();
+    }).toList();
+    if (matches.length == 1) {
+      return matches.single['id']?.toString();
+    }
+    return null;
+  }
+
+  Future<int> _resolveServerPatientId({
+    required String hospitalKey,
+    int? fallbackId,
+    String? patientUuid,
+    String? uhid,
+  }) async {
+    var resolvedUuid = patientUuid?.trim() ?? '';
+    if (resolvedUuid.isEmpty && uhid != null && uhid.trim().isNotEmpty) {
+      final p = await _database.patientsDao
+          .findPatientByUhid(uhid.trim(), hospitalKey: hospitalKey);
+      resolvedUuid = p?.uuid ?? '';
+    }
+    if (resolvedUuid.isNotEmpty) {
+      final syncedId = await _database.patientSyncDao.serverPatientId(
+        resolvedUuid,
+        hospitalKey: hospitalKey,
+      );
+      if (syncedId != null && syncedId > 0) return syncedId;
+    }
+    if (fallbackId != null && fallbackId > 0) return fallbackId;
+    throw const BackendApiException(
+      'Patient record must finish synchronizing before syncing this clinical/billing item.',
+    );
+  }
+
+  Future<int?> _resolveLabTestId({
+    required String hospitalKey,
+    required String testName,
+  }) async {
+    final res = await _api.get('/api/lab/tests');
+    if (res is! List) return null;
+    for (final raw in res.whereType<Map>()) {
+      final m = Map<String, dynamic>.from(raw);
+      if (!TenantScope.snapshotMatchesHospitalKey(m, hospitalKey)) continue;
+      if ((m['name']?.toString().trim().toLowerCase() ?? '') ==
+          testName.trim().toLowerCase()) {
+        return (m['id'] as num?)?.toInt();
+      }
+    }
+    return null;
+  }
+
+  Future<void> _ensureLabOrderReadyForResults(int orderId) async {
+    final order = await _api.get('/api/lab/orders/$orderId');
+    if (order is! Map) return;
+    final status = (order['status']?.toString() ?? '').toLowerCase();
+    if (status == 'pending') {
+      await _api.post('/api/lab/orders/$orderId/collect');
+      await _api.post('/api/lab/orders/$orderId/start');
+    } else if (status == 'collected') {
+      await _api.post('/api/lab/orders/$orderId/start');
+    }
+  }
+
+  static String _labAbnormalFlag(Map<String, dynamic> p) {
+    final rawVal = double.tryParse(p['val']?.toString().trim() ?? '');
+    final low = (p['refLow'] as num?)?.toDouble();
+    final high = (p['refHigh'] as num?)?.toDouble();
+    if (rawVal == null) return 'normal';
+    if (low != null && rawVal < low) return 'low';
+    if (high != null && rawVal > high) return 'high';
+    return 'normal';
+  }
+
   Future<void> retryFailedOperations() async {
+    if (!_api.isConfigured || !isAuthenticated || !isHospitalScoped) return;
     final hospitalKey = _resolveScopedHospitalKey();
     if (hospitalKey == null || !_isStillActiveHospital(hospitalKey)) return;
     await _database.hmsDao.retryAllFailedSyncOperations(
@@ -422,51 +938,128 @@ class HmsSyncService {
     await _database.hmsDao.retryAllFailedSyncOperations(
       hospitalKey: hospitalKey,
     );
-    final errors = await syncPending();
-    if (_api.isConfigured &&
-        isHospitalScoped &&
-        _isStillActiveHospital(hospitalKey)) {
-      try {
-        await pullLatestChanges();
-      } catch (e) {
-        debugPrint('Pull sync notice: $e');
+    try {
+      final errors = await syncPending();
+      if (_api.isConfigured &&
+          isHospitalScoped &&
+          _isStillActiveHospital(hospitalKey)) {
+        final pullErrors = await pullLatestChanges();
+        errors.addAll(pullErrors);
       }
+      return errors;
+    } finally {
+      onSyncFinished?.call();
     }
-    return errors;
   }
 
-  Future<void> pullLatestChanges() async {
+  Future<List<String>> pullLatestChanges() async {
     final hospitalKey = _resolveScopedHospitalKey();
     if (!_api.isConfigured ||
         !isAuthenticated ||
         !isHospitalScoped ||
         hospitalKey == null ||
         !_isStillActiveHospital(hospitalKey)) {
-      return;
+      return const [];
     }
     try {
       // 1. Pull latest bed states from facility endpoint
       final bedsRes = await _api.get('/api/v1/facilities/beds');
-      if (!_isStillActiveHospital(hospitalKey)) return;
+      if (!_isStillActiveHospital(hospitalKey)) return const [];
       if (bedsRes is List) {
         for (final item in bedsRes) {
-          if (!_isStillActiveHospital(hospitalKey)) return;
+          if (!_isStillActiveHospital(hospitalKey)) return const [];
           if (item is Map) {
             final map = Map<String, dynamic>.from(item);
             if (!TenantScope.snapshotMatchesHospitalKey(map, hospitalKey)) {
               continue;
             }
-            final bedNo = (map['bedNumber'] ?? map['bedNo'])?.toString();
+            final bedNo = (map['bedNo'] ?? map['bedNumber'])?.toString();
+            final roomId = (map['roomId'] as num?)?.toInt();
+            final roomNo = map['roomNumber']?.toString();
             final status = map['status']?.toString();
-            if (bedNo != null && status != null) {
-              final normalized = switch (status.trim().toLowerCase()) {
-                'occupied' => 'Occupied',
-                'cleaning' || 'maintenance' => 'Cleaning',
-                _ => 'Available',
-              };
-              await _database.customStatement(
-                'UPDATE beds SET status = ? WHERE hospital_key = ? AND bed_no = ?',
-                [normalized, hospitalKey, bedNo],
+            if (bedNo == null || bedNo.isEmpty || status == null) continue;
+
+            // Preserve the backend's actual state. In particular MAINTENANCE
+            // must never be collapsed into CLEANING, and unknown values must
+            // not silently turn a bed AVAILABLE.
+            final normalized = switch (status.trim().toUpperCase()) {
+              'OCCUPIED' => 'Occupied',
+              'CLEANING' => 'Cleaning',
+              'MAINTENANCE' => 'Maintenance',
+              'AVAILABLE' => 'Available',
+              _ => null,
+            };
+            if (normalized == null) continue;
+
+            // Bed numbers are unique only within a room. Match using the
+            // backend room identity when present, otherwise the room number;
+            // never update every bed with the same bed number in a hospital.
+            final serverBedId = (map['id'] as num?)?.toInt();
+            var updated = 0;
+            if (roomId != null) {
+              updated = await _database.customUpdate(
+                'UPDATE beds SET status = ?, server_id = COALESCE(?, server_id), '
+                'patient_name = ?, uhid = ? '
+                'WHERE hospital_key = ? AND bed_no = ? AND room_id = ?',
+                variables: [
+                  Variable<String>(normalized),
+                  serverBedId != null
+                      ? Variable<int>(serverBedId)
+                      : const Variable<int>(null),
+                  map['patientName'] != null
+                      ? Variable<String>(map['patientName'].toString())
+                      : const Variable<String>(null),
+                  map['uhid'] != null
+                      ? Variable<String>(map['uhid'].toString())
+                      : const Variable<String>(null),
+                  Variable<String>(hospitalKey),
+                  Variable<String>(bedNo),
+                  Variable<int>(roomId),
+                ],
+              );
+            } else if (roomNo != null && roomNo.isNotEmpty) {
+              updated = await _database.customUpdate(
+                'UPDATE beds SET status = ?, server_id = COALESCE(?, server_id), '
+                'patient_name = ?, uhid = ? '
+                'WHERE hospital_key = ? AND bed_no = ? AND room_no = ?',
+                variables: [
+                  Variable<String>(normalized),
+                  serverBedId != null
+                      ? Variable<int>(serverBedId)
+                      : const Variable<int>(null),
+                  map['patientName'] != null
+                      ? Variable<String>(map['patientName'].toString())
+                      : const Variable<String>(null),
+                  map['uhid'] != null
+                      ? Variable<String>(map['uhid'].toString())
+                      : const Variable<String>(null),
+                  Variable<String>(hospitalKey),
+                  Variable<String>(bedNo),
+                  Variable<String>(roomNo),
+                ],
+              );
+            }
+            if (updated == 0 &&
+                (roomId != null || (roomNo != null && roomNo.isNotEmpty)) &&
+                (map['wardName']?.toString().isNotEmpty == true)) {
+              await _database.hmsDao.upsertRemoteBedsCache(
+                [
+                  BedModel.fromMap({
+                    'id': serverBedId ?? 0,
+                    'server_id': serverBedId,
+                    'bed_no': bedNo,
+                    'ward': map['wardName'] ?? '',
+                    'ward_id': map['wardId'] ?? 0,
+                    'room_id': roomId ?? 0,
+                    'room_no': roomNo ?? '',
+                    'bed_type': map['bedType'] ?? 'general',
+                    'tariff_paise': map['dailyTariffPaise'] ?? 0,
+                    'status': normalized,
+                    'patient_name': map['patientName'],
+                    'uhid': map['uhid'],
+                  }),
+                ],
+                hospitalKey: hospitalKey,
               );
             }
           }
@@ -474,28 +1067,100 @@ class HmsSyncService {
       }
 
       // 2. Pull latest IPD admissions into local SQLite
-      if (!_isStillActiveHospital(hospitalKey)) return;
-      final ipdRes = await _api.get('/api/ipd/admissions');
-      if (!_isStillActiveHospital(hospitalKey)) return;
-      if (ipdRes is List) {
-        for (final item in ipdRes.whereType<Map>()) {
-          if (!_isStillActiveHospital(hospitalKey)) return;
-          final map = Map<String, dynamic>.from(item);
-          if (!TenantScope.snapshotMatchesHospitalKey(map, hospitalKey)) {
-            continue;
+      if (!_isStillActiveHospital(hospitalKey)) return const [];
+      try {
+        final ipdRes = await _api.get('/api/ipd/admissions');
+        if (!_isStillActiveHospital(hospitalKey)) return const [];
+        if (ipdRes is List) {
+          for (final item in ipdRes.whereType<Map>()) {
+            if (!_isStillActiveHospital(hospitalKey)) return const [];
+            final map = Map<String, dynamic>.from(item);
+            if (!TenantScope.snapshotMatchesHospitalKey(map, hospitalKey)) {
+              continue;
+            }
+            await _database.hmsDao.insertRemoteIpdAdmission(
+              map,
+              hospitalKey: hospitalKey,
+            );
           }
-          await _database.hmsDao.insertRemoteIpdAdmission(
-            map,
+        }
+      } on BackendApiException catch (e) {
+        debugPrint('Optional IPD pull unavailable: ${e.message}');
+      }
+
+      // 3. Pull staff/doctors, appointments, lab orders, medicines, and invoices
+      final remoteRepo = HmsRemoteRepository(
+        _api,
+        expectedHospitalKey: hospitalKey,
+        activeHospitalKeyReader: _activeHospitalKeyResolver ??
+            () => _database.activeHospitalKey,
+      );
+      Future<void> safePull(Future<void> Function() run) async {
+        if (!_isStillActiveHospital(hospitalKey)) return;
+        try {
+          await run();
+        } on BackendApiException catch (e) {
+          debugPrint('Optional pull unavailable: ${e.message}');
+        }
+      }
+
+      await safePull(() async {
+        final staff = await remoteRepo.staff();
+        if (_isStillActiveHospital(hospitalKey)) {
+          await _database.hmsDao
+              .syncRemoteStaffCache(staff, hospitalKey: hospitalKey);
+        }
+      });
+      await safePull(() async {
+        final appointments = await remoteRepo.appointments();
+        if (_isStillActiveHospital(hospitalKey)) {
+          await _database.hmsDao.upsertRemoteAppointmentsCache(
+            appointments,
             hospitalKey: hospitalKey,
           );
         }
-      }
+      });
+      await safePull(() async {
+        final orders = await remoteRepo.labOrders();
+        if (_isStillActiveHospital(hospitalKey)) {
+          await _database.hmsDao
+              .upsertRemoteLabOrdersCache(orders, hospitalKey: hospitalKey);
+        }
+      });
+      await safePull(() async {
+        final meds = await remoteRepo.medicines();
+        if (_isStillActiveHospital(hospitalKey)) {
+          await _database.hmsDao
+              .upsertRemoteMedicinesCache(meds, hospitalKey: hospitalKey);
+        }
+      });
+      await safePull(() async {
+        final invoices = await remoteRepo.invoices();
+        if (_isStillActiveHospital(hospitalKey)) {
+          await _database.hmsDao
+              .upsertRemoteInvoicesCache(invoices, hospitalKey: hospitalKey);
+        }
+      });
+      return const [];
     } on BackendConnectionException {
-      // Offline, ignore — local SQLite remains authoritative until reconnected
-    } on BackendApiException {
-      // Ignore permission/not-found for roles without bed/IPD scope
+      // Offline, ignore — local SQLite remains authoritative until reconnected.
+      return const [];
+    } on BackendApiException catch (e) {
+      // Some roles are not authorized to read both facility and IPD resources.
+      // These optional pulls do not make the mutation outbox unsafe.
+      debugPrint('Optional pull unavailable: ${e.message}');
+      return const [];
     } catch (e) {
-      debugPrint('Background pull notice: $e');
+      final message = 'Pull synchronization failed: $e';
+      debugPrint(message);
+      if (_isStillActiveHospital(hospitalKey)) {
+        await _database.saveSetting(
+          'last_sync_error',
+          message,
+          hospitalKey: hospitalKey,
+        );
+      }
+      return [message];
     }
   }
 
@@ -562,12 +1227,18 @@ class HmsSyncService {
 
 class SyncStatusNotifier extends StateNotifier<AsyncValue<SyncStatusInfo>> {
   SyncStatusNotifier(this._syncService) : super(const AsyncLoading()) {
+    _syncService.onSyncFinished = () {
+      if (mounted) {
+        unawaited(refresh());
+      }
+    };
     refresh();
     _syncService.startAutoSync();
   }
 
   @override
   void dispose() {
+    _syncService.onSyncFinished = null;
     _syncService.stopAutoSync();
     super.dispose();
   }
@@ -617,12 +1288,14 @@ final hmsSyncServiceProvider = Provider<HmsSyncService>((ref) {
     ref.watch(appDatabaseProvider),
     ref.watch(backendApiClientProvider),
     isAuthenticated: session.isAuthenticated && (user?.isRemote ?? false),
-    isHospitalScoped: user?.isHospitalScopedRemote ?? false,
+    isHospitalScoped:
+        (user?.isHospitalScopedRemote ?? false) && user?.backendRole != 'STAFF',
     hospitalKey: activeHospitalKey,
     activeHospitalKeyResolver: createActiveHospitalKeyReader(
       ref,
       initialHospitalKey: activeHospitalKey,
     ),
+    syncPatients: () => ref.read(patientSyncCoordinatorProvider).synchronize(),
   );
   ref.onDispose(service.stopAutoSync);
   return service;

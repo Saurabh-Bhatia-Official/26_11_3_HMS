@@ -3,10 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/auth/online_hospital_session.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/permissions/permission_service.dart';
 import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/empty_state.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
 import 'package:hospital_management/domain/entities/patient.dart';
 import 'package:hospital_management/features/patients/patients_provider.dart';
 
@@ -32,8 +34,8 @@ class _PatientListScreenState extends ConsumerState<PatientListScreen> {
   }
 
   void _confirmDeletePatient(Patient patient) {
-    final hospitalKey =
-        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final hospitalKey = TenantScope.requireScopedHospitalKey(
+        ref.read(activeHospitalKeyProvider));
     final guard = TenantRequestGuard(hospitalKey);
     showDialog(
       context: context,
@@ -85,7 +87,11 @@ class _PatientListScreenState extends ConsumerState<PatientListScreen> {
   Widget build(BuildContext context) {
     final patientsAsync = ref.watch(patientListProvider);
     final checker = ref.watch(permissionCheckerProvider);
-    final online = ref.watch(onlineHospitalSessionProvider).isAuthenticated;
+    final hmsSession = ref.watch(sessionProvider);
+    final online = ref.watch(onlineHospitalSessionProvider).isAuthenticated ||
+        (hmsSession.isAuthenticated &&
+            (hmsSession.user?.isHospitalScopedRemote ?? false) &&
+            ref.watch(backendApiClientProvider).isConfigured);
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(

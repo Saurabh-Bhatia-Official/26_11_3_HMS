@@ -3,8 +3,7 @@ package com.caresync.backend.pharmacy.repository;
 import com.caresync.backend.pharmacy.entity.Medicine;
 import java.time.LocalDate;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -13,7 +12,7 @@ import jakarta.persistence.LockModeType;
 import java.util.List;
 import java.util.Optional;
 
-public interface MedicineRepository extends JpaRepository<Medicine, Long> {
+public interface MedicineRepository extends JpaRepository<Medicine, Long>, JpaSpecificationExecutor<Medicine> {
     interface LowStockProjection {
         Long getMedicineId();
         String getMedicineName();
@@ -43,13 +42,4 @@ public interface MedicineRepository extends JpaRepository<Medicine, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select m from Medicine m where m.id = :id and m.hospitalId = :hospitalId and m.deleted = false")
     Optional<Medicine> findForUpdate(@Param("id") long id, @Param("hospitalId") long hospitalId);
-
-    @Query("select m from Medicine m where m.hospitalId = :hospitalId and m.deleted = false " +
-            "and (:query is null or lower(m.name) like concat('%', lower(:query), '%') " +
-            "or lower(m.genericName) like concat('%', lower(:query), '%')) " +
-            "and (:category is null or lower(m.category) = lower(:category))")
-    Page<Medicine> searchHospitalMedicines(@Param("hospitalId") long hospitalId,
-                                           @Param("query") String query,
-                                           @Param("category") String category,
-                                           Pageable pageable);
 }

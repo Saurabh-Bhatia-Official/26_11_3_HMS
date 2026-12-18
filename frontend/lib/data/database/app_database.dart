@@ -129,7 +129,8 @@ class AppDatabase extends _$AppDatabase {
           if (from < 3) {
             // Add the nullable hospital ownership column without deleting
             // or rewriting existing patient records.
-            final cols = await customSelect('PRAGMA table_info(patients)').get();
+            final cols =
+                await customSelect('PRAGMA table_info(patients)').get();
             if (!cols.any((column) => column.data['name'] == 'hospital_id')) {
               await customStatement(
                 'ALTER TABLE patients ADD COLUMN hospital_id INTEGER',
@@ -506,8 +507,7 @@ class AppDatabase extends _$AppDatabase {
 
     // 1. Read persisted users from app_users (includes seeded demo & provisioned users)
     try {
-      final dbRows =
-          await hmsDao.getAllUsers(hospitalId: effectiveHospitalId);
+      final dbRows = await hmsDao.getAllUsers(hospitalId: effectiveHospitalId);
       for (final row in dbRows) {
         final uname = (row['username'] as String? ?? '').trim();
         if (uname.isEmpty) continue;
@@ -522,7 +522,8 @@ class AppDatabase extends _$AppDatabase {
           passwordHash:
               (row['passwordHash'] ?? row['password_hash'] ?? '') as String,
           hospitalId: (row['hospitalId'] ?? row['hospital_id']) as int?,
-          hospitalName: (row['hospitalName'] ?? row['hospital_name']) as String?,
+          hospitalName:
+              (row['hospitalName'] ?? row['hospital_name']) as String?,
           isDeleted: (row['is_deleted'] as int? ?? 0) == 1,
         ));
       }
@@ -589,7 +590,8 @@ class AppDatabase extends _$AppDatabase {
         hospitalId: effectiveHospitalId,
       );
       if (user != null) {
-        final targetHospId = (user['hospitalId'] ?? user['hospital_id']) as int?;
+        final targetHospId =
+            (user['hospitalId'] ?? user['hospital_id']) as int?;
         if (targetHospId == effectiveHospitalId) {
           await hmsDao.deleteUser(
             user['id'] as int,
@@ -830,8 +832,7 @@ final allUsersProvider = FutureProvider<List<UserAuthRecord>>((ref) async {
   final guard = TenantLiveGuard(ref, tenant.hospitalKey);
   final users = await db.getAllUsers(hospitalId: localHospitalId);
   guard.assertStillActive('Discarded stale user list after hospital switch.');
-  final isSuper =
-      session.user?.role.toLowerCase().contains('super') ?? false;
+  final isSuper = session.user?.role.toLowerCase().contains('super') ?? false;
   if (isSuper) return users;
   return users.where((u) => u.hospitalId == localHospitalId).toList();
 });

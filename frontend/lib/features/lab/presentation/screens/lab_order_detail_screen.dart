@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
@@ -10,6 +11,7 @@ import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/lab_models.dart';
+import 'package:hospital_management/data/remote/hms_sync_service.dart';
 
 const _finalLabReportStatuses = {
   'completed',
@@ -136,6 +138,11 @@ class _LabOrderDetailScreenState extends ConsumerState<LabOrderDetailScreen> {
         hospitalKey: hospitalKey,
       );
       if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+      if ((ref.read(sessionProvider).user?.isHospitalScopedRemote ?? false) &&
+          !hospitalKey.startsWith('local_id:')) {
+        await ref.read(hmsSyncServiceProvider).syncPending();
+        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+      }
 
       _initParameters(params, notes: notesText);
       ref.invalidate(labOrdersListProvider);

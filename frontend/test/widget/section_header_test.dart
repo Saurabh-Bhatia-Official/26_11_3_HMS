@@ -62,5 +62,42 @@ void main() {
       expect(find.text('Revenue ($currency)'), findsOneWidget);
       expect(find.text('View All'), findsOneWidget);
     });
+
+    testWidgets('ellipsizes long titles cleanly inside narrow bounded cards without RenderFlex overflow', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 340,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Flexible(
+                        child: SectionHeader(
+                          title: 'Low Stock Alerts (Reorder Level Reached)',
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () {},
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('Add Batch'),
+                      ),
+                    ],
+                  ),
+                  const SectionHeader(
+                    title: 'Near Expiry Batches (FEFO Dispense Priority)',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(tester.takeException(), isNull);
+    });
   });
 }

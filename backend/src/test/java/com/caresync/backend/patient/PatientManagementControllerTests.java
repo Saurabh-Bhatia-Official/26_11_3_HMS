@@ -447,8 +447,9 @@ class PatientManagementControllerTests {
     }
 
     private String loginCentral(String username, String password) throws Exception {
-        String body = "{\"username\":\"" + username + "\",\"password\":\"" + password + "\"}";
-        String json = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(body))
+        String body = "{\"username\":\"" + username + "\",\"password\":\"" + password
+                + "\",\"loginType\":\"SUPER_ADMIN\"}";
+        String json = mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         return mapper.readTree(json).path("accessToken").asText();
     }

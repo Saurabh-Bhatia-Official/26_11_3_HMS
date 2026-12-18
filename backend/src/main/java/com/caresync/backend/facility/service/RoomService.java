@@ -38,6 +38,7 @@ public class RoomService {
         validateHospitalId(hospitalId);
 
         Ward ward = findWard(hospitalId, request.wardId());
+        requireActiveWard(ward);
 
         String roomNumber = normalizeRoomNumber(request.roomNumber());
 
@@ -93,6 +94,7 @@ public class RoomService {
         Room room = findRoom(hospitalId, roomId);
 
         Ward ward = findWard(hospitalId, request.wardId());
+        requireActiveWard(ward);
 
         String roomNumber = normalizeRoomNumber(request.roomNumber());
 
@@ -173,6 +175,16 @@ public class RoomService {
         if (hospitalId == null) throw new org.springframework.web.server.ResponseStatusException(
                 org.springframework.http.HttpStatus.FORBIDDEN, "Active Hospital membership required");
         tenantAccess.requireAdministrator(hospitalId);
+    }
+
+
+    private void requireActiveWard(Ward ward) {
+        if (!ward.isActive()) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "Rooms can only be created or assigned to an active ward"
+            );
+        }
     }
 
     private String normalizeRoomNumber(String roomNumber) {

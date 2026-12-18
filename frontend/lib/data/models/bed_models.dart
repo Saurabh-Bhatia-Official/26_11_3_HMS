@@ -14,12 +14,13 @@ class BedModel {
       status: map['status'] as String? ?? 'available',
       patientName: map['patient_name'] as String?,
       uhid: map['uhid'] as String?,
-      roomId: map['room_id'] as int? ?? 0,
-      wardId: map['ward_id'] as int? ?? 0,
+      roomId: (map['room_id'] as num?)?.toInt() ?? 0,
+      wardId: (map['ward_id'] as num?)?.toInt() ?? 0,
       roomNo: map['room_no'] as String? ?? '',
-      floor: map['floor'] as int? ?? 0,
+      floor: (map['floor'] as num?)?.toInt() ?? int.tryParse(map['floor']?.toString() ?? '') ?? 0,
       createdAt: map['created_at'] as String? ?? '',
       updatedAt: map['updated_at'] as String? ?? '',
+      serverId: (map['server_id'] as num?)?.toInt(),
     );
   }
 
@@ -40,6 +41,7 @@ class BedModel {
     this.floor = 0,
     this.createdAt = '',
     this.updatedAt = '',
+    this.serverId,
   });
 
   String get tariffFormatted => tariffPaise > 0
@@ -64,9 +66,13 @@ class BedModel {
   final int floor;
   final String createdAt;
   final String updatedAt;
+  final int? serverId;
+
+  int get effectiveServerId => serverId ?? id;
 
   Map<String, dynamic> toMap() => {
         if (id > 0) 'id': id,
+        if (serverId != null) 'server_id': serverId,
         'bed_no': bedNo,
         'ward': ward,
         'bed_type': type,
@@ -99,6 +105,7 @@ class BedModel {
     int? floor,
     String? createdAt,
     String? updatedAt,
+    int? serverId,
     bool clearPatient = false,
   }) {
     return BedModel(
@@ -116,6 +123,7 @@ class BedModel {
       floor: floor ?? this.floor,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      serverId: serverId ?? this.serverId,
     );
   }
 
@@ -141,6 +149,7 @@ class WardModel {
     required this.id,
     required this.uuid,
     required this.name,
+    this.wardCode = '',
     this.description = '',
     this.isActive = true,
     this.totalBeds = 0,
@@ -154,14 +163,17 @@ class WardModel {
       id: map['id'] as int? ?? 0,
       uuid: map['uuid'] as String? ?? '',
       name: map['name'] as String? ?? '',
+      wardCode: (map['wardCode'] ?? map['ward_code']) as String? ?? '',
       description: map['description'] as String? ?? '',
-      isActive: (map['is_active'] is int)
-          ? (map['is_active'] as int) == 1
-          : (map['is_active'] as bool? ?? true),
+      isActive: map['active'] is bool
+          ? map['active'] as bool
+          : (map['is_active'] is int)
+              ? (map['is_active'] as int) == 1
+              : (map['is_active'] as bool? ?? true),
       totalBeds: map['total_beds'] as int? ?? 0,
       occupiedBeds: map['occupied_beds'] as int? ?? 0,
-      createdAt: map['created_at'] as String? ?? '',
-      updatedAt: map['updated_at'] as String? ?? '',
+      createdAt: (map['createdAt'] ?? map['created_at']) as String? ?? '',
+      updatedAt: (map['updatedAt'] ?? map['updated_at']) as String? ?? '',
     );
   }
 
@@ -170,6 +182,7 @@ class WardModel {
   final int id;
   final String uuid;
   final String name;
+  final String wardCode;
   final String description;
   final bool isActive;
   final int totalBeds;
@@ -185,6 +198,7 @@ class WardModel {
         if (id > 0) 'id': id,
         'uuid': uuid,
         'name': name,
+        'wardCode': wardCode,
         'description': description,
         'is_active': isActive ? 1 : 0,
         'total_beds': totalBeds,
@@ -199,6 +213,7 @@ class WardModel {
     int? id,
     String? uuid,
     String? name,
+    String? wardCode,
     String? description,
     bool? isActive,
     int? totalBeds,
@@ -210,6 +225,7 @@ class WardModel {
       id: id ?? this.id,
       uuid: uuid ?? this.uuid,
       name: name ?? this.name,
+      wardCode: wardCode ?? this.wardCode,
       description: description ?? this.description,
       isActive: isActive ?? this.isActive,
       totalBeds: totalBeds ?? this.totalBeds,

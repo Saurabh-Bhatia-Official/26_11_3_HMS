@@ -85,9 +85,12 @@ class PatientsDao extends DatabaseAccessor<AppDatabase>
         .getSingleOrNull();
   }
 
-  Future<PatientRow?> findPatientByUhid(String uhid, {String? hospitalKey}) {
+  Future<PatientRow?> findPatientByUhid(
+    String uhid, {
+    String? hospitalKey,
+  }) async {
     final key = _requireHospitalKey(hospitalKey);
-    return (select(patients)
+    final direct = await (select(patients)
           ..where(
             (t) =>
                 t.uhid.equals(uhid) &
@@ -95,6 +98,16 @@ class PatientsDao extends DatabaseAccessor<AppDatabase>
                 t.isDeleted.equals(false),
           ))
         .getSingleOrNull();
+    if (direct != null) return direct;
+    final stateRows = await customSelect(
+      'SELECT patient_uuid FROM patient_sync_states '
+      'WHERE canonical_uhid = ? AND hospital_key = ? LIMIT 1',
+      variables: [Variable<String>(uhid), Variable<String>(key)],
+    ).get();
+    if (stateRows.isEmpty) return null;
+    final uuid = stateRows.first.read<String?>('patient_uuid');
+    if (uuid == null || uuid.isEmpty) return null;
+    return findPatientByUuid(uuid, hospitalKey: key);
   }
 
   Future<PatientRow?> findPatientByUuid(String uuid, {String? hospitalKey}) {

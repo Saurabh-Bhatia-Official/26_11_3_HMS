@@ -86,6 +86,18 @@ class PatientSyncDao extends DatabaseAccessor<AppDatabase> {
     );
   }
 
+  /// Returns the backend patient ID acknowledged for this local patient UUID.
+  /// Billing APIs require the server ID; a local SQLite row ID is not interchangeable.
+  Future<int?> serverPatientId(String uuid, {String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final row = await customSelect(
+      'SELECT server_patient_id FROM patient_sync_states '
+      'WHERE patient_uuid = ? AND hospital_key = ?',
+      variables: [Variable<String>(uuid), Variable<String>(key)],
+    ).getSingleOrNull();
+    return row?.read<int?>('server_patient_id');
+  }
+
   Future<int?> serverVersion(String uuid, {String? hospitalKey}) async {
     final key = _requireHospitalKey(hospitalKey);
     final row = await customSelect(
@@ -182,6 +194,30 @@ class PatientSyncDao extends DatabaseAccessor<AppDatabase> {
     final row = await customSelect(
       "SELECT COUNT(*) AS row_count FROM patient_sync_outbox "
       "WHERE hospital_key = ? AND state != 'QUARANTINED'",
+      variables: [Variable<String>(key)],
+    ).getSingle();
+    return row.read<int>('row_count');
+  }
+
+  /// Number of patient mutations waiting to be sent for this hospital.
+  Future<int> countPendingOutbox({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final row = await customSelect(
+      "SELECT COUNT(*) AS row_count FROM patient_sync_outbox "
+      "WHERE hospital_key = ? AND state = 'PENDING'",
+      variables: [Variable<String>(key)],
+    ).getSingle();
+    return row.read<int>('row_count');
+  }
+
+  /// Counts every retained non-pending operation as an issue. This includes
+  /// authorization blocks, conflicts, and quarantined rows, so the UI cannot
+  /// report a clean sync while an operation still needs attention.
+  Future<int> countFailedOutbox({String? hospitalKey}) async {
+    final key = _requireHospitalKey(hospitalKey);
+    final row = await customSelect(
+      "SELECT COUNT(*) AS row_count FROM patient_sync_outbox "
+      "WHERE hospital_key = ? AND state <> 'PENDING'",
       variables: [Variable<String>(key)],
     ).getSingle();
     return row.read<int>('row_count');

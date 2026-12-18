@@ -2,14 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
+import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
+import 'package:hospital_management/core/providers/hms_providers.dart';
+import 'package:hospital_management/core/providers/hospital_name_provider.dart';
+import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/data/database/app_database.dart';
-import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
-import 'package:hospital_management/core/providers/hospital_name_provider.dart';
-import 'package:hospital_management/core/providers/hms_providers.dart';
-import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
-import 'package:hospital_management/features/patients/patients_provider.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
+import 'package:hospital_management/data/remote/hms_remote_repository.dart';
+import 'package:uuid/uuid.dart';
 
 class PosCartItem {
   PosCartItem({
@@ -233,12 +236,87 @@ class _DispenseScreenState extends ConsumerState<DispenseScreen> {
     setState(() => _isProcessing = true);
     final db = ref.read(appDatabaseProvider);
     final now = DateTime.now();
-    final invNo = 'PINV-${now.millisecondsSinceEpoch % 1000000}';
+    var invNo = 'PINV-${now.millisecondsSinceEpoch % 1000000}';
     final totalPaise = (_grandTotal * 100).round();
     final subtotalPaise = (_subtotal * 100).round();
     final taxPaise = (_taxAmount * 100).round();
 
+    final isRemote = ref.read(backendApiClientProvider).isConfigured &&
+        (ref.read(sessionProvider).user?.isHospitalScopedRemote ?? false) &&
+        !hospitalKey.startsWith('local_id:');
+
     try {
+      final matchedPatient = !_isWalkIn && _customerUhid.isNotEmpty
+          ? await db.patientsDao
+              .findPatientByUhid(_customerUhid, hospitalKey: hospitalKey)
+          : null;
+      final serverPatientId = matchedPatient != null
+          ? await db.patientSyncDao
+              .serverPatientId(matchedPatient.uuid, hospitalKey: hospitalKey)
+          : null;
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+
+      var dispensedRemotely = false;
+      if (isRemote && serverPatientId != null && serverPatientId > 0) {
+        try {
+          final repo = ref.read(hmsRemoteRepositoryProvider);
+          final dispenseKey = const Uuid().v4();
+          await repo.dispense(
+            {
+              'patientId': serverPatientId,
+              'counterSale': _isWalkIn,
+              'idempotencyKey': dispenseKey,
+              'items': _cart
+                  .map((item) => {
+                        'medicineId': item.medicineId,
+                        'quantity': item.quantity,
+                      })
+                  .toList(),
+            },
+            idempotencyKey: dispenseKey,
+          );
+          if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+          final invoiceUuid = const Uuid().v4();
+          final remoteInv = await repo.createInvoice({
+            'uuid': invoiceUuid,
+            'patientId': serverPatientId,
+            'patientName': _customerName,
+            'uhid': _customerUhid,
+            'invoiceType': 'pharmacy',
+            'discountPaise': (_discountAmount * 100).round(),
+            'items': _cart
+                .map((item) => {
+                      'itemType': 'medicine',
+                      'itemId': item.medicineId,
+                      'description':
+                          '${item.medicineName} (${item.quantity} ${item.unit})',
+                      'qty': item.quantity,
+                      'unitPricePaise': (item.unitPrice * 100).round(),
+                      'discountPaise': 0,
+                      'taxRatePct': _taxRatePct,
+                    })
+                .toList(),
+          });
+          if (totalPaise > 0) {
+            final payModeNormalized = _paymentMode.toLowerCase().contains('upi')
+                ? 'UPI'
+                : _paymentMode.toLowerCase().contains('card')
+                    ? 'Card'
+                    : 'Cash';
+            await repo.addInvoicePayment(
+              remoteInv.effectiveServerId,
+              paymentMode: payModeNormalized,
+              amountPaise: remoteInv.totalPaise,
+              idempotencyKey: const Uuid().v4(),
+            );
+          }
+          invNo = remoteInv.invoiceNo;
+          dispensedRemotely = true;
+        } on BackendConnectionException {
+          dispensedRemotely = false;
+        }
+      }
+
       // 1. Deduct stock for each medicine in SQLite
       for (final item in _cart) {
         if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
@@ -254,6 +332,9 @@ class _DispenseScreenState extends ConsumerState<DispenseScreen> {
       // 2. Insert Invoice record in SQLite
       final invoice = InvoiceModel(
         id: 0,
+        uuid: const Uuid().v4(),
+        patientUuid: matchedPatient?.uuid ?? '',
+        patientId: serverPatientId ?? matchedPatient?.id ?? 0,
         invoiceNo: invNo,
         patientName: _customerName,
         uhid: _customerUhid,
@@ -278,7 +359,13 @@ class _DispenseScreenState extends ConsumerState<DispenseScreen> {
             .toList(),
       );
 
-      await db.hmsDao.insertInvoice(invoice, hospitalKey: hospitalKey);
+      await db.hmsDao.insertInvoice(
+        invoice,
+        hospitalKey: hospitalKey,
+        enqueueSync: !dispensedRemotely &&
+            isRemote &&
+            matchedPatient != null,
+      );
       if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
 
       // 3. Invalidate reactive providers

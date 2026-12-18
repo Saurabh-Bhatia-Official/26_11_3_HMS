@@ -12,6 +12,20 @@ import 'package:http/testing.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test(
+      'new offline password hashes use PBKDF2 and legacy hashes remain readable',
+      () {
+    const password = 'StrongOfflinePassword9!';
+    final modernHash = createPasswordHash(password);
+    expect(modernHash, startsWith('pbkdf2-sha256\$'));
+    expect(verifyPassword(password, modernHash), isTrue);
+    expect(verifyPassword('incorrect-password', modernHash), isFalse);
+    expect(verifyPassword(password, 'pbkdf2-sha256\$1\$bad\$bad'), isFalse);
+
+    final legacyHash = hashPassword(password, 'legacy-salt');
+    expect(verifyPassword(password, legacyHash), isTrue);
+  });
+
   late AppDatabase db;
   late SessionNotifier sessionNotifier;
 
@@ -66,7 +80,8 @@ void main() {
         () async {
       final error =
           await sessionNotifier.login('unknown_user', 'SomePassword123');
-      expect(error, equals('Invalid username or password for the selected hospital.'));
+      expect(error,
+          equals('Invalid username or password for the selected hospital.'));
       expect(sessionNotifier.state.isAuthenticated, isFalse);
     });
 
@@ -244,10 +259,19 @@ void main() {
         () async {
       FlutterSecureStorage.setMockInitialValues({});
       final mockClient = MockClient((request) async {
-        if (request.url.path == '/api/auth/login') {
+        if (request.url.path == '/api/auth/login' ||
+            request.url.path == '/api/auth/hospital-id-login') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final loginType = body['loginType']?.toString();
           if (body['username'] == 'platform_super' &&
               body['password'] == 'StrongSuperPass12!') {
+            if (request.url.path == '/api/auth/hospital-id-login' &&
+                loginType != 'SUPER_ADMIN') {
+              return http.Response(
+                '{"error":"Use Platform Super Admin login"}',
+                403,
+              );
+            }
             return http.Response(
               jsonEncode({
                 'accessToken': 'access-sa',
@@ -267,6 +291,20 @@ void main() {
           }
           if (body['username'] == 'hosp_super' &&
               body['password'] == 'HospitalPass12!') {
+            if (request.url.path == '/api/auth/hospital-id-login' &&
+                loginType == 'SUPER_ADMIN') {
+              return http.Response(
+                '{"error":"Platform Super Admin credentials are required."}',
+                403,
+              );
+            }
+            if (request.url.path == '/api/auth/hospital-id-login' &&
+                body['hospitalId'] != '123456789012') {
+              return http.Response(
+                '{"error":"Invalid hospital ID, username, or password"}',
+                401,
+              );
+            }
             return http.Response(
               jsonEncode({
                 'accessToken': 'access-hsa',
@@ -284,8 +322,7 @@ void main() {
               200,
             );
           }
-          return http.Response(
-              '{"error":"Invalid username or password"}', 401);
+          return http.Response('{"error":"Invalid username or password"}', 401);
         }
         if (request.url.path == '/api/v1/hospitals/me') {
           return http.Response(
@@ -323,9 +360,11 @@ void main() {
       remoteSession.logout();
 
       // Hospital Super Admin
-      final hsaErr = await remoteSession.login(
-        'hosp_super',
-        'HospitalPass12!',
+      final hsaErr = await remoteSession.loginWithHospitalId(
+        hospitalId: '123456789012',
+        username: 'hosp_super',
+        password: 'HospitalPass12!',
+        loginType: 'USER',
       );
       expect(hsaErr, isNull);
       expect(remoteSession.state.isAuthenticated, isTrue);
@@ -335,12 +374,20 @@ void main() {
       expect(remoteSession.state.user?.hospitalName,
           equals('City General Hospital'));
       remoteSession.logout();
+
+      final hsaPlatformErr = await remoteSession.loginWithHospitalId(
+        username: 'hosp_super',
+        password: 'HospitalPass12!',
+        loginType: 'SUPER_ADMIN',
+      );
+      expect(hsaPlatformErr, 'Platform Super Admin credentials are required.');
+      expect(remoteSession.state.isAuthenticated, isFalse);
     });
 
     test('16. Session unlock works for accounts persisted in app_users',
         () async {
-      final loginErr = await sessionNotifier.login('superadmin', 'superadmin@1234',
-          selectedHospitalId: 1);
+      final loginErr = await sessionNotifier
+          .login('superadmin', 'superadmin@1234', selectedHospitalId: 1);
       expect(loginErr, isNull);
       sessionNotifier.lock();
       expect(sessionNotifier.state.isLocked, isTrue);

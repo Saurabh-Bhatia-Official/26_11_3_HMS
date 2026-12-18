@@ -28,4 +28,8 @@ public interface HospitalRegistrationRepository extends JpaRepository<HospitalRe
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from HospitalRegistration r join fetch r.hospital where r.id = :id")
     Optional<HospitalRegistration> findByIdForUpdate(@Param("id") UUID id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from HospitalRegistration r join fetch r.hospital where r.hospital.id = :hospitalUuid")
+    Optional<HospitalRegistration> findByHospitalIdForUpdate(@Param("hospitalUuid") UUID hospitalUuid);
 }

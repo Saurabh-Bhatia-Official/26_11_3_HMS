@@ -25,6 +25,9 @@ class InvoiceModel {
     this.notes = '',
     this.createdAt = '',
     this.updatedAt = '',
+    this.serverId,
+    this.uuid = '',
+    this.patientUuid = '',
   });
 
   factory InvoiceModel.fromMap(Map<String, dynamic> map) {
@@ -40,28 +43,31 @@ class InvoiceModel {
     }
 
     return InvoiceModel(
-      id: map['id'] as int? ?? 0,
+      id: (map['id'] as num?)?.toInt() ?? 0,
       invoiceNo: map['invoice_no'] as String? ?? '',
       patientName: map['patient_name'] as String? ?? '',
       uhid: map['uhid'] as String? ?? '',
       billType: map['bill_type'] as String? ?? '',
-      subtotalPaise: map['subtotal_paise'] as int? ?? 0,
-      taxPaise: map['tax_paise'] as int? ?? 0,
-      totalPaise: map['total_paise'] as int? ?? 0,
-      paidPaise: map['paid_paise'] as int? ?? 0,
-      duePaise: map['due_paise'] as int? ?? 0,
+      subtotalPaise: (map['subtotal_paise'] as num?)?.toInt() ?? 0,
+      taxPaise: (map['tax_paise'] as num?)?.toInt() ?? 0,
+      totalPaise: (map['total_paise'] as num?)?.toInt() ?? 0,
+      paidPaise: (map['paid_paise'] as num?)?.toInt() ?? 0,
+      duePaise: (map['due_paise'] as num?)?.toInt() ?? 0,
       paymentMode: map['payment_mode'] as String? ?? 'Cash',
       status: map['status'] as String? ?? 'Paid',
       dateTime: (map['date_time'] ?? map['created_at']) as String? ?? '',
       items: parsedItems,
-      patientId: map['patient_id'] as int? ?? 0,
-      visitId: map['visit_id'] as int? ?? 0,
-      admissionId: map['admission_id'] as int? ?? 0,
-      discountPaise: map['discount_paise'] as int? ?? 0,
+      patientId: (map['patient_id'] as num?)?.toInt() ?? 0,
+      visitId: (map['visit_id'] as num?)?.toInt() ?? 0,
+      admissionId: (map['admission_id'] as num?)?.toInt() ?? 0,
+      discountPaise: (map['discount_paise'] as num?)?.toInt() ?? 0,
       discountReason: map['discount_reason'] as String? ?? '',
       notes: map['notes'] as String? ?? '',
       createdAt: map['created_at'] as String? ?? '',
       updatedAt: map['updated_at'] as String? ?? '',
+      serverId: (map['server_id'] as num?)?.toInt(),
+      uuid: map['uuid'] as String? ?? '',
+      patientUuid: map['patient_uuid'] as String? ?? '',
     );
   }
 
@@ -89,6 +95,11 @@ class InvoiceModel {
   final String notes;
   final String createdAt;
   final String updatedAt;
+  final int? serverId;
+  final String uuid;
+  final String patientUuid;
+
+  int get effectiveServerId => serverId ?? id;
 
   String get subtotalFormatted =>
       '₹${(subtotalPaise / 100).toStringAsFixed(2)}';
@@ -127,6 +138,9 @@ class InvoiceModel {
         'notes': notes,
         'created_at': createdAt,
         'updated_at': updatedAt,
+        if (serverId != null) 'server_id': serverId,
+        if (uuid.isNotEmpty) 'uuid': uuid,
+        if (patientUuid.isNotEmpty) 'patient_uuid': patientUuid,
       };
 
   String toJson() => jsonEncode(toMap());
@@ -154,6 +168,9 @@ class InvoiceModel {
     String? notes,
     String? createdAt,
     String? updatedAt,
+    int? serverId,
+    String? uuid,
+    String? patientUuid,
   }) {
     return InvoiceModel(
       id: id ?? this.id,
@@ -178,6 +195,9 @@ class InvoiceModel {
       notes: notes ?? this.notes,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      serverId: serverId ?? this.serverId,
+      uuid: uuid ?? this.uuid,
+      patientUuid: patientUuid ?? this.patientUuid,
     );
   }
 

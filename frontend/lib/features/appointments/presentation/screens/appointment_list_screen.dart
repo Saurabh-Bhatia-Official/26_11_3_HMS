@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
-import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/core/providers/tenant_context_provider.dart';
@@ -56,8 +55,8 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
   }
 
   Future<void> _updateStatus(AppointmentModel item, String newStatus) async {
-    final hospitalKey =
-        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final hospitalKey = TenantScope.requireScopedHospitalKey(
+        ref.read(activeHospitalKeyProvider));
     final guard = TenantRequestGuard(hospitalKey);
     final db = ref.read(appDatabaseProvider);
     await db.hmsDao
@@ -78,8 +77,8 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
   }
 
   void _confirmDeleteAppointment(AppointmentModel item) {
-    final hospitalKey =
-        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final hospitalKey = TenantScope.requireScopedHospitalKey(
+        ref.read(activeHospitalKeyProvider));
     final guard = TenantRequestGuard(hospitalKey);
     showDialog(
       context: context,
@@ -106,6 +105,14 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
               );
               if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
                 return;
+              }
+              if ((ref.read(sessionProvider).user?.isHospitalScopedRemote ??
+                      false) &&
+                  !hospitalKey.startsWith('local_id:')) {
+                await ref.read(hmsSyncServiceProvider).syncPending();
+                if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                  return;
+                }
               }
               ref.invalidate(appointmentsListProvider);
               ref.invalidate(dashboardStatsProvider);
@@ -244,8 +251,8 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
     }
 
     final isResuming = status == 'in consultation';
-    final hospitalKey =
-        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final hospitalKey = TenantScope.requireScopedHospitalKey(
+        ref.read(activeHospitalKeyProvider));
     final guard = TenantRequestGuard(hospitalKey);
     try {
       final db = ref.read(appDatabaseProvider);
@@ -269,7 +276,9 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
         }
         final api = ref.read(backendApiClientProvider);
         final doctorPage = await api.get('/api/v1/doctors', query: {
-          'active': 'true', 'page': '0', 'size': '100',
+          'active': 'true',
+          'page': '0',
+          'size': '100',
         });
         if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
           throw const TenantContextException(
@@ -282,10 +291,19 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
                 if (!TenantScope.snapshotMatchesHospitalKey(map, hospitalKey)) {
                   return false;
                 }
-                return map['displayName']?.toString().trim().toLowerCase() ==
-                        item.doctorName.trim().toLowerCase() &&
-                    map['departmentName']?.toString().trim().toLowerCase() ==
-                        item.department.trim().toLowerCase();
+                final nameMatches = map['displayName']?.toString().trim().toLowerCase() ==
+                    item.doctorName.trim().toLowerCase();
+                if (!nameMatches) return false;
+                final expectedDept = item.department.trim().toLowerCase();
+                if (expectedDept.isEmpty) return true;
+                final backendDept =
+                    (map['departmentName']?.toString().trim().isNotEmpty == true
+                            ? map['departmentName']
+                            : map['specialization'])
+                        ?.toString()
+                        .trim()
+                        .toLowerCase();
+                return backendDept == expectedDept;
               }).toList()
             : <Map>[];
         if (doctorMatches.length != 1) {
@@ -298,7 +316,8 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
         final appointments = await api.get('/api/v1/appointments', query: {
           'patientUuid': patient.uuid,
           'doctorUuid': doctor['id'].toString(),
-          'page': '0', 'size': '100',
+          'page': '0',
+          'size': '100',
         });
         if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
           throw const TenantContextException(
@@ -341,9 +360,11 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
             'uuid': visit.uuid,
             if (appointmentUuid == null) 'patientUuid': patient.uuid,
             if (appointmentUuid == null) 'doctorUuid': doctor['id'],
-            if (appointmentUuid == null) 'departmentUuid': doctor['departmentId'],
+            if (appointmentUuid == null)
+              'departmentUuid': doctor['departmentId'],
             if (appointmentUuid != null) 'appointmentUuid': appointmentUuid,
-            'visitDate': (visitDay ?? DateTime.now()).toIso8601String().substring(0, 10),
+            'visitDate':
+                (visitDay ?? DateTime.now()).toIso8601String().substring(0, 10),
             'localVisitId': visitId,
           }),
           hospitalKey: hospitalKey,
@@ -624,7 +645,10 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
                               ),
                             ),
                           ),
-                          title: Row(
+                          title: Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(
                                 item.patientName,
@@ -632,7 +656,6 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                              const Gap(8),
                               Text(
                                 item.uhid,
                                 style: TextStyle(
@@ -640,30 +663,40 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
                                   color: colorScheme.onSurfaceVariant,
                                 ),
                               ),
-                              const Gap(12),
                               StatusChip(label: item.status),
                             ],
                           ),
                           subtitle: Padding(
                             padding: const EdgeInsets.only(top: 4),
-                            child: Row(
+                            child: Wrap(
+                              spacing: 12,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                const Icon(
-                                  Icons.access_time,
-                                  size: 14,
-                                  color: Colors.grey,
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.access_time,
+                                      size: 14,
+                                      color: Colors.grey,
+                                    ),
+                                    const Gap(4),
+                                    Text(item.timeSlot),
+                                  ],
                                 ),
-                                const Gap(4),
-                                Text(item.timeSlot),
-                                const Gap(16),
-                                const Icon(
-                                  Icons.person_pin,
-                                  size: 14,
-                                  color: Colors.grey,
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.person_pin,
+                                      size: 14,
+                                      color: Colors.grey,
+                                    ),
+                                    const Gap(4),
+                                    Text(_doctorLabel(item)),
+                                  ],
                                 ),
-                                const Gap(4),
-                                Text(_doctorLabel(item)),
-                                const Gap(16),
                                 Text('Type: ${item.visitType}'),
                               ],
                             ),

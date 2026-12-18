@@ -1,7 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hospital_management/core/auth/online_hospital_session.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/data/database/app_database.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
 import 'package:hospital_management/data/remote/patient_api_client.dart';
 import 'package:hospital_management/data/repositories/patient_repository_impl.dart';
 import 'package:hospital_management/data/sync/patient_sync_coordinator.dart';
@@ -26,24 +28,49 @@ final patientRepositoryProvider = Provider<PatientRepository>((ref) {
 });
 
 final patientSyncCoordinatorProvider = Provider<PatientSyncCoordinator>((ref) {
+  var latestSession = ref.read(sessionProvider);
+  ref.listen<SessionState>(sessionProvider, (_, next) {
+    latestSession = next;
+  });
+  ref.onDispose(() {
+    latestSession = SessionState.initial;
+  });
   return PatientSyncCoordinator(
     ref.watch(appDatabaseProvider),
     ref.read(patientApiClientProvider),
     ref.read(onlineHospitalSessionProvider.notifier),
+    sessionReader: () => latestSession,
+    backendApi: ref.watch(backendApiClientProvider),
   );
 });
 
-Future<void> _syncIfOnline(Ref ref) async {
-  if (!ref.read(onlineHospitalSessionProvider).isAuthenticated) return;
-  try {
-    final result = await ref.read(patientSyncCoordinatorProvider).synchronize();
-    if (result.blocked) {
-      throw PatientSyncBlockedException(
-          result.error ?? 'Hospital authorization is required.');
-    }
-  } catch (_) {
-    rethrow;
+bool _hasRemotePatientSyncSession(Ref ref) {
+  if (ref.read(onlineHospitalSessionProvider).isAuthenticated) {
+    return true;
   }
+  final session = ref.read(sessionProvider);
+  final user = session.user;
+  return session.isAuthenticated &&
+      (user?.isHospitalScopedRemote ?? false) &&
+      ref.read(backendApiClientProvider).isConfigured;
+}
+
+/// Last patient-sync notice for the patient mutation UI. A failed remote sync
+/// must be visible without making a successful local save look like a failure.
+final patientSyncNoticeProvider = StateProvider<String?>((ref) => null);
+
+Future<PatientSyncResult?> _syncIfOnline(Ref ref) async {
+  if (!_hasRemotePatientSyncSession(ref)) {
+    ref.read(patientSyncNoticeProvider.notifier).state = null;
+    return null;
+  }
+
+  // A patient is committed to the local database before network sync begins.
+  // Keep the remote outcome visible without turning a recoverable network
+  // failure into a failed registration (which can cause duplicate re-entry).
+  final result = await ref.read(patientSyncCoordinatorProvider).synchronize();
+  ref.read(patientSyncNoticeProvider.notifier).state = result.error;
+  return result;
 }
 
 // ── Search / list providers ────────────────────────────────────────────────
@@ -68,12 +95,23 @@ final patientListProvider =
   }
   final guard = TenantLiveGuard(ref, hospitalKey);
 
-  final online = ref.watch(onlineHospitalSessionProvider).isAuthenticated;
+  final onlineSession = ref.watch(onlineHospitalSessionProvider);
+  final hmsSession = ref.watch(sessionProvider);
+  final backendConfigured = ref.watch(backendApiClientProvider).isConfigured;
+  final online = onlineSession.isAuthenticated ||
+      (hmsSession.isAuthenticated &&
+          (hmsSession.user?.isHospitalScopedRemote ?? false) &&
+          backendConfigured);
   if (online) {
     try {
-      await ref.read(patientSyncCoordinatorProvider).synchronize();
-    } catch (_) {
-      // A server outage does not block the local offline-first patient list.
+      final syncResult =
+          await ref.read(patientSyncCoordinatorProvider).synchronize();
+      ref.read(patientSyncNoticeProvider.notifier).state = syncResult.error;
+    } catch (error) {
+      // A server outage does not block the local offline-first patient list,
+      // but keep the retry outcome available to patient screens.
+      ref.read(patientSyncNoticeProvider.notifier).state =
+          'Patient data remains saved locally. Retry failed: $error';
     }
     guard.assertStillActive(
       'Discarded stale patient list sync after hospital switch.',
@@ -151,10 +189,17 @@ class PatientMutationNotifier extends AsyncNotifier<void> {
       }
       ref.invalidate(patientListProvider);
       await _syncIfOnline(ref);
-      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
-        state = const AsyncData(null);
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        throw const TenantContextException(
+          'Active hospital changed during patient synchronization.',
+        );
       }
-      return created;
+      final syncState = await ref
+          .read(appDatabaseProvider)
+          .patientSyncDao
+          .syncState(created.uuid, hospitalKey: guard.capturedHospitalKey!);
+      state = const AsyncData(null);
+      return created.copyWith(syncState: syncState);
     } catch (e, st) {
       if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
         state = AsyncError(e, st);
@@ -181,10 +226,17 @@ class PatientMutationNotifier extends AsyncNotifier<void> {
       ref.invalidate(patientListProvider);
       ref.invalidate(selectedPatientProvider(patient.id));
       await _syncIfOnline(ref);
-      if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
-        state = const AsyncData(null);
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+        throw const TenantContextException(
+          'Active hospital changed during patient synchronization.',
+        );
       }
-      return updated;
+      final syncState = await ref
+          .read(appDatabaseProvider)
+          .patientSyncDao
+          .syncState(updated.uuid, hospitalKey: guard.capturedHospitalKey!);
+      state = const AsyncData(null);
+      return updated.copyWith(syncState: syncState);
     } catch (e, st) {
       if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
         state = AsyncError(e, st);

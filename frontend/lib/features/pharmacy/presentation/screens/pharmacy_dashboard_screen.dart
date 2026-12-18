@@ -9,6 +9,7 @@ import 'package:hospital_management/core/providers/tenant_context_provider.dart'
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
 import 'package:hospital_management/data/remote/hms_remote_repository.dart';
 
 /// Professional Hospital Pharmacy & Medical Stock Inventory Management Screen.
@@ -506,73 +507,159 @@ class _PharmacyDashboardScreenState
                 final supp = supplierCtrl.text.trim().isEmpty
                     ? 'General Supplier'
                     : supplierCtrl.text.trim();
+                final isRemote = ref.read(backendApiClientProvider).isConfigured &&
+                    (ref.read(sessionProvider).user?.isHospitalScopedRemote ??
+                        false) &&
+                    !hospitalKey.startsWith('local_id:');
+                final apiForm = switch (form.trim().toLowerCase()) {
+                  'tablet' || 'capsule' || 'syrup' || 'injection' || 'cream' =>
+                    form.trim().toLowerCase(),
+                  _ => 'other',
+                };
+                final medRequest = {
+                  'name': nameCtrl.text.trim(),
+                  'genericName': genericCtrl.text.trim(),
+                  'form': apiForm,
+                  'strength': strengthCtrl.text.trim(),
+                  'manufacturer': supp,
+                  'category': category,
+                  'unit': unit,
+                  'taxRatePct': 0.0,
+                  'reorderLevel': reorder,
+                  'hsnCode': '',
+                };
 
-                if (existing != null) {
-                  final updated = existing.copyWith(
-                    name: nameCtrl.text.trim(),
-                    genericName: genericCtrl.text.trim(),
-                    category: category,
-                    form: form,
-                    strength: strengthCtrl.text.trim(),
-                    unit: unit,
-                    supplier: supp,
-                    manufacturer: supp,
-                    rackLocation: rackCtrl.text.trim(),
-                    stockQty: stock,
-                    reorderLevel: reorder,
-                    mrpPaise: mrp,
-                  );
-                  await db.hmsDao
-                      .updateMedicine(updated, hospitalKey: hospitalKey);
-                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
-                    return;
-                  }
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                          content:
-                              Text('Updated ${updated.name} in inventory.'),
-                          backgroundColor: Colors.teal.shade800),
+                try {
+                  if (existing != null) {
+                    final updated = existing.copyWith(
+                      name: nameCtrl.text.trim(),
+                      genericName: genericCtrl.text.trim(),
+                      category: category,
+                      form: form,
+                      strength: strengthCtrl.text.trim(),
+                      unit: unit,
+                      supplier: supp,
+                      manufacturer: supp,
+                      rackLocation: rackCtrl.text.trim(),
+                      stockQty: stock,
+                      reorderLevel: reorder,
+                      mrpPaise: mrp,
                     );
+                    if (isRemote && updated.id > 0) {
+                      try {
+                        final remoteMed = await ref
+                            .read(hmsRemoteRepositoryProvider)
+                            .updateMedicine(updated.id, medRequest);
+                        await db.hmsDao.upsertRemoteMedicinesCache(
+                          [remoteMed],
+                          hospitalKey: hospitalKey,
+                        );
+                      } on BackendConnectionException {
+                        await db.hmsDao
+                            .updateMedicine(updated, hospitalKey: hospitalKey);
+                      }
+                    } else {
+                      await db.hmsDao
+                          .updateMedicine(updated, hospitalKey: hospitalKey);
+                    }
+                    if (!guard.isStillActive(
+                        ref.read(activeHospitalKeyProvider))) {
+                      return;
+                    }
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                            content:
+                                Text('Updated ${updated.name} in inventory.'),
+                            backgroundColor: Colors.teal.shade800),
+                      );
+                    }
+                  } else {
+                    final newMed = MedicineModel(
+                      id: 0,
+                      name: nameCtrl.text.trim(),
+                      genericName: genericCtrl.text.trim(),
+                      category: category,
+                      form: form,
+                      strength: strengthCtrl.text.trim(),
+                      unit: unit,
+                      supplier: supp,
+                      manufacturer: supp,
+                      rackLocation: rackCtrl.text.trim(),
+                      stockQty: stock,
+                      reorderLevel: reorder,
+                      mrpPaise: mrp,
+                    );
+                    if (isRemote) {
+                      try {
+                        final remoteMed = await ref
+                            .read(hmsRemoteRepositoryProvider)
+                            .createMedicine(medRequest);
+                        await db.hmsDao.upsertRemoteMedicinesCache(
+                          [remoteMed],
+                          hospitalKey: hospitalKey,
+                        );
+                        if (stock > 0 && batchCtrl.text.trim().isNotEmpty) {
+                          final expDate =
+                              DateTime.tryParse(expCtrl.text.trim());
+                          await ref
+                              .read(hmsRemoteRepositoryProvider)
+                              .receiveStock(
+                                medicineId: remoteMed.id,
+                                batchNo: batchCtrl.text.trim(),
+                                expiryDate: (expDate ??
+                                        DateTime.now()
+                                            .add(const Duration(days: 365)))
+                                    .toIso8601String()
+                                    .substring(0, 10),
+                                quantity: stock,
+                                purchasePricePaise: (mrp * 0.7).round(),
+                                mrpPaise: mrp,
+                              );
+                        }
+                      } on BackendConnectionException {
+                        await db.hmsDao.insertMedicine(
+                          newMed,
+                          batchNo: batchCtrl.text.trim(),
+                          expiryDate: expCtrl.text.trim(),
+                          mrpPaise: mrp,
+                          hospitalKey: hospitalKey,
+                        );
+                      }
+                    } else {
+                      await db.hmsDao.insertMedicine(
+                        newMed,
+                        batchNo: batchCtrl.text.trim(),
+                        expiryDate: expCtrl.text.trim(),
+                        mrpPaise: mrp,
+                        hospitalKey: hospitalKey,
+                      );
+                    }
+                    if (!guard.isStillActive(
+                        ref.read(activeHospitalKeyProvider))) {
+                      return;
+                    }
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                            content:
+                                Text('Saved ${newMed.name} to pharmacy master.'),
+                            backgroundColor: Colors.green.shade800),
+                      );
+                    }
                   }
-                } else {
-                  final newMed = MedicineModel(
-                    id: 0,
-                    name: nameCtrl.text.trim(),
-                    genericName: genericCtrl.text.trim(),
-                    category: category,
-                    form: form,
-                    strength: strengthCtrl.text.trim(),
-                    unit: unit,
-                    supplier: supp,
-                    manufacturer: supp,
-                    rackLocation: rackCtrl.text.trim(),
-                    stockQty: stock,
-                    reorderLevel: reorder,
-                    mrpPaise: mrp,
-                  );
-                  await db.hmsDao.insertMedicine(
-                    newMed,
-                    batchNo: batchCtrl.text.trim(),
-                    expiryDate: expCtrl.text.trim(),
-                    mrpPaise: mrp,
-                    hospitalKey: hospitalKey,
-                  );
-                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
-                    return;
-                  }
+                  _invalidateAll();
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } catch (error) {
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                          content:
-                              Text('Saved ${newMed.name} to pharmacy master.'),
-                          backgroundColor: Colors.green.shade800),
+                        content: Text('Medicine save failed: $error'),
+                        backgroundColor: Colors.red.shade800,
+                      ),
                     );
                   }
                 }
-
-                _invalidateAll();
-                if (ctx.mounted) Navigator.pop(ctx);
               },
               icon: const Icon(Icons.check, size: 16),
               label:
@@ -847,9 +934,8 @@ class _PharmacyDashboardScreenState
     }
 
     int selectedSupplierId = suppliers.isNotEmpty ? suppliers.first.id : 0;
-    String selectedSupplierName = suppliers.isNotEmpty
-        ? suppliers.first.name
-        : 'General Supplier';
+    String selectedSupplierName =
+        suppliers.isNotEmpty ? suppliers.first.name : 'General Supplier';
     int selectedMedId = medicines.first.id;
     final invoiceCtrl = TextEditingController();
     final batchCtrl = TextEditingController();
@@ -909,9 +995,10 @@ class _PharmacyDashboardScreenState
                                 setModalState(() {
                                   selectedSupplierId = v;
                                   selectedSupplierName = suppliers
-                                      .where((s) => s.id == v)
-                                      .map((s) => s.name)
-                                      .firstOrNull ?? 'General Supplier';
+                                          .where((s) => s.id == v)
+                                          .map((s) => s.name)
+                                          .firstOrNull ??
+                                      'General Supplier';
                                 });
                               }
                             },
@@ -1096,9 +1183,8 @@ class _PharmacyDashboardScreenState
                         quantity: qty,
                         purchasePricePaise: cost,
                         mrpPaise: mrp,
-                        supplierId: selectedSupplierId > 0
-                            ? selectedSupplierId
-                            : null,
+                        supplierId:
+                            selectedSupplierId > 0 ? selectedSupplierId : null,
                       );
                     } else {
                       await db.hmsDao
@@ -1139,7 +1225,7 @@ class _PharmacyDashboardScreenState
 
   // ── Stock Adjustment (Wastage / Audit) Dialog ──────────────────────────────
 
-  void _showStockAdjustmentDialog() {
+  Future<void> _showStockAdjustmentDialog() async {
     final medicines = ref.read(medicinesListProvider).value ?? [];
     if (medicines.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1148,10 +1234,26 @@ class _PharmacyDashboardScreenState
       return;
     }
 
+    List<MedicineBatchModel> batches;
+    try {
+      batches = await ref.read(allBatchesProvider.future);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not load stock batches: $error')),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+
     int selectedMedId = medicines.first.id;
+    final initialBatches =
+        batches.where((batch) => batch.medicineId == selectedMedId).toList();
+    int? selectedBatchId =
+        initialBatches.isEmpty ? null : initialBatches.first.id;
     String reason = 'Damaged / Broken in handling';
     final qtyCtrl = TextEditingController();
-    final batchCtrl = TextEditingController();
     final reasonNotesCtrl = TextEditingController();
 
     final reasons = [
@@ -1163,12 +1265,15 @@ class _PharmacyDashboardScreenState
       'Sample / Clinical Quality Audit',
     ];
 
-    showDialog(
+    await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) {
           final med = medicines.firstWhere((m) => m.id == selectedMedId,
               orElse: () => medicines.first);
+          final medicineBatches = batches
+              .where((batch) => batch.medicineId == selectedMedId)
+              .toList();
           final isDeduction = !reason.contains('Surplus');
 
           return AlertDialog(
@@ -1198,7 +1303,16 @@ class _PharmacyDashboardScreenState
                                   '${m.name} • Stock: ${m.stockQty} ${m.unit}s')))
                           .toList(),
                       onChanged: (id) {
-                        if (id != null) setModalState(() => selectedMedId = id);
+                        if (id != null) {
+                          setModalState(() {
+                            selectedMedId = id;
+                            final available = batches
+                                .where((batch) => batch.medicineId == id)
+                                .toList();
+                            selectedBatchId =
+                                available.isEmpty ? null : available.first.id;
+                          });
+                        }
                       },
                     ),
                     const Gap(12),
@@ -1221,11 +1335,28 @@ class _PharmacyDashboardScreenState
                     Row(
                       children: [
                         Expanded(
-                          child: TextFormField(
-                            controller: batchCtrl,
+                          child: DropdownButtonFormField<int>(
+                            initialValue: selectedBatchId,
+                            isExpanded: true,
                             decoration: const InputDecoration(
-                                labelText: 'Batch Number',
+                                labelText: 'Select Batch *',
                                 prefixIcon: Icon(Icons.tag)),
+                            hint: Text(medicineBatches.isEmpty
+                                ? 'No batches available'
+                                : 'Select a batch'),
+                            items: medicineBatches
+                                .map((batch) => DropdownMenuItem(
+                                      value: batch.id,
+                                      child: Text(
+                                        '${batch.batchNo} • ${batch.stockQty} units • Exp ${batch.expiryDate}',
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ))
+                                .toList(),
+                            onChanged: medicineBatches.isEmpty
+                                ? null
+                                : (id) =>
+                                    setModalState(() => selectedBatchId = id),
                           ),
                         ),
                         const Gap(12),
@@ -1279,6 +1410,13 @@ class _PharmacyDashboardScreenState
                       ? '$reason (${reasonNotesCtrl.text.trim()})'
                       : reason;
 
+                  final selectedBatch = selectedBatchId == null
+                      ? null
+                      : batches
+                          .where((batch) =>
+                              batch.id == selectedBatchId &&
+                              batch.medicineId == med.id)
+                          .firstOrNull;
                   final hospitalKey = TenantScope.requireScopedHospitalKey(
                       ref.read(activeHospitalKeyProvider));
                   final guard = TenantRequestGuard(hospitalKey);
@@ -1287,34 +1425,21 @@ class _PharmacyDashboardScreenState
                           !hospitalKey.startsWith('local_id:');
                   final db = ref.read(appDatabaseProvider);
                   try {
+                    if (selectedBatch == null) {
+                      throw StateError('Select an available stock batch.');
+                    }
                     if (isRemote) {
                       final repository = ref.read(hmsRemoteRepositoryProvider);
-                      final batchNo = batchCtrl.text.trim();
-                      if (batchNo.isEmpty) {
-                        throw StateError(
-                            'Select a batch before adjusting online stock.');
-                      }
-                      final batches = await repository.batches();
-                      if (!guard.isStillActive(
-                          ref.read(activeHospitalKeyProvider))) {
-                        return;
-                      }
-                      final batch = batches.where((item) =>
-                          item.medicineId == med.id && item.batchNo == batchNo)
-                          .firstOrNull;
-                      if (batch == null) {
-                        throw StateError('The selected batch was not found.');
-                      }
                       await repository.adjustStock(
-                        batchId: batch.id,
+                        batchId: selectedBatch.id,
                         adjustmentQuantity: finalQty,
                         reason: fullReason,
                       );
                     } else {
                       await db.hmsDao.recordStockAdjustment(
                         medicineId: med.id,
+                        batchId: selectedBatch.id,
                         medicineName: med.name,
-                        batchNo: batchCtrl.text.trim(),
                         adjustmentQty: finalQty,
                         reason: fullReason,
                         hospitalKey: hospitalKey,
@@ -1326,7 +1451,7 @@ class _PharmacyDashboardScreenState
                     }
                   } catch (error) {
                     if (ctx.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
+                      ScaffoldMessenger.of(ctx).showSnackBar(
                         SnackBar(content: Text('Adjustment failed: $error')),
                       );
                     }
@@ -1362,7 +1487,8 @@ class _PharmacyDashboardScreenState
   void _showSupplierDialog({SupplierModel? supplier}) {
     final isEditing = supplier != null;
     final nameCtrl = TextEditingController(text: supplier?.name ?? '');
-    final contactCtrl = TextEditingController(text: supplier?.contactPerson ?? '');
+    final contactCtrl =
+        TextEditingController(text: supplier?.contactPerson ?? '');
     final phoneCtrl = TextEditingController(text: supplier?.phone ?? '');
     final emailCtrl = TextEditingController(text: supplier?.email ?? '');
     final gstCtrl = TextEditingController(text: supplier?.gstNo ?? '');
@@ -1463,7 +1589,8 @@ class _PharmacyDashboardScreenState
               }
               final sup = SupplierModel(
                 id: supplier?.id ?? 0,
-                uuid: supplier?.uuid ?? 'sup-${DateTime.now().millisecondsSinceEpoch}',
+                uuid: supplier?.uuid ??
+                    'sup-${DateTime.now().millisecondsSinceEpoch}',
                 name: name,
                 contactPerson: contactCtrl.text.trim(),
                 phone: phone,
@@ -1651,49 +1778,70 @@ class _PharmacyDashboardScreenState
             ),
             child: Padding(
               padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  const Icon(Icons.bolt, color: Colors.teal, size: 28),
-                  const Gap(12),
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              child: SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 16,
+                  runSpacing: 12,
+                  children: [
+                    ConstrainedBox(
+                      constraints:
+                          const BoxConstraints(minWidth: 260, maxWidth: 480),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.bolt, color: Colors.teal, size: 28),
+                          Gap(12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('Pharmacy Fast Action Center',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 16)),
+                                Text(
+                                    'Direct shortcuts for dispensing, stock inward receipts, inventory adjustments, and catalog updates.',
+                                    style: TextStyle(
+                                        color: Colors.grey, fontSize: 13)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
-                        Text('Pharmacy Fast Action Center',
-                            style: TextStyle(
-                                fontWeight: FontWeight.bold, fontSize: 16)),
-                        Text(
-                            'Direct shortcuts for dispensing, stock inward receipts, inventory adjustments, and catalog updates.',
-                            style: TextStyle(color: Colors.grey, fontSize: 13)),
+                        FilledButton.icon(
+                          onPressed: () => context.go('/pharmacy/dispense/pos'),
+                          style: FilledButton.styleFrom(
+                              backgroundColor: Colors.teal.shade800),
+                          icon: const Icon(Icons.point_of_sale, size: 16),
+                          label: const Text('Open POS Counter'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _showStockInwardDialog,
+                          icon: const Icon(Icons.archive_outlined, size: 16),
+                          label: const Text('New GRN Inward'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => _showMedicineFormDialog(),
+                          icon: const Icon(Icons.add, size: 16),
+                          label: const Text('Add Medicine'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _showStockAdjustmentDialog,
+                          icon: const Icon(Icons.tune_outlined, size: 16),
+                          label: const Text('Stock Wastage'),
+                        ),
                       ],
                     ),
-                  ),
-                  FilledButton.icon(
-                    onPressed: () => context.go('/pharmacy/dispense/pos'),
-                    style: FilledButton.styleFrom(
-                        backgroundColor: Colors.teal.shade800),
-                    icon: const Icon(Icons.point_of_sale, size: 16),
-                    label: const Text('Open POS Counter'),
-                  ),
-                  const Gap(8),
-                  OutlinedButton.icon(
-                    onPressed: _showStockInwardDialog,
-                    icon: const Icon(Icons.archive_outlined, size: 16),
-                    label: const Text('New GRN Inward'),
-                  ),
-                  const Gap(8),
-                  OutlinedButton.icon(
-                    onPressed: () => _showMedicineFormDialog(),
-                    icon: const Icon(Icons.add, size: 16),
-                    label: const Text('Add Medicine'),
-                  ),
-                  const Gap(8),
-                  OutlinedButton.icon(
-                    onPressed: _showStockAdjustmentDialog,
-                    icon: const Icon(Icons.tune_outlined, size: 16),
-                    label: const Text('Stock Wastage'),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -1769,9 +1917,11 @@ class _PharmacyDashboardScreenState
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            const SectionHeader(
-                                title:
-                                    'Low Stock Alerts (Reorder Level Reached)'),
+                            const Flexible(
+                              child: SectionHeader(
+                                  title:
+                                      'Low Stock Alerts (Reorder Level Reached)'),
+                            ),
                             TextButton.icon(
                               onPressed: () => _showAddBatchDialog(),
                               icon: const Icon(Icons.add, size: 16),

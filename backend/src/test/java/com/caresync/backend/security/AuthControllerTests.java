@@ -45,7 +45,8 @@ import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(properties = {
         "caresync.security.jwt-secret=local-test-secret-change-before-deployment-123456789",
-        "caresync.security.cors.allowed-origins=https://client.caresync.test"
+        "caresync.security.cors.allowed-origins=https://client.caresync.test",
+        "caresync.security.cors.allow-localhost-any-port=true"
 })
 @AutoConfigureMockMvc
 class AuthControllerTests {
@@ -102,17 +103,48 @@ class AuthControllerTests {
     }
 
     @Test
+    void staffCanReadOwnProfileButHasNoUnassignedOperationalApiPermission() throws Exception {
+        AuthAccount staff = accounts.saveAndFlush(new AuthAccount("staff1",
+                passwordEncoder.encode("StaffPassword9!"), "Test Staff", "STAFF", TEST_HOSPITAL_ID));
+        Hospital hospital = hospitals.findByHospitalIdAndStatus(TEST_HOSPITAL_ID,
+                com.caresync.backend.hospital.entity.HospitalStatus.APPROVED).orElseThrow();
+        memberships.saveAndFlush(new HospitalMembership(java.util.UUID.randomUUID(), staff,
+                hospital, MembershipRole.STAFF, Instant.now()));
+
+        JsonNode tokens = login("staff1", "StaffPassword9!");
+        String authorization = "Bearer " + tokens.path("accessToken").asText();
+
+        mvc.perform(get("/api/auth/me").header("Authorization", authorization))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/patients").header("Authorization", authorization))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     void badPasswordIsGenericAndAccountLocksAfterFiveFailures() throws Exception {
         for (int i = 0; i < 5; i++) loginStatus("doctor1", "wrong-password", 401);
         loginStatus("doctor1", "CorrectHorseBattery9!", 401);
     }
 
     @Test
-    void legacyHospitalAccountsKeepExistingLoginWhileCentralAdminUsesLegacyLogin() throws Exception {
+    void legacyCredentialsOnlyLoginRejectsPlatformAdminAndStrictPlatformLoginAcceptsIt() throws Exception {
         loginStatus("doctor1", "CorrectHorseBattery9!", 200);
         accounts.save(new AuthAccount("platform-admin", passwordEncoder.encode("CentralPassword9!"),
                 "Platform Admin", "SUPER_ADMIN", null));
-        loginStatus("platform-admin", "CentralPassword9!", 200);
+
+        // The generic/normal login endpoint must never authenticate platform admins.
+        mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(java.util.Map.of(
+                                "username", "platform-admin", "password", "CentralPassword9!"))))
+                .andExpect(status().isUnauthorized());
+
+        // Only the dedicated platform login mode can authenticate SUPER_ADMIN.
+        mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(java.util.Map.of(
+                                "username", "platform-admin", "password", "CentralPassword9!",
+                                "loginType", "SUPER_ADMIN"))))
+                .andExpect(status().isOk());
+
         mvc.perform(post("/api/auth/hospital-login").contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(java.util.Map.of(
                                 "username", "platform-admin", "password", "CentralPassword9!",
@@ -280,6 +312,15 @@ class AuthControllerTests {
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
                         .string("Access-Control-Allow-Origin", "https://client.caresync.test"));
 
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .options("/api/v1/hospital-registrations/hospital")
+                        .header("Origin", "http://localhost:55101")
+                        .header("Access-Control-Request-Method", "POST")
+                        .header("Access-Control-Request-Headers", "content-type"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Access-Control-Allow-Origin", "http://localhost:55101"));
+
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options("/api/auth/me")
                         .header("Origin", "https://untrusted.example")
                         .header("Access-Control-Request-Method", "GET"))
@@ -389,7 +430,13 @@ class AuthControllerTests {
                 "Platform Admin", "SUPER_ADMIN", null));
         String body = mapper.writeValueAsString(java.util.Map.of(
                 "username", "root", "password", "AnotherStrongPassphrase9!", "hospitalId", 999L));
-        JsonNode response = mapper.readTree(mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(body))
+        mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isUnauthorized());
+        JsonNode response = mapper.readTree(mvc.perform(post("/api/auth/hospital-id-login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(java.util.Map.of(
+                                "username", "root", "password", "AnotherStrongPassphrase9!",
+                                "loginType", "SUPER_ADMIN"))))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
         assertEquals(true, response.path("user").path("hospitalId").isNull());
     }
@@ -485,12 +532,13 @@ private JsonNode login(String username, String password) throws Exception {
 
     boolean isSuperAdmin = "SUPER_ADMIN".equals(account.getRole());
     String path = isSuperAdmin
-            ? "/api/auth/login"
+            ? "/api/auth/hospital-id-login"
             : "/api/auth/hospital-login";
 
     java.util.Map<String, String> body = new java.util.HashMap<>();
     body.put("username", username);
     body.put("password", password);
+    if (isSuperAdmin) body.put("loginType", "SUPER_ADMIN");
 
     return mapper.readTree(
             mvc.perform(post(path)
@@ -505,11 +553,13 @@ private JsonNode login(String username, String password) throws Exception {
 
 
     private void loginStatus(String username, String password, int status) throws Exception {
-        String path = accounts.findByUsername(username).map(account -> account.getRole().equals("SUPER_ADMIN"))
-                .orElse(false) ? "/api/auth/login" : "/api/auth/hospital-login";
+        boolean isSuperAdmin = accounts.findByUsername(username)
+                .map(account -> account.getRole().equals("SUPER_ADMIN")).orElse(false);
+        String path = isSuperAdmin ? "/api/auth/hospital-id-login" : "/api/auth/hospital-login";
         java.util.Map<String, String> body = new java.util.HashMap<>();
         body.put("username", username);
         body.put("password", password);
+        if (isSuperAdmin) body.put("loginType", "SUPER_ADMIN");
         mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(body)))
                 .andExpect(status().is(status));
     }
@@ -572,5 +622,98 @@ private JsonNode login(String username, String password) throws Exception {
     private String sha256(String value) throws Exception {
         return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
                 .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void hospitalIdLoginEnforcesHospitalScopeAndLoginType() throws Exception {
+        accounts.saveAndFlush(new AuthAccount("platform_scope", passwordEncoder.encode("PlatformPassword12!"),
+                "Platform Administrator", "SUPER_ADMIN", null));
+        mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"username":"platform_scope","password":"PlatformPassword12!","loginType":"SUPER_ADMIN"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.user.role")
+                        .value("SUPER_ADMIN"));
+        mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"hospitalId":"%d","username":"platform_scope","password":"PlatformPassword12!","loginType":"USER"}
+                                """.formatted(TEST_HOSPITAL_ID)))
+                .andExpect(status().isUnauthorized());
+
+        Hospital secondHospital = new Hospital(java.util.UUID.randomUUID(), "Second Scope Hospital", "SSH-2",
+                "Clinic", null, null, null, null, Instant.now());
+        secondHospital.approve(123_456_789_099L);
+        hospitals.saveAndFlush(secondHospital);
+
+        // Platform login may include a valid Hospital ID as a reference only;
+        // the returned platform identity remains unscoped to hospital data.
+        mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"hospitalId":"123456789099","username":"platform_scope","password":"PlatformPassword12!","loginType":"SUPER_ADMIN"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.user.role")
+                        .value("SUPER_ADMIN"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.user.hospitalId")
+                        .value(org.hamcrest.Matchers.nullValue()));
+
+        AuthAccount hospSuper = accounts.saveAndFlush(new AuthAccount("hosp_super",
+                passwordEncoder.encode("HospitalSuperPass12!"), "Hospital Super", "HOSPITAL_SUPER_ADMIN",
+                123_456_789_099L));
+        memberships.saveAndFlush(new HospitalMembership(java.util.UUID.randomUUID(), hospSuper,
+                secondHospital, MembershipRole.HOSPITAL_SUPER_ADMIN, Instant.now()));
+
+        // Normal user succeeds with matching 12-digit hospital ID
+        mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"hospitalId":"%d","username":"doctor1","password":"CorrectHorseBattery9!","loginType":"USER"}
+                                """.formatted(TEST_HOSPITAL_ID)))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.user.hospitalId")
+                        .value(TEST_HOSPITAL_ID));
+
+        // Cross-hospital access denial: doctor1 cannot log in against secondHospital ID
+        mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"hospitalId":"123456789099","username":"doctor1","password":"CorrectHorseBattery9!","loginType":"USER"}
+                                """))
+                .andExpect(status().isUnauthorized());
+
+        // Non-existent 12-digit Hospital ID is rejected
+        mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"hospitalId":"999999999999","username":"doctor1","password":"CorrectHorseBattery9!","loginType":"USER"}
+                                """))
+                .andExpect(status().isUnauthorized());
+
+        // Malformed Hospital ID is rejected as Bad Request
+        mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"hospitalId":"abc","username":"doctor1","password":"CorrectHorseBattery9!","loginType":"USER"}
+                                """))
+                .andExpect(status().isBadRequest());
+
+        // Normal doctor cannot sign in using SUPER_ADMIN loginType
+        mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"hospitalId":"%d","username":"doctor1","password":"CorrectHorseBattery9!","loginType":"SUPER_ADMIN"}
+                                """.formatted(TEST_HOSPITAL_ID)))
+                .andExpect(status().isUnauthorized());
+
+        // Hospital Super Admin must use normal Hospital ID login, not the platform login page.
+        mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"hospitalId":"123456789099","username":"hosp_super","password":"HospitalSuperPass12!","loginType":"SUPER_ADMIN"}
+                                """))
+                .andExpect(status().isUnauthorized());
+
+        mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"hospitalId":"123456789099","username":"hosp_super","password":"HospitalSuperPass12!","loginType":"USER"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.user.hospitalId")
+                        .value(123_456_789_099L));
     }
 }

@@ -4,8 +4,10 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.HashSet;
@@ -16,11 +18,13 @@ import java.security.NoSuchAlgorithmException;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 
 import com.caresync.backend.common.AccessContext;
 import com.caresync.backend.common.BusinessException;
@@ -141,11 +145,26 @@ public class PharmacyService {
     public PaginationResponse<PharmacyDtos.MedicineResponse> pageMedicines(
             String query, String category, PaginationRequest page) {
         requirePharmacyRole();
-        String normalizedQuery = query == null || query.isBlank() ? null : query.trim();
-        String normalizedCategory = category == null || category.isBlank() ? null : category.trim();
-        Page<Medicine> result = medicines.searchHospitalMedicines(access.hospitalId(), normalizedQuery,
-                normalizedCategory, PageRequest.of(page.page(), page.size(),
-                        Sort.by(Sort.Order.asc("name"), Sort.Order.asc("id"))));
+        long hospitalId = access.hospitalId();
+        String normalizedQuery = query == null || query.isBlank() ? null : query.trim().toLowerCase(Locale.ROOT);
+        String normalizedCategory = category == null || category.isBlank() ? null : category.trim().toLowerCase(Locale.ROOT);
+        Specification<Medicine> spec = (root, criteriaQuery, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("hospitalId"), hospitalId));
+            predicates.add(cb.isFalse(root.get("deleted")));
+            if (normalizedQuery != null) {
+                String pattern = "%" + normalizedQuery + "%";
+                predicates.add(cb.or(
+                        cb.like(cb.lower(root.get("name")), pattern),
+                        cb.like(cb.lower(root.get("genericName")), pattern)));
+            }
+            if (normalizedCategory != null) {
+                predicates.add(cb.equal(cb.lower(root.get("category")), normalizedCategory));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+        Page<Medicine> result = medicines.findAll(spec, PageRequest.of(page.page(), page.size(),
+                Sort.by(Sort.Order.asc("name"), Sort.Order.asc("id"))));
         List<Long> ids = result.getContent().stream().map(Medicine::getId).toList();
         List<MedicineBatch> pageBatches = ids.isEmpty() ? List.of()
                 : batches.findAllByHospitalIdAndMedicineIdInAndDeletedFalse(access.hospitalId(), ids);

@@ -21,6 +21,8 @@ void main() {
               'uhid': 'HOSP-000042',
               'version': 0,
               'status': 'ACTIVE',
+              'isVip': true,
+              'notes': 'Requires follow-up',
             }),
             201,
           );
@@ -30,6 +32,8 @@ void main() {
       final result = await client.create('secure-access-token', {
         'uuid': 'd9428888-122b-4f79-b4c8-639e5d8110a1',
         'name': 'Sample Patient',
+        'isVip': true,
+        'notes': 'Requires follow-up',
       });
 
       expect(captured.url.path, '/api/v1/patients');
@@ -37,9 +41,13 @@ void main() {
       expect(jsonDecode(captured.body), {
         'uuid': 'd9428888-122b-4f79-b4c8-639e5d8110a1',
         'name': 'Sample Patient',
+        'isVip': true,
+        'notes': 'Requires follow-up',
       });
       expect(result.uhid, 'HOSP-000042');
       expect(result.version, 0);
+      expect(result.isVip, isTrue);
+      expect(result.notes, 'Requires follow-up');
     });
 
     test('preserves authorization status for blocked outbox handling',

@@ -113,8 +113,7 @@ class HospitalApiClient {
           body: jsonEncode({
             'username': username,
             'password': password,
-            if (hospitalId != null && hospitalId.trim().isNotEmpty)
-              'hospitalId': hospitalId.trim(),
+            if (hospitalId != null) 'hospitalId': hospitalId,
           }),
         )
         .timeout(const Duration(seconds: 20));

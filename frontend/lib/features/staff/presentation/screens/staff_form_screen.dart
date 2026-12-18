@@ -3,11 +3,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
-import 'package:hospital_management/core/router/app_routes.dart';
-import 'package:hospital_management/data/database/app_database.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/tenant_context_provider.dart';
+import 'package:hospital_management/core/router/app_routes.dart';
+import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
+import 'package:hospital_management/data/remote/hms_remote_repository.dart';
+import 'package:uuid/uuid.dart';
 
 class StaffFormScreen extends ConsumerStatefulWidget {
   const StaffFormScreen({
@@ -33,16 +37,20 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
   final _qualificationController = TextEditingController();
   final _regNoController = TextEditingController();
   final _feeController = TextEditingController();
+  final _usernameController = TextEditingController();
+  final _passwordController = TextEditingController();
 
-  String _role = 'Doctor';
+  // Doctor is intentionally excluded from normal staff registration.
+  String _role = 'Nurse';
   String _department = 'General Medicine';
   String _status = 'Active';
+
   bool _isLoading = true;
   bool _isSaving = false;
+
   StaffModel? _loadedStaff;
 
   final List<String> _roles = [
-    'Doctor',
     'Nurse',
     'Pharmacist',
     'Lab Technician',
@@ -66,23 +74,45 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
     'Administration',
   ];
 
-  final List<String> _statuses = ['Active', 'On Leave', 'Inactive'];
+  final List<String> _statuses = [
+    'Active',
+    'On Leave',
+    'Inactive',
+  ];
 
   bool get _isEditing => widget.staffId != null || widget.existingStaff != null;
-  bool get _isDoctorRegistration =>
-      widget.doctorOnly || _role.toLowerCase().startsWith('doctor');
-  bool get _requiresRegistrationNumber =>
-      const {'doctor', 'nurse', 'pharmacist'}.contains(_role.toLowerCase());
-  String get _registrationLabel => switch (_role.toLowerCase()) {
+
+  bool get _isEditingDoctor {
+    final target = _loadedStaff ?? widget.existingStaff;
+    return target != null && target.role.toLowerCase().startsWith('doctor');
+  }
+
+  // Doctor mode applies to dedicated doctor registration and editing an existing doctor.
+  bool get _isDoctorProfile => widget.doctorOnly || _isEditingDoctor;
+
+  // Credentials are required only when creating a new remote doctor account.
+  bool get _isDoctorRegistration => widget.doctorOnly && !_isEditing;
+
+  // The effective role is Doctor on the dedicated doctor form or when editing a doctor.
+  String get _effectiveRole => _isDoctorProfile ? 'Doctor' : _role;
+
+  bool get _requiresRegistrationNumber => const {
+        'doctor',
+        'nurse',
+        'pharmacist'
+      }.contains(_effectiveRole.toLowerCase());
+
+  String get _registrationLabel => switch (_effectiveRole.toLowerCase()) {
         'doctor' => 'Medical Registration No.',
         'nurse' => 'Nursing Registration No.',
         'pharmacist' => 'Pharmacy License No.',
         _ => 'Employee / Registration No.',
       };
-  String get _formTitle => widget.doctorOnly
-      ? 'Doctor Registration'
+
+  String get _formTitle => _isDoctorProfile
+      ? (_isEditing ? 'Edit Doctor Profile' : 'Doctor Registration')
       : _isEditing
-          ? 'Edit ${_isDoctorRegistration ? 'Doctor' : 'Staff'} Profile'
+          ? 'Edit Staff Profile'
           : 'Add Practitioner / Staff Member';
 
   String? _loadedHospitalKey;
@@ -90,80 +120,110 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
   @override
   void initState() {
     super.initState();
+
     _loadedHospitalKey = ref.read(activeHospitalKeyProvider);
-    ref.listenManual<String?>(activeHospitalKeyProvider, (previous, next) {
-      if (previous != next && mounted) {
-        setState(() {
-          _loadedHospitalKey = next;
-          _loadedStaff = null;
-          _isLoading = true;
-          _nameController.clear();
-          _phoneController.clear();
-          _emailController.clear();
-          _regNoController.clear();
-          _qualificationController.clear();
-          _feeController.clear();
-        });
-        _initData();
-      }
-    });
+
+    ref.listenManual<String?>(
+      activeHospitalKeyProvider,
+      (previous, next) {
+        if (previous != next && mounted) {
+          setState(() {
+            _loadedHospitalKey = next;
+            _loadedStaff = null;
+            _isLoading = true;
+
+            _nameController.clear();
+            _phoneController.clear();
+            _emailController.clear();
+            _regNoController.clear();
+            _qualificationController.clear();
+            _feeController.clear();
+          });
+
+          _initData();
+        }
+      },
+    );
+
     _initData();
   }
 
   Future<void> _initData() async {
     if (widget.existingStaff != null) {
       _applyStaff(widget.existingStaff!);
-      if (mounted) setState(() => _isLoading = false);
+
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+
       return;
     }
 
     final hospitalKey = ref.read(activeHospitalKeyProvider);
     final guard = TenantRequestGuard(hospitalKey);
+
     if (widget.staffId != null &&
         widget.staffId! > 0 &&
         TenantScope.isScopedHospitalKey(hospitalKey)) {
       final db = ref.read(appDatabaseProvider);
-      final staff = await db.hmsDao
-          .getStaffById(widget.staffId!, hospitalKey: hospitalKey);
+
+      final staff = await db.hmsDao.getStaffById(
+        widget.staffId!,
+        hospitalKey: hospitalKey,
+      );
+
       if (!mounted ||
           !guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
         return;
       }
+
       if (staff != null) {
         _loadedHospitalKey = hospitalKey;
         _applyStaff(staff);
       }
-      if (mounted) setState(() => _isLoading = false);
+
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+
       return;
     }
 
-    if (mounted) setState(() => _isLoading = false);
+    if (mounted) {
+      setState(() => _isLoading = false);
+    }
   }
 
   void _applyStaff(StaffModel s) {
     _loadedStaff = s;
+
     _nameController.text = s.name;
     _phoneController.text = s.phone;
     _emailController.text = s.email;
     _regNoController.text = s.regNo;
     _qualificationController.text = s.qualification;
     _feeController.text = (s.feePaise / 100).toStringAsFixed(0);
+
     _status = _statuses.contains(s.status) ? s.status : 'Active';
 
-    // Find role match
-    for (final r in _roles) {
-      if (s.role.toLowerCase().startsWith(r.toLowerCase())) {
-        _role = r;
-        break;
+    final normalizedRole = s.role.toLowerCase();
+    if (!normalizedRole.startsWith('doctor')) {
+      for (final role in _roles) {
+        if (normalizedRole.startsWith(role.toLowerCase())) {
+          _role = role;
+          break;
+        }
       }
     }
 
-    // Find department match
-    if (_departments.contains(s.department)) {
-      _department = s.department;
-    } else {
-      _departments.insert(0, s.department);
-      _department = s.department;
+    final dept = s.department.trim();
+    if (dept.isNotEmpty) {
+      if (_departments.contains(dept)) {
+        _department = dept;
+      } else {
+        _departments.insert(0, dept);
+        _department = dept;
+      }
     }
   }
 
@@ -175,27 +235,66 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
     _qualificationController.dispose();
     _regNoController.dispose();
     _feeController.dispose();
+    _usernameController.dispose();
+    _passwordController.dispose();
+
     super.dispose();
   }
 
   Future<void> _save() async {
-    if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (!(_formKey.currentState?.validate() ?? false)) {
+      return;
+    }
 
     setState(() => _isSaving = true);
+
     try {
       final db = ref.read(appDatabaseProvider);
+
       final fee = (int.tryParse(_feeController.text.trim()) ?? 0) * 100;
+
       final now = DateTime.now();
       final qual = _qualificationController.text.trim();
-      final roleString = qual.isNotEmpty ? '$_role ($qual)' : _role;
+
+      final roleString =
+          qual.isNotEmpty ? '$_effectiveRole ($qual)' : _effectiveRole;
+
       final enteredEmail = _emailController.text.trim();
+
       final email = enteredEmail.isNotEmpty
           ? enteredEmail
           : '${_nameController.text.trim().toLowerCase().replaceAll(' ', '.')}@hospital.local';
 
       final hospitalKey = TenantScope.requireScopedHospitalKey(
-          ref.read(activeHospitalKeyProvider));
+        ref.read(activeHospitalKeyProvider),
+      );
+
       final guard = TenantRequestGuard(hospitalKey);
+      final remoteEnabled = ref.read(backendApiClientProvider).isConfigured &&
+          (ref.read(sessionProvider).user?.isHospitalScopedRemote ?? false) &&
+          !hospitalKey.startsWith('local_id:');
+
+      final remoteDepartments = ref.read(staffDepartmentsProvider).valueOrNull ??
+          const <Map<String, dynamic>>[];
+      int? matchedDepartmentId;
+      for (final dept in remoteDepartments) {
+        if ((dept['name']?.toString().trim().toLowerCase() ?? '') ==
+            _department.trim().toLowerCase()) {
+          matchedDepartmentId = (dept['staffDepartmentId'] as num?)?.toInt();
+          break;
+        }
+      }
+
+      String toApiRole(String label) => switch (label.toLowerCase()) {
+            'doctor' => 'doctor',
+            'nurse' => 'nurse',
+            'pharmacist' => 'pharmacy',
+            'lab technician' => 'lab',
+            'receptionist' => 'reception',
+            'accounts' => 'accounts',
+            'administrator' => 'admin',
+            _ => 'staff',
+          };
 
       if (_isEditing) {
         if (_loadedHospitalKey != null && _loadedHospitalKey != hospitalKey) {
@@ -203,16 +302,25 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
                 content: Text(
-                    'Active hospital changed while editing. Reopen staff profile before saving.'),
+                  'Active hospital changed while editing. '
+                  'Reopen staff profile before saving.',
+                ),
               ),
             );
           }
+
           return;
         }
+
         final existing = widget.existingStaff ?? _loadedStaff;
         final staffId = widget.staffId ?? existing?.id ?? 0;
+        final effectiveDepartmentId =
+            matchedDepartmentId ?? existing?.departmentId;
+
         final updatedStaff = StaffModel(
           id: staffId,
+          serverId: existing?.serverId ?? (staffId > 0 ? staffId : null),
+          departmentId: effectiveDepartmentId,
           uuid: existing?.uuid ?? 'staff-${now.microsecondsSinceEpoch}',
           name: _nameController.text.trim(),
           role: roleString,
@@ -226,23 +334,84 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
           updatedAt: now.toIso8601String(),
         );
 
-        await db.hmsDao.updateStaff(updatedStaff, hospitalKey: hospitalKey);
-        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+        final apiBody = {
+          'name': updatedStaff.name,
+          'gender': (existing?.gender.isNotEmpty == true &&
+                  const {'M', 'F', 'Other'}.contains(existing!.gender))
+              ? existing.gender
+              : 'Other',
+          'phone': updatedStaff.phone,
+          'email': enteredEmail.isEmpty ? null : enteredEmail,
+          'address': existing?.address ?? '',
+          'role': toApiRole(_effectiveRole),
+          'departmentId': effectiveDepartmentId,
+          'qualification': qual,
+          'regNo': _regNoController.text.trim(),
+          'specialisation': _department,
+          'consultationFeePaise': fee,
+          'followupFeePaise': 0,
+          'followupDays': 7,
+          'maxSlotsPerDay': 30,
+          'active': _status == 'Active',
+          'uuid': updatedStaff.uuid,
+        };
+
+        var savedOfflineQueued = false;
+        final remoteId = existing?.effectiveServerId ?? staffId;
+        if (remoteEnabled && remoteId > 0) {
+          try {
+            final remoteUpdated = await ref
+                .read(hmsRemoteRepositoryProvider)
+                .updateStaff(remoteId, apiBody);
+            await db.hmsDao
+                .upsertRemoteStaff(remoteUpdated, hospitalKey: hospitalKey);
+          } on BackendConnectionException {
+            savedOfflineQueued = true;
+            await db.hmsDao.updateStaff(
+              updatedStaff,
+              hospitalKey: hospitalKey,
+              enqueueSync: true,
+              syncPayload: apiBody,
+            );
+          }
+        } else {
+          await db.hmsDao.updateStaff(
+            updatedStaff,
+            hospitalKey: hospitalKey,
+          );
+        }
+
+        if (!guard.isStillActive(
+          ref.read(activeHospitalKeyProvider),
+        )) {
+          return;
+        }
+
         ref.invalidate(staffListProvider);
+        ref.invalidate(ipdDoctorMembershipsProvider);
         ref.invalidate(dashboardStatsProvider);
 
         if (!mounted) return;
+
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-                '${_isDoctorRegistration ? 'Doctor' : 'Staff'} profile for ${updatedStaff.name} updated successfully.'),
-            backgroundColor: Colors.teal.shade700,
+              savedOfflineQueued
+                  ? '${_isDoctorProfile ? 'Doctor' : 'Staff'} '
+                      'profile for ${updatedStaff.name} updated locally (sync queued).'
+                  : '${_isDoctorProfile ? 'Doctor' : 'Staff'} '
+                      'profile for ${updatedStaff.name} updated successfully.',
+            ),
+            backgroundColor: savedOfflineQueued
+                ? Colors.orange.shade800
+                : Colors.teal.shade700,
           ),
         );
       } else {
         final staff = StaffModel(
           id: 0,
-          uuid: 'staff-${now.microsecondsSinceEpoch}',
+          departmentId: matchedDepartmentId,
+          uuid: const Uuid().v4(),
           name: _nameController.text.trim(),
           role: roleString,
           regNo: _regNoController.text.trim(),
@@ -255,44 +424,159 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
           createdAt: now.toIso8601String(),
         );
 
-        await db.hmsDao.insertStaff(staff, hospitalKey: hospitalKey);
-        if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+        var savedOfflineQueued = false;
+        if (remoteEnabled && _isDoctorRegistration) {
+          final username = _usernameController.text.trim().toLowerCase();
+
+          final password = _passwordController.text;
+
+          if (username.isEmpty || username.length > 64) {
+            throw const BackendApiException(
+              'Enter a login username of at most 64 characters.',
+            );
+          }
+
+          if (password.length < 8 || password.length > 72) {
+            throw const BackendApiException(
+              'Doctor login password must contain 8 to 72 characters.',
+            );
+          }
+
+          final createdDoctor =
+              await ref.read(hmsRemoteRepositoryProvider).provisionDoctor({
+            'username': username,
+            'password': password,
+            'fullName': staff.name,
+            'phone': staff.phone,
+            'email': enteredEmail.isEmpty ? null : enteredEmail,
+            'qualification': qual.isEmpty ? 'Not specified' : qual,
+            'registrationReference': _regNoController.text.trim(),
+            'specialization': _department,
+            'uuid': staff.uuid,
+            'consultationFeePaise': fee,
+          });
+          await db.hmsDao
+              .upsertRemoteStaff(createdDoctor, hospitalKey: hospitalKey);
+        } else if (remoteEnabled) {
+          final apiRole = toApiRole(_role);
+          final staffBody = {
+            'name': staff.name,
+            'gender': 'Other',
+            'phone': staff.phone,
+            'email': enteredEmail.isEmpty ? null : enteredEmail,
+            'address': '',
+            'role': apiRole,
+            'departmentId': matchedDepartmentId,
+            'qualification': qual,
+            'regNo': _regNoController.text.trim(),
+            'specialisation': _department,
+            'consultationFeePaise': fee,
+            'followupFeePaise': 0,
+            'followupDays': 7,
+            'maxSlotsPerDay': 30,
+            'active': _status == 'Active',
+            'uuid': staff.uuid,
+          };
+
+          try {
+            final createdStaff = await ref
+                .read(hmsRemoteRepositoryProvider)
+                .createStaff(staffBody);
+            await db.hmsDao
+                .upsertRemoteStaff(createdStaff, hospitalKey: hospitalKey);
+          } on BackendConnectionException {
+            savedOfflineQueued = true;
+            await db.hmsDao.insertStaff(
+              staff,
+              hospitalKey: hospitalKey,
+              enqueueSync: true,
+              syncPayload: staffBody,
+            );
+          }
+        } else {
+          await db.hmsDao.insertStaff(
+            staff,
+            hospitalKey: hospitalKey,
+          );
+        }
+
+        if (!guard.isStillActive(
+          ref.read(activeHospitalKeyProvider),
+        )) {
+          return;
+        }
+
         ref.invalidate(staffListProvider);
+        ref.invalidate(ipdDoctorMembershipsProvider);
         ref.invalidate(dashboardStatsProvider);
 
         if (!mounted) return;
+
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-                '${_isDoctorRegistration ? 'Doctor' : 'Staff'} profile for ${staff.name} saved successfully.'),
-            backgroundColor: Colors.green.shade700,
+              savedOfflineQueued
+                  ? '${_isDoctorProfile ? 'Doctor' : 'Staff'} '
+                      'profile for ${staff.name} saved locally (sync queued).'
+                  : '${_isDoctorProfile ? 'Doctor' : 'Staff'} '
+                      'profile for ${staff.name} saved successfully.',
+            ),
+            backgroundColor: savedOfflineQueued
+                ? Colors.orange.shade800
+                : Colors.green.shade700,
           ),
         );
       }
 
-      if (mounted) context.go(AppRoutes.staff);
+      if (mounted) {
+        context.go(AppRoutes.staff);
+      }
     } catch (e) {
       if (!mounted) return;
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-              'Error saving ${_isDoctorRegistration ? 'doctor' : 'staff'} profile: $e'),
+            'Error saving '
+            '${_isDoctorRegistration ? 'doctor' : 'staff'} profile: $e',
+          ),
           backgroundColor: Theme.of(context).colorScheme.error,
         ),
       );
     } finally {
-      if (mounted) setState(() => _isSaving = false);
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final remoteDepartments =
+        ref.watch(staffDepartmentsProvider).valueOrNull ??
+            const <Map<String, dynamic>>[];
+    final departmentOptions = <String>{
+      ...remoteDepartments
+          .map((d) => d['name']?.toString().trim() ?? '')
+          .where((d) => d.isNotEmpty),
+      ..._departments,
+      if (_department.trim().isNotEmpty) _department.trim(),
+    }.toList();
+    final activeHospitalKey = ref.watch(activeHospitalKeyProvider);
+    final isRemoteHospital =
+        (ref.watch(sessionProvider).user?.isHospitalScopedRemote ?? false) &&
+            activeHospitalKey != null &&
+            !activeHospitalKey.startsWith('local_id:');
 
     if (_isLoading) {
       return Scaffold(
-        appBar: AppBar(title: Text(_formTitle)),
-        body: const Center(child: CircularProgressIndicator()),
+        appBar: AppBar(
+          title: Text(_formTitle),
+        ),
+        body: const Center(
+          child: CircularProgressIndicator(),
+        ),
       );
     }
 
@@ -334,14 +618,16 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                           const Gap(12),
                           Text(
                             _isEditing
-                                ? 'Edit ${_isDoctorRegistration ? 'Doctor' : 'Staff'} Profile'
-                                : _isDoctorRegistration
+                                ? 'Edit ${_isDoctorProfile ? 'Doctor' : 'Staff'} Profile'
+                                : _isDoctorProfile
                                     ? 'Doctor Registration'
                                     : 'New Staff Profile',
                             style: Theme.of(context)
                                 .textTheme
                                 .titleLarge
-                                ?.copyWith(fontWeight: FontWeight.bold),
+                                ?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                ),
                           ),
                         ],
                       ),
@@ -359,13 +645,14 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                       const Gap(16),
                       Row(
                         children: [
-                          if (widget.doctorOnly)
+                          if (_isDoctorProfile)
                             const Expanded(
                               child: InputDecorator(
                                 decoration: InputDecoration(
                                   labelText: 'Hospital Role',
-                                  prefixIcon:
-                                      Icon(Icons.medical_services_outlined),
+                                  prefixIcon: Icon(
+                                    Icons.medical_services_outlined,
+                                  ),
                                 ),
                                 child: Text('Doctor'),
                               ),
@@ -373,38 +660,63 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                           else
                             Expanded(
                               child: DropdownButtonFormField<String>(
+                                isExpanded: true,
                                 initialValue: _roles.contains(_role)
                                     ? _role
                                     : _roles.first,
                                 decoration: const InputDecoration(
                                   labelText: 'Hospital Role *',
-                                  prefixIcon: Icon(Icons.badge_outlined),
+                                  prefixIcon: Icon(
+                                    Icons.badge_outlined,
+                                  ),
                                 ),
                                 items: _roles
-                                    .map((r) => DropdownMenuItem(
-                                        value: r, child: Text(r)))
+                                    .map(
+                                      (r) => DropdownMenuItem(
+                                        value: r,
+                                        child: Text(
+                                          r,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    )
                                     .toList(),
                                 onChanged: (v) {
-                                  if (v != null) setState(() => _role = v);
+                                  if (v != null) {
+                                    setState(() => _role = v);
+                                  }
                                 },
                               ),
                             ),
                           const Gap(16),
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              initialValue: _departments.contains(_department)
-                                  ? _department
-                                  : _departments.first,
+                              isExpanded: true,
+                              initialValue:
+                                  departmentOptions.contains(_department)
+                                      ? _department
+                                      : departmentOptions.first,
                               decoration: const InputDecoration(
                                 labelText: 'Specialization / Department *',
-                                prefixIcon: Icon(Icons.apartment_outlined),
+                                prefixIcon: Icon(
+                                  Icons.apartment_outlined,
+                                ),
                               ),
-                              items: _departments
-                                  .map((d) => DropdownMenuItem(
-                                      value: d, child: Text(d)))
+                              items: departmentOptions
+                                  .map(
+                                    (d) => DropdownMenuItem(
+                                      value: d,
+                                      child: Text(
+                                        d,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
                                   .toList(),
                               onChanged: (v) {
-                                if (v != null) setState(() => _department = v);
+                                if (v != null) {
+                                  setState(() => _department = v);
+                                }
                               },
                             ),
                           ),
@@ -422,13 +734,16 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                                 hintText: _requiresRegistrationNumber
                                     ? 'Enter the professional registration number'
                                     : 'Optional',
-                                prefixIcon: const Icon(Icons.verified_outlined),
+                                prefixIcon: const Icon(
+                                  Icons.verified_outlined,
+                                ),
                               ),
                               validator: (value) {
                                 if (_requiresRegistrationNumber &&
                                     (value == null || value.trim().isEmpty)) {
                                   return '$_registrationLabel is required';
                                 }
+
                                 return null;
                               },
                             ),
@@ -440,7 +755,9 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                               decoration: const InputDecoration(
                                 labelText: 'Degree / Qualification',
                                 hintText: 'e.g. MBBS, MD (Cardiology)',
-                                prefixIcon: Icon(Icons.school_outlined),
+                                prefixIcon: Icon(
+                                  Icons.school_outlined,
+                                ),
                               ),
                             ),
                           ),
@@ -456,14 +773,83 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                         ),
                         validator: (value) {
                           final email = value?.trim() ?? '';
+
                           if (email.isNotEmpty &&
-                              !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-                                  .hasMatch(email)) {
+                              !RegExp(
+                                r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                              ).hasMatch(email)) {
                             return 'Enter a valid email address';
                           }
+
                           return null;
                         },
                       ),
+                      if (_isDoctorRegistration && isRemoteHospital) ...[
+                        const Gap(16),
+                        TextFormField(
+                          controller: _usernameController,
+                          decoration: const InputDecoration(
+                            labelText: 'Doctor Login Username *',
+                            prefixIcon: Icon(
+                              Icons.account_circle_outlined,
+                            ),
+                          ),
+                          validator: (value) {
+                            final currentKey =
+                                ref.read(activeHospitalKeyProvider);
+                            final remoteActive = (ref
+                                        .read(sessionProvider)
+                                        .user
+                                        ?.isHospitalScopedRemote ??
+                                    false) &&
+                                currentKey != null &&
+                                !currentKey.startsWith('local_id:');
+                            if (_isDoctorRegistration &&
+                                remoteActive &&
+                                (value == null ||
+                                    value.trim().isEmpty ||
+                                    value.trim().length > 64 ||
+                                    value.trim().contains(
+                                          RegExp(r'\s'),
+                                        ))) {
+                              return 'Enter a username (maximum 64 characters, no spaces)';
+                            }
+
+                            return null;
+                          },
+                        ),
+                        const Gap(16),
+                        TextFormField(
+                          controller: _passwordController,
+                          obscureText: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Initial Login Password *',
+                            helperText:
+                                'At least 8 characters. Share securely with the doctor.',
+                            prefixIcon: Icon(Icons.lock_outline),
+                          ),
+                          validator: (value) {
+                            final currentKey =
+                                ref.read(activeHospitalKeyProvider);
+                            final remoteActive = (ref
+                                        .read(sessionProvider)
+                                        .user
+                                        ?.isHospitalScopedRemote ??
+                                    false) &&
+                                currentKey != null &&
+                                !currentKey.startsWith('local_id:');
+                            if (_isDoctorRegistration &&
+                                remoteActive &&
+                                (value == null ||
+                                    value.length < 8 ||
+                                    value.length > 72)) {
+                              return 'Password must contain 8 to 72 characters';
+                            }
+
+                            return null;
+                          },
+                        ),
+                      ],
                       const Gap(16),
                       Row(
                         children: [
@@ -479,7 +865,9 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                               decoration: const InputDecoration(
                                 labelText: 'Mobile Phone *',
                                 hintText: '10-digit mobile number',
-                                prefixIcon: Icon(Icons.phone_outlined),
+                                prefixIcon: Icon(
+                                  Icons.phone_outlined,
+                                ),
                               ),
                               validator: (value) => value == null ||
                                       !RegExp(r'^[0-9]{10}$')
@@ -495,7 +883,9 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(
                                 labelText: 'OPD Consultation Fee (₹)',
-                                prefixIcon: Icon(Icons.currency_rupee),
+                                prefixIcon: Icon(
+                                  Icons.currency_rupee,
+                                ),
                               ),
                             ),
                           ),
@@ -507,14 +897,22 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                                   : _statuses.first,
                               decoration: const InputDecoration(
                                 labelText: 'Employment Status *',
-                                prefixIcon: Icon(Icons.toggle_on_outlined),
+                                prefixIcon: Icon(
+                                  Icons.toggle_on_outlined,
+                                ),
                               ),
                               items: _statuses
-                                  .map((s) => DropdownMenuItem(
-                                      value: s, child: Text(s)))
+                                  .map(
+                                    (s) => DropdownMenuItem(
+                                      value: s,
+                                      child: Text(s),
+                                    ),
+                                  )
                                   .toList(),
                               onChanged: (v) {
-                                if (v != null) setState(() => _status = v);
+                                if (v != null) {
+                                  setState(() => _status = v);
+                                }
                               },
                             ),
                           ),
@@ -531,13 +929,17 @@ class _StaffFormScreenState extends ConsumerState<StaffFormScreen> {
                           const Gap(12),
                           FilledButton.icon(
                             onPressed: _isSaving ? null : _save,
-                            icon: Icon(_isEditing ? Icons.save : Icons.check,
-                                size: 18),
-                            label: Text(_isSaving
-                                ? 'Saving…'
-                                : _isEditing
-                                    ? 'Update ${_isDoctorRegistration ? 'Doctor' : 'Staff'} Profile'
-                                    : 'Register ${_isDoctorRegistration ? 'Doctor' : 'Staff Member'}'),
+                            icon: Icon(
+                              _isEditing ? Icons.save : Icons.check,
+                              size: 18,
+                            ),
+                            label: Text(
+                              _isSaving
+                                  ? 'Saving…'
+                                  : _isEditing
+                                      ? 'Update ${_isDoctorProfile ? 'Doctor' : 'Staff'} Profile'
+                                      : 'Register ${_isDoctorProfile ? 'Doctor' : 'Staff Member'}',
+                            ),
                           ),
                         ],
                       ),

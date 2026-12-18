@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/cache/tenant_cache.dart';
+import 'package:hospital_management/core/permissions/permission_service.dart';
 import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
@@ -17,8 +18,65 @@ final staffListProvider = FutureProvider<List<StaffModel>>((ref) {
   return _loadRemoteOrLocal(
     ref,
     emptyValue: const <StaffModel>[],
-    remote: (_, repo) => repo.staff(),
+    remote: (hospitalKey, repo) async {
+      final remoteStaff = await repo.staff();
+      await db.hmsDao.syncRemoteStaffCache(
+        remoteStaff,
+        hospitalKey: hospitalKey,
+      );
+      return remoteStaff;
+    },
     local: (hospitalKey) => db.hmsDao.getAllStaff(hospitalKey: hospitalKey),
+  );
+});
+
+final staffDepartmentsProvider =
+    FutureProvider<List<Map<String, dynamic>>>((ref) {
+  return _withScopedHospital(
+    ref,
+    emptyValue: const <Map<String, dynamic>>[],
+    load: (ctx) async {
+      if (!ctx.remoteEnabled) return const <Map<String, dynamic>>[];
+      final merged = <String, Map<String, dynamic>>{};
+      try {
+        final staffDepts = await ctx.remoteRepo.staffDepartments();
+        for (final row in staffDepts) {
+          final name = row['name']?.toString().trim() ?? '';
+          if (name.isEmpty || row['active'] == false) continue;
+          merged[name.toLowerCase()] = {
+            'name': name,
+            'staffDepartmentId': (row['id'] as num?)?.toInt(),
+          };
+        }
+      } on BackendConnectionException {
+        return const <Map<String, dynamic>>[];
+      } on BackendApiException {
+        // Non-admin roles may not access /api/staff/departments.
+      }
+      try {
+        final hospDepts = await ctx.remoteRepo.hospitalDepartments();
+        for (final row in hospDepts) {
+          final name = row['name']?.toString().trim() ?? '';
+          if (name.isEmpty || row['active'] == false) continue;
+          merged.putIfAbsent(
+            name.toLowerCase(),
+            () => {
+              'name': name,
+              'departmentUuid': row['id']?.toString(),
+            },
+          );
+        }
+      } on BackendConnectionException {
+        // Keep whatever was already collected.
+      } on BackendApiException {
+        // Keep whatever was already collected.
+      }
+      final list = merged.values.toList()
+        ..sort((a, b) => (a['name'] as String)
+            .toLowerCase()
+            .compareTo((b['name'] as String).toLowerCase()));
+      return list;
+    },
   );
 });
 
@@ -64,10 +122,18 @@ final ipdDoctorMembershipsProvider =
 
 final bedsListProvider = FutureProvider<List<BedModel>>((ref) {
   final db = ref.watch(appDatabaseProvider);
-  return _withScopedHospital(
+  return _loadRemoteOrLocal(
     ref,
     emptyValue: const <BedModel>[],
-    load: (ctx) => db.hmsDao.getAllBeds(hospitalKey: ctx.hospitalKey),
+    remote: (hospitalKey, repo) async {
+      final remoteBeds = await repo.beds();
+      await db.hmsDao.upsertRemoteBedsCache(
+        remoteBeds,
+        hospitalKey: hospitalKey,
+      );
+      return db.hmsDao.getAllBeds(hospitalKey: hospitalKey);
+    },
+    local: (hospitalKey) => db.hmsDao.getAllBeds(hospitalKey: hospitalKey),
   );
 });
 
@@ -75,16 +141,34 @@ final bedsListProvider = FutureProvider<List<BedModel>>((ref) {
 
 final appointmentsListProvider = FutureProvider<List<AppointmentModel>>((ref) {
   final db = ref.watch(appDatabaseProvider);
-  return _withScopedHospital(
+  return _loadRemoteOrLocal(
     ref,
     emptyValue: const <AppointmentModel>[],
-    load: (ctx) => db.hmsDao.getAllAppointments(hospitalKey: ctx.hospitalKey),
+    remote: (hospitalKey, repo) async {
+      try {
+        final remoteApts = await repo.appointments();
+        await db.hmsDao.upsertRemoteAppointmentsCache(
+          remoteApts,
+          hospitalKey: hospitalKey,
+        );
+      } on BackendApiException catch (e) {
+        if (e.statusCode != 403) rethrow;
+      }
+      return db.hmsDao.getAllAppointments(hospitalKey: hospitalKey);
+    },
+    local: (hospitalKey) =>
+        db.hmsDao.getAllAppointments(hospitalKey: hospitalKey),
   );
 });
 
 // ── OPD Visits Providers ────────────────────────────────────────────────────
 
-final opdQueueProvider = FutureProvider<List<OpdVisitModel>>((ref) {
+final opdQueueProvider = FutureProvider<List<OpdVisitModel>>((ref) async {
+  final user = ref.watch(sessionProvider).user;
+  if (user?.isRemote == true &&
+      !remoteRoleCanAccessModule(user!.role, Modules.opd)) {
+    return const [];
+  }
   final db = ref.watch(appDatabaseProvider);
   return _withScopedHospital(
     ref,
@@ -334,7 +418,14 @@ final labOrdersListProvider = FutureProvider<List<LabOrderModel>>((ref) {
   return _loadRemoteOrLocal(
     ref,
     emptyValue: const <LabOrderModel>[],
-    remote: (_, repo) => repo.labOrders(),
+    remote: (hospitalKey, repo) async {
+      final remoteOrders = await repo.labOrders();
+      await db.hmsDao.upsertRemoteLabOrdersCache(
+        remoteOrders,
+        hospitalKey: hospitalKey,
+      );
+      return db.hmsDao.getAllLabOrders(hospitalKey: hospitalKey);
+    },
     local: (hospitalKey) =>
         db.hmsDao.getAllLabOrders(hospitalKey: hospitalKey),
   );
@@ -346,12 +437,16 @@ final labOrderDetailProvider =
   return _loadRemoteOrLocal(
     ref,
     emptyValue: null,
-    remote: (_, repo) async {
+    remote: (hospitalKey, repo) async {
       final orders = await repo.labOrders();
+      await db.hmsDao.upsertRemoteLabOrdersCache(
+        orders,
+        hospitalKey: hospitalKey,
+      );
       for (final order in orders) {
         if (order.orderNo == orderNo) return order;
       }
-      return null;
+      return db.hmsDao.getLabOrderById(orderNo, hospitalKey: hospitalKey);
     },
     local: (hospitalKey) =>
         db.hmsDao.getLabOrderById(orderNo, hospitalKey: hospitalKey),
@@ -365,13 +460,26 @@ final medicinesListProvider = FutureProvider<List<MedicineModel>>((ref) {
   return _loadRemoteOrLocal(
     ref,
     emptyValue: const <MedicineModel>[],
-    remote: (_, repo) => repo.medicines(),
+    remote: (hospitalKey, repo) async {
+      final meds = await repo.medicines();
+      await db.hmsDao.upsertRemoteMedicinesCache(
+        meds,
+        hospitalKey: hospitalKey,
+      );
+      return meds;
+    },
     local: (hospitalKey) =>
         db.hmsDao.getAllMedicines(hospitalKey: hospitalKey),
   );
 });
 
-final lowStockMedicinesProvider = FutureProvider<List<MedicineModel>>((ref) {
+final lowStockMedicinesProvider =
+    FutureProvider<List<MedicineModel>>((ref) async {
+  final user = ref.watch(sessionProvider).user;
+  if (user?.isRemote == true &&
+      !remoteRoleCanAccessModule(user!.role, Modules.pharmacy)) {
+    return const [];
+  }
   final db = ref.watch(appDatabaseProvider);
   return _loadRemoteOrLocal(
     ref,
@@ -383,7 +491,12 @@ final lowStockMedicinesProvider = FutureProvider<List<MedicineModel>>((ref) {
 });
 
 final nearExpiryBatchesProvider =
-    FutureProvider<List<MedicineBatchModel>>((ref) {
+    FutureProvider<List<MedicineBatchModel>>((ref) async {
+  final user = ref.watch(sessionProvider).user;
+  if (user?.isRemote == true &&
+      !remoteRoleCanAccessModule(user!.role, Modules.pharmacy)) {
+    return const [];
+  }
   final db = ref.watch(appDatabaseProvider);
   return _loadRemoteOrLocal(
     ref,
@@ -399,7 +512,11 @@ final allBatchesProvider = FutureProvider<List<MedicineBatchModel>>((ref) {
   return _loadRemoteOrLocal(
     ref,
     emptyValue: const <MedicineBatchModel>[],
-    remote: (_, repo) => repo.batches(),
+    remote: (hospitalKey, repo) async {
+      final rows = await repo.batches();
+      await db.hmsDao.upsertRemoteBatchesCache(rows, hospitalKey: hospitalKey);
+      return rows;
+    },
     local: (hospitalKey) => db.hmsDao.getAllBatches(hospitalKey: hospitalKey),
   );
 });
@@ -409,7 +526,14 @@ final allSuppliersProvider = FutureProvider<List<SupplierModel>>((ref) {
   return _loadRemoteOrLocal(
     ref,
     emptyValue: const <SupplierModel>[],
-    remote: (_, repo) => repo.suppliers(),
+    remote: (hospitalKey, repo) async {
+      final rows = await repo.suppliers();
+      await db.hmsDao.upsertRemoteSuppliersCache(
+        rows,
+        hospitalKey: hospitalKey,
+      );
+      return rows;
+    },
     local: (hospitalKey) =>
         db.hmsDao.getAllSuppliers(hospitalKey: hospitalKey),
   );
@@ -443,7 +567,14 @@ final invoicesListProvider = FutureProvider<List<InvoiceModel>>((ref) {
   return _loadRemoteOrLocal(
     ref,
     emptyValue: const <InvoiceModel>[],
-    remote: (_, repo) => repo.invoices(),
+    remote: (hospitalKey, repo) async {
+      final remoteInvoices = await repo.invoices();
+      await db.hmsDao.upsertRemoteInvoicesCache(
+        remoteInvoices,
+        hospitalKey: hospitalKey,
+      );
+      return db.hmsDao.getAllInvoices(hospitalKey: hospitalKey);
+    },
     local: (hospitalKey) =>
         db.hmsDao.getAllInvoices(hospitalKey: hospitalKey),
   );
@@ -455,15 +586,19 @@ final invoiceDetailProvider =
   return _loadRemoteOrLocal(
     ref,
     emptyValue: null,
-    remote: (_, repo) async {
+    remote: (hospitalKey, repo) async {
       final invoices = await repo.invoices();
+      await db.hmsDao.upsertRemoteInvoicesCache(
+        invoices,
+        hospitalKey: hospitalKey,
+      );
       for (final invoice in invoices) {
         if (invoice.invoiceNo == invoiceNo ||
             invoice.id.toString() == invoiceNo) {
           return invoice;
         }
       }
-      return null;
+      return db.hmsDao.getInvoiceById(invoiceNo, hospitalKey: hospitalKey);
     },
     local: (hospitalKey) =>
         db.hmsDao.getInvoiceById(invoiceNo, hospitalKey: hospitalKey),
@@ -483,7 +618,14 @@ final auditLogsProvider = FutureProvider<List<AuditLogModel>>((ref) {
 
 // ── Dashboard Aggregates Provider ───────────────────────────────────────────
 
-final dashboardStatsProvider = FutureProvider<Map<String, dynamic>>((ref) {
+final dashboardStatsProvider =
+    FutureProvider<Map<String, dynamic>>((ref) async {
+  final user = ref.watch(sessionProvider).user;
+  if (user?.isRemote == true &&
+      !const {'ADMIN', 'HOSPITAL_ADMIN', 'HOSPITAL_SUPER_ADMIN'}
+          .contains(user!.role.trim().toUpperCase().replaceAll(' ', '_'))) {
+    return const {};
+  }
   final db = ref.watch(appDatabaseProvider);
   final today = DateTime.now().toIso8601String().substring(0, 10);
   return _withScopedHospital(
@@ -544,7 +686,13 @@ final dashboardStatsProvider = FutureProvider<Map<String, dynamic>>((ref) {
 
 // ── Reports Aggregates Provider ─────────────────────────────────────────────
 
-final reportsDataProvider = FutureProvider<Map<String, dynamic>>((ref) {
+final reportsDataProvider = FutureProvider<Map<String, dynamic>>((ref) async {
+  final user = ref.watch(sessionProvider).user;
+  if (user?.isRemote == true &&
+      !const {'ADMIN', 'HOSPITAL_ADMIN', 'HOSPITAL_SUPER_ADMIN', 'ACCOUNTS'}
+          .contains(user!.role.trim().toUpperCase().replaceAll(' ', '_'))) {
+    return const {};
+  }
   final db = ref.watch(appDatabaseProvider);
   final now = DateTime.now();
   final firstOfMonth = DateTime(now.year, now.month, 1);

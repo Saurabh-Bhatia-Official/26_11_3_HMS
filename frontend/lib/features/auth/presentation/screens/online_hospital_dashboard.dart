@@ -5,6 +5,7 @@ import 'package:hospital_management/core/auth/online_hospital_session.dart';
 import 'package:hospital_management/core/cache/tenant_cache.dart';
 import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
+import 'package:hospital_management/core/widgets/hospital_identity_card.dart';
 import 'package:hospital_management/data/remote/online_clinical_api.dart';
 
 const _appointmentStatuses = [
@@ -26,6 +27,11 @@ final onlineHospitalDashboardStatsProvider =
     throw const OnlineApiException(
         'Sign in to your Hospital account to view dashboard statistics.',
         statusCode: 401);
+  }
+  if (!_canReadDashboard(session.user?.role)) {
+    throw const OnlineApiException(
+        'Dashboard statistics are not available for this role.',
+        statusCode: 403);
   }
   final scopedKey = hospitalKey!.trim();
   final guard = TenantLiveGuard(ref, scopedKey);
@@ -57,7 +63,10 @@ class OnlineHospitalDashboardScreen extends ConsumerWidget {
     final hospital = session.hospital;
     final user = session.user;
     final colors = Theme.of(context).colorScheme;
-    final dashboard = ref.watch(onlineHospitalDashboardStatsProvider);
+    final canReadDashboard = _canReadDashboard(user?.role);
+    final dashboard = canReadDashboard
+        ? ref.watch(onlineHospitalDashboardStatsProvider)
+        : const AsyncData(<String, dynamic>{});
 
     return Scaffold(
       appBar: AppBar(
@@ -104,7 +113,13 @@ class OnlineHospitalDashboardScreen extends ConsumerWidget {
                   : hospital == null || user == null
                       ? _buildError(context, ref, session.error, colors)
                       : _buildHospitalContent(
-                          context, ref, hospital, user, colors, dashboard),
+                          context,
+                          ref,
+                          hospital,
+                          user,
+                          colors,
+                          dashboard,
+                          canReadDashboard),
             ),
           ),
         ),
@@ -118,57 +133,71 @@ class OnlineHospitalDashboardScreen extends ConsumerWidget {
       OnlineHospitalProfile hospital,
       OnlineHospitalUser user,
       ColorScheme colors,
-      AsyncValue<Map<String, dynamic>> dashboard) {
+      AsyncValue<Map<String, dynamic>> dashboard,
+      bool canReadDashboard) {
     return ListView(
       children: [
         _hospitalProfileCard(context, hospital, user),
         const SizedBox(height: 16),
-        Text('Hospital overview',
-            style: Theme.of(context).textTheme.titleLarge),
-        const SizedBox(height: 12),
-        dashboard.when(
-          loading: () => const Padding(
-            padding: EdgeInsets.symmetric(vertical: 48),
-            child: Center(child: CircularProgressIndicator()),
+        if (canReadDashboard) ...[
+          Text('Hospital overview',
+              style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 12),
+          dashboard.when(
+            loading: () => const Padding(
+              padding: EdgeInsets.symmetric(vertical: 48),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+            error: (error, _) => _dashboardError(context, ref, error, colors),
+            data: (stats) => _dashboardContent(context, stats, colors),
           ),
-          error: (error, _) => _dashboardError(context, ref, error, colors),
-          data: (stats) => _dashboardContent(context, stats, colors),
-        ),
-        const SizedBox(height: 16),
-        FilledButton.icon(
-          onPressed: () => context.go(AppRoutes.onlineClinical),
-          icon: const Icon(Icons.cloud_queue),
-          label: const Text('Open online clinical workspace'),
-        ),
+        ] else ...[
+          const SizedBox(height: 20),
+          const Text('Dashboard statistics are not available for this role.'),
+        ],
+        if (_canOpenClinicalWorkspace(user.role)) ...[
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: () => context.go(AppRoutes.onlineClinical),
+            icon: const Icon(Icons.cloud_queue),
+            label: const Text('Open online clinical workspace'),
+          ),
+        ],
       ],
     );
   }
 
   Widget _hospitalProfileCard(BuildContext context,
       OnlineHospitalProfile hospital, OnlineHospitalUser user) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(hospital.name,
-                style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 8),
-            Text('${hospital.type} · ${hospital.code}'),
-            const SizedBox(height: 12),
-            Text('Hospital ID: ${hospital.hospitalId}'),
-            Text('Signed in as: ${user.fullName} (${user.username})'),
-            Text('Role: ${user.role}'),
-            if (hospital.address?.isNotEmpty == true)
-              Text('Address: ${hospital.address}'),
-            if (hospital.email?.isNotEmpty == true)
-              Text('Email: ${hospital.email}'),
-            if (hospital.phone?.isNotEmpty == true)
-              Text('Phone: ${hospital.phone}'),
-          ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        HospitalIdentityCard(
+          hospitalName: hospital.name,
+          hospitalId: hospital.hospitalId,
+          status: 'APPROVED',
+          subtitle: '${hospital.type} · ${hospital.code}',
         ),
-      ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Signed in as: ${user.fullName} (${user.username})'),
+                Text('Role: ${user.role}'),
+                if (hospital.address?.isNotEmpty == true)
+                  Text('Address: ${hospital.address}'),
+                if (hospital.email?.isNotEmpty == true)
+                  Text('Email: ${hospital.email}'),
+                if (hospital.phone?.isNotEmpty == true)
+                  Text('Phone: ${hospital.phone}'),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -344,6 +373,15 @@ class OnlineHospitalDashboardScreen extends ConsumerWidget {
     );
   }
 }
+
+bool _canReadDashboard(String? role) => const {
+      'ADMIN',
+      'HOSPITAL_ADMIN',
+      'HOSPITAL_SUPER_ADMIN',
+    }.contains(role?.trim().toUpperCase().replaceAll(' ', '_'));
+
+bool _canOpenClinicalWorkspace(String role) => const {'DOCTOR', 'RECEPTIONIST'}
+    .contains(role.trim().toUpperCase().replaceAll(' ', '_'));
 
 const _dashboardCountKeys = [
   'totalPatients',

@@ -150,8 +150,10 @@ class BusinessApiTests {
     @Test
     void invoiceTotalsAndPaymentsAreCalculatedAndHospitalScoped() throws Exception {
         String billingToken = login("accounts1");
+        String invoiceUuid = UUID.randomUUID().toString();
         String invoiceJson = """
                 {
+                  "uuid": "%s",
                   "patientId": %d,
                   "patientName": "Test Patient",
                   "uhid": "%s",
@@ -161,7 +163,7 @@ class BusinessApiTests {
                     {"itemType":"service","description":"Consultation","qty":2,"unitPricePaise":1000,"discountPaise":0,"taxRatePct":10}
                   ]
                 }
-                """.formatted(patient.getId(), patient.getUhid());
+                """.formatted(invoiceUuid, patient.getId(), patient.getUhid());
         MvcResult created = mvc.perform(post("/api/billing/invoices")
                         .header("Authorization", bearer(billingToken))
                         .contentType(MediaType.APPLICATION_JSON).content(invoiceJson))
@@ -172,6 +174,14 @@ class BusinessApiTests {
                 .andExpect(jsonPath("$.duePaise").value(2100))
                 .andReturn();
         long invoiceId = mapper.readTree(created.getResponse().getContentAsString()).path("id").asLong();
+
+        // Offline retry with same client UUID returns the existing invoice without duplicating it.
+        mvc.perform(post("/api/billing/invoices")
+                        .header("Authorization", bearer(billingToken))
+                        .contentType(MediaType.APPLICATION_JSON).content(invoiceJson))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(invoiceId));
+        assertEquals(1L, invoices.count());
 
         String idempotencyKey = UUID.randomUUID().toString();
         String paymentRequest = mapper.writeValueAsString(Map.of("paymentMode", "cash", "amountPaise", 2000,
@@ -870,16 +880,29 @@ class BusinessApiTests {
                         .content("{\"name\":\"Unauthorized test\",\"pricePaise\":100,\"turnaroundHours\":1}"))
                 .andExpect(status().isForbidden());
 
+        String labOrderUuid = UUID.randomUUID().toString();
+        String labOrderPayload = mapper.writeValueAsString(Map.of(
+                "uuid", labOrderUuid,
+                "patientId", patient.getId(),
+                "patientName", patient.getName(), "uhid", patient.getUhid(),
+                "visitUuid", visitUuid,
+                "doctorId", doctor.getId(), "testId", testId));
         MvcResult orderResult = mvc.perform(post("/api/lab/orders")
                         .header("Authorization", bearer(doctorToken)).contentType(MediaType.APPLICATION_JSON)
-                        .content(mapper.writeValueAsString(Map.of("patientId", patient.getId(),
-                                "patientName", patient.getName(), "uhid", patient.getUhid(),
-                                "visitUuid", visitUuid,
-                                "doctorId", doctor.getId(), "testId", testId))))
+                        .content(labOrderPayload))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("pending"))
                 .andExpect(jsonPath("$.visitId").value(visitId))
                 .andReturn();
         long orderId = mapper.readTree(orderResult.getResponse().getContentAsString()).path("id").asLong();
+        // Offline retry with same client UUID returns existing lab order idempotently.
+        mvc.perform(post("/api/lab/orders")
+                        .header("Authorization", bearer(doctorToken)).contentType(MediaType.APPLICATION_JSON)
+                        .content(labOrderPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(orderId));
+        mvc.perform(get("/api/lab/orders").header("Authorization", bearer(doctorToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)));
         mvc.perform(get("/api/lab/orders").header("Authorization", bearer(login("doctor2"))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(0)));

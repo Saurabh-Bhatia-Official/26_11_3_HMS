@@ -19,11 +19,15 @@ class AppointmentModel {
     this.departmentId = 0,
     this.createdAt = '',
     this.updatedAt = '',
+    this.uuid = '',
+    this.patientUuid = '',
+    this.doctorUuid = '',
+    this.startsAt = '',
   });
 
   factory AppointmentModel.fromMap(Map<String, dynamic> map) {
     return AppointmentModel(
-      id: map['id'] as int? ?? 0,
+      id: (map['id'] as num?)?.toInt() ?? 0,
       tokenNo: map['token_no'] as String? ?? '01',
       patientName: map['patient_name'] as String? ?? '',
       uhid: map['uhid'] as String? ?? '',
@@ -34,11 +38,15 @@ class AppointmentModel {
       status: map['status'] as String? ?? 'Scheduled',
       visitType: map['visit_type'] as String? ?? 'Scheduled',
       notes: map['notes'] as String? ?? '',
-      patientId: map['patient_id'] as int? ?? 0,
-      doctorId: map['doctor_id'] as int? ?? 0,
-      departmentId: map['department_id'] as int? ?? 0,
+      patientId: (map['patient_id'] as num?)?.toInt() ?? 0,
+      doctorId: (map['doctor_id'] as num?)?.toInt() ?? 0,
+      departmentId: (map['department_id'] as num?)?.toInt() ?? 0,
       createdAt: map['created_at'] as String? ?? '',
       updatedAt: map['updated_at'] as String? ?? '',
+      uuid: map['uuid'] as String? ?? '',
+      patientUuid: map['patient_uuid'] as String? ?? '',
+      doctorUuid: map['doctor_uuid'] as String? ?? '',
+      startsAt: map['starts_at'] as String? ?? '',
     );
   }
 
@@ -60,6 +68,10 @@ class AppointmentModel {
   final int departmentId;
   final String createdAt;
   final String updatedAt;
+  final String uuid;
+  final String patientUuid;
+  final String doctorUuid;
+  final String startsAt;
 
   bool get isScheduled => status.toLowerCase() == 'scheduled';
   bool get isInProgress => status.toLowerCase() == 'in_progress';
@@ -84,6 +96,10 @@ class AppointmentModel {
         'department_id': departmentId,
         'created_at': createdAt,
         'updated_at': updatedAt,
+        if (uuid.isNotEmpty) 'uuid': uuid,
+        if (patientUuid.isNotEmpty) 'patient_uuid': patientUuid,
+        if (doctorUuid.isNotEmpty) 'doctor_uuid': doctorUuid,
+        if (startsAt.isNotEmpty) 'starts_at': startsAt,
       };
 
   String toJson() => jsonEncode(toMap());
@@ -105,6 +121,10 @@ class AppointmentModel {
     int? departmentId,
     String? createdAt,
     String? updatedAt,
+    String? uuid,
+    String? patientUuid,
+    String? doctorUuid,
+    String? startsAt,
   }) {
     return AppointmentModel(
       id: id ?? this.id,
@@ -123,6 +143,10 @@ class AppointmentModel {
       departmentId: departmentId ?? this.departmentId,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      uuid: uuid ?? this.uuid,
+      patientUuid: patientUuid ?? this.patientUuid,
+      doctorUuid: doctorUuid ?? this.doctorUuid,
+      startsAt: startsAt ?? this.startsAt,
     );
   }
 

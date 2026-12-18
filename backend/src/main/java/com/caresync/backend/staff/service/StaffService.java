@@ -11,12 +11,16 @@ import com.caresync.backend.staff.entity.Department;
 import com.caresync.backend.staff.entity.StaffMember;
 import com.caresync.backend.staff.repository.StaffDepartmentRepository;
 import com.caresync.backend.staff.repository.StaffRepository;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -149,8 +153,45 @@ public class StaffService {
                                      org.springframework.data.domain.Pageable pageable) {
         String normalizedRole = role == null || role.isBlank() ? null : role.trim().toLowerCase(Locale.ROOT);
         String normalizedQuery = query == null || query.isBlank() ? null : query.trim().toLowerCase(Locale.ROOT);
-        return staff.searchHospitalStaff(access.hospitalId(), normalizedQuery, normalizedRole,
-                departmentId, active, pageable);
+        return staff.findAll(
+                hospitalStaffSpecification(access.hospitalId(), normalizedQuery, normalizedRole, departmentId, active),
+                pageable);
+    }
+
+    /**
+     * Dynamically constructs tenant-scoped Staff predicates so unused filters are omitted
+     * rather than bound as untyped null SQL parameters against PostgreSQL.
+     */
+    private static Specification<StaffMember> hospitalStaffSpecification(
+            long hospitalId, String normalizedQuery, String normalizedRole, Long departmentId, Boolean active) {
+        return (root, criteriaQuery, cb) -> {
+            Class<?> resultType = criteriaQuery == null ? null : criteriaQuery.getResultType();
+            if (resultType != Long.class && resultType != long.class) {
+                root.fetch("department", JoinType.LEFT);
+            }
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("hospitalId"), hospitalId));
+            predicates.add(cb.isFalse(root.get("deleted")));
+
+            if (normalizedQuery != null) {
+                String pattern = "%" + normalizedQuery + "%";
+                predicates.add(cb.or(
+                        cb.like(cb.lower(root.get("name")), pattern),
+                        cb.like(cb.lower(cb.coalesce(root.get("email"), "")), pattern),
+                        cb.like(cb.lower(root.get("phone")), pattern),
+                        cb.like(cb.lower(cb.coalesce(root.get("registrationNumber"), "")), pattern)));
+            }
+            if (normalizedRole != null) {
+                predicates.add(cb.equal(cb.lower(root.get("role")), normalizedRole));
+            }
+            if (departmentId != null) {
+                predicates.add(cb.equal(root.get("department").get("id"), departmentId));
+            }
+            if (active != null) {
+                predicates.add(cb.equal(root.get("active"), active));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
     }
 
     private void validateDepartmentFilter(Long departmentId) {

@@ -134,6 +134,49 @@ class WardControllerTests {
     }
 
     @Test
+    void hospitalAdministratorCanUpdateOwnWard() throws Exception {
+        Ward ward = wardRepository.saveAndFlush(new Ward(
+                TEST_HOSPITAL_ID, "General Ward", "GW-01", "Original"
+        ));
+
+        mvc.perform(put("/api/v1/facilities/wards/" + ward.getId())
+                        .header("Authorization", hospital42Token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "General Medicine",
+                                  "wardCode": "GM-01",
+                                  "description": "Updated description"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("General Medicine"))
+                .andExpect(jsonPath("$.wardCode").value("GM-01"))
+                .andExpect(jsonPath("$.description").value("Updated description"));
+    }
+
+    @Test
+    void hospitalAdministratorCanDeactivateAndReactivateOwnWard() throws Exception {
+        Ward ward = wardRepository.saveAndFlush(new Ward(
+                TEST_HOSPITAL_ID, "General Ward", "GW-01", ""
+        ));
+
+        mvc.perform(patch("/api/v1/facilities/wards/" + ward.getId() + "/status")
+                        .header("Authorization", hospital42Token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.active").value(false));
+
+        mvc.perform(patch("/api/v1/facilities/wards/" + ward.getId() + "/status")
+                        .header("Authorization", hospital42Token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.active").value(true));
+    }
+
+    @Test
     void duplicateWardCodeInSameHospitalReturnsConflict() throws Exception {
         wardRepository.save(new Ward(
                 TEST_HOSPITAL_ID, "General Ward", "GW-01", "Existing ward"

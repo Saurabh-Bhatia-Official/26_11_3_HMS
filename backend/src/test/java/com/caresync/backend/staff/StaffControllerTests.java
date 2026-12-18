@@ -149,6 +149,87 @@ class StaffControllerTests {
     }
 
     @Test
+    void searchSupportsNameEmailPhoneRegNoEmptyStringsAndDeletedExclusion() throws Exception {
+        String token = login(adminOne, hospitalOne);
+        Department cardiology = departments.saveAndFlush(new Department(hospitalOne.getHospitalId(), "Cardiology", ""));
+        Department pharmacyDept = departments.saveAndFlush(new Department(hospitalOne.getHospitalId(), "Pharmacy", ""));
+
+        staff.saveAndFlush(new StaffMember(
+                hospitalOne.getHospitalId(), "Dr. Aarav Mehta", "Male", null, "9811122233",
+                "aarav.mehta@caresync.org", "", "doctor", cardiology, "MD", "MCI-CARD-77",
+                null, "Cardiology", 80000, 40000, 7, 30, true));
+        staff.saveAndFlush(new StaffMember(
+                hospitalOne.getHospitalId(), "Neha Kapoor", "Female", null, "9900088877",
+                "neha.kapoor@caresync.org", "", "pharmacist", pharmacyDept, "B.Pharm", "PHARM-42",
+                null, "", 0, 0, 7, 30, false));
+        StaffMember deletedMember = new StaffMember(
+                hospitalOne.getHospitalId(), "Deleted Aarav", "Male", null, "9811100000",
+                "deleted.aarav@caresync.org", "", "doctor", cardiology, "MBBS", "MCI-DEL-99",
+                null, "Cardiology", 50000, 25000, 7, 30, true);
+        deletedMember.markDeleted();
+        staff.saveAndFlush(deletedMember);
+        staff.saveAndFlush(new StaffMember(
+                hospitalTwo.getHospitalId(), "Hospital Two Aarav", "Male", null, "9811122233",
+                "aarav.two@caresync.org", "", "doctor", null, "MD", "MCI-CARD-77",
+                null, "Cardiology", 80000, 40000, 7, 30, true));
+
+        // Search by name (case-insensitive, excludes deleted and cross-hospital)
+        mvc.perform(get("/api/staff").header("Authorization", bearer(token)).param("query", "AARAV"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].name").value("Dr. Aarav Mehta"));
+
+        // Search by email
+        mvc.perform(get("/api/staff").header("Authorization", bearer(token)).param("query", "neha.kapoor@caresync"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].name").value("Neha Kapoor"));
+
+        // Search by phone
+        mvc.perform(get("/api/staff").header("Authorization", bearer(token)).param("query", "98111222"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].name").value("Dr. Aarav Mehta"));
+
+        // Search by registration number
+        mvc.perform(get("/api/staff").header("Authorization", bearer(token)).param("query", "pharm-42"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].name").value("Neha Kapoor"));
+
+        // Empty / whitespace search strings return all non-deleted active+inactive hospital staff
+        mvc.perform(get("/api/staff").header("Authorization", bearer(token)).param("query", ""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(2)));
+        mvc.perform(get("/api/staff").header("Authorization", bearer(token)).param("query", "   "))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(2)));
+
+        // Role, department, active/inactive, and combined filters
+        mvc.perform(get("/api/staff").header("Authorization", bearer(token)).param("role", "DOCTOR"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].name").value("Dr. Aarav Mehta"));
+        mvc.perform(get("/api/staff").header("Authorization", bearer(token))
+                        .param("departmentId", pharmacyDept.getId().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].name").value("Neha Kapoor"));
+        mvc.perform(get("/api/staff").header("Authorization", bearer(token)).param("active", "false"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].name").value("Neha Kapoor"));
+        mvc.perform(get("/api/staff").header("Authorization", bearer(token))
+                        .param("query", "mehta")
+                        .param("role", "doctor")
+                        .param("departmentId", cardiology.getId().toString())
+                        .param("active", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].name").value("Dr. Aarav Mehta"));
+    }
+
+    @Test
     void crossHospitalReadUpdateAndDeleteAreNotFound() throws Exception {
         StaffMember target = staff.saveAndFlush(newStaff(hospitalOne.getHospitalId(), "Tenant One Staff", "staff", true));
         String otherToken = login(adminTwo, hospitalTwo);

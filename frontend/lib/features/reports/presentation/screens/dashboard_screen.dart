@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/cache/tenant_cache.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/permissions/permission_service.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart'
@@ -12,6 +13,7 @@ import 'package:hospital_management/core/providers/hms_providers.dart'
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
 import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/router/app_routes.dart';
+import 'package:hospital_management/core/widgets/hospital_identity_card.dart';
 import 'package:hospital_management/core/widgets/kpi_card.dart';
 import 'package:hospital_management/core/widgets/section_header.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
@@ -44,6 +46,20 @@ class DashboardStats {
   final int lowStockMedicines;
 
   double get bedOccupancyRate => totalBeds == 0 ? 0.0 : bedOccupancyPercentage;
+
+  static const empty = DashboardStats(
+    todayOpdPatients: 0,
+    todayOpdVisits: 0,
+    todayAppointments: 0,
+    currentAdmissions: 0,
+    todayRevenuePaise: 0,
+    availableBeds: 0,
+    totalBeds: 0,
+    occupiedBeds: 0,
+    bedOccupancyPercentage: 0,
+    pendingLabOrders: 0,
+    lowStockMedicines: 0,
+  );
 }
 
 const _emptyDashboardStats = DashboardStats(
@@ -61,6 +77,10 @@ const _emptyDashboardStats = DashboardStats(
 );
 
 final dashboardStatsProvider = FutureProvider<DashboardStats>((ref) async {
+  final user = ref.watch(sessionProvider).user;
+  if (user?.isRemote == true && !_canViewHospitalDashboard(user!.role)) {
+    return DashboardStats.empty;
+  }
   final hospitalKey = ref.watch(activeHospitalKeyProvider);
   if (!TenantScope.isScopedHospitalKey(hospitalKey)) {
     return _emptyDashboardStats;
@@ -101,6 +121,12 @@ final dashboardStatsProvider = FutureProvider<DashboardStats>((ref) async {
   return stats;
 });
 
+bool _canViewHospitalDashboard(String role) => const {
+      'ADMIN',
+      'HOSPITAL_ADMIN',
+      'HOSPITAL_SUPER_ADMIN',
+    }.contains(role.trim().toUpperCase().replaceAll(' ', '_'));
+
 class DashboardScreen extends ConsumerWidget {
   const DashboardScreen({super.key});
 
@@ -112,6 +138,17 @@ class DashboardScreen extends ConsumerWidget {
     final bedsAsync = ref.watch(bedsListProvider);
     final queueAsync = ref.watch(opdQueueProvider);
     final checker = ref.watch(permissionCheckerProvider);
+    final user = ref.watch(currentUserProvider);
+    final activeHospital = ref.watch(activeHospitalProvider);
+    final hospitalName = user?.hospitalName ??
+        activeHospital?.name ??
+        ref.watch(hospitalNameProvider).value ??
+        'CareSync Hospital';
+    final publicHospitalId = user?.publicHospitalId ??
+        (user?.hospitalId?.toString()) ??
+        activeHospital?.id.toString();
+    final hospitalStatus =
+        user?.hospitalStatus ?? activeHospital?.status ?? 'Active';
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -134,33 +171,51 @@ class DashboardScreen extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (publicHospitalId != null) ...[
+                    HospitalIdentityCard(
+                      hospitalName: hospitalName,
+                      hospitalId: publicHospitalId,
+                      status: hospitalStatus,
+                      subtitle: user != null
+                          ? 'Signed in as ${user.fullName} (${user.role})'
+                          : null,
+                      compact: true,
+                    ),
+                    const Gap(20),
+                  ],
                   // ── Welcome Banner ─────────────────────────────────────────
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Hospital Operations Overview',
-                            style: Theme.of(context)
-                                .textTheme
-                                .headlineMedium
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                          ),
-                          const Gap(4),
-                          Text(
-                            'Real-time status across OPD, IPD, Wards, Laboratory, and Billing',
-                            style:
-                                TextStyle(color: colorScheme.onSurfaceVariant),
-                          ),
-                        ],
-                      ),
-                      Wrap(
-                        spacing: 12,
-                        children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 16,
+                      runSpacing: 12,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Hospital Operations Overview',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .headlineMedium
+                                  ?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                            ),
+                            const Gap(4),
+                            Text(
+                              'Real-time status across OPD, IPD, Wards, Laboratory, and Billing',
+                              style: TextStyle(
+                                  color: colorScheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                        Wrap(
+                          spacing: 12,
+                          runSpacing: 10,
+                          children: [
                           OutlinedButton.icon(
                             onPressed: () {
                               final stats = statsAsync.value;
@@ -205,9 +260,10 @@ class DashboardScreen extends ConsumerWidget {
                                   const Icon(Icons.add_task_rounded, size: 18),
                               label: const Text('Book Appointment'),
                             ),
-                        ],
-                      ),
-                    ],
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                   const Gap(24),
 

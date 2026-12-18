@@ -194,6 +194,14 @@ class _IpdAdmissionScreenState extends ConsumerState<IpdAdmissionScreen> {
               if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
                 return;
               }
+              if ((ref.read(sessionProvider).user?.isHospitalScopedRemote ??
+                      false) &&
+                  !hospitalKey.startsWith('local_id:')) {
+                await ref.read(hmsSyncServiceProvider).syncPending();
+                if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                  return;
+                }
+              }
               ref.invalidate(ipdAdmissionDetailProvider(_parsedAdmissionId));
               ref.invalidate(ipdAdmissionsListProvider);
               ref.invalidate(bedsListProvider);

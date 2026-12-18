@@ -47,7 +47,16 @@ public final class BillingDtos {
             @Min(0) @Max(1000000000000L) long discountPaise,
             @Size(max = 300) String discountReason,
             @Size(max = 1000) String notes,
-            @NotEmpty List<@NotNull @Valid InvoiceItemRequest> items) {}
+            @NotEmpty List<@NotNull @Valid InvoiceItemRequest> items,
+            @Pattern(regexp = "(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+            String uuid) {
+        public InvoiceRequest(long patientId, String patientName, String uhid, String invoiceType, Long visitId,
+                              String visitUuid, Long admissionId, String admissionUuid, long discountPaise,
+                              String discountReason, String notes, List<InvoiceItemRequest> items) {
+            this(patientId, patientName, uhid, invoiceType, visitId, visitUuid, admissionId, admissionUuid,
+                    discountPaise, discountReason, notes, items, null);
+        }
+    }
 
     public record PaymentRequest(
             @NotBlank @Pattern(regexp = "(?i)cash|card|upi|cheque|advance|insurance") String paymentMode,

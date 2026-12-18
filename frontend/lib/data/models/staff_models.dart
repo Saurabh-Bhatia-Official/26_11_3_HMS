@@ -20,11 +20,13 @@ class StaffModel {
     this.photoPath = '',
     this.createdAt = '',
     this.updatedAt = '',
+    this.serverId,
+    this.departmentId,
   });
 
   factory StaffModel.fromMap(Map<String, dynamic> map) {
     return StaffModel(
-      id: map['id'] as int? ?? 0,
+      id: (map['id'] as num?)?.toInt() ?? 0,
       uuid: map['uuid'] as String? ?? '',
       name: map['name'] as String? ?? '',
       role: map['role'] as String? ?? '',
@@ -32,7 +34,7 @@ class StaffModel {
       department: map['department'] as String? ?? '',
       phone: map['phone'] as String? ?? '',
       email: map['email'] as String? ?? '',
-      feePaise: map['consultation_fee'] as int? ?? 0,
+      feePaise: (map['consultation_fee'] as num?)?.toInt() ?? 0,
       status: map['status'] as String? ?? 'Active',
       gender: map['gender'] as String? ?? '',
       dob: map['dob'] as String? ?? '',
@@ -41,6 +43,8 @@ class StaffModel {
       photoPath: map['photo_path'] as String? ?? '',
       createdAt: map['created_at'] as String? ?? '',
       updatedAt: map['updated_at'] as String? ?? '',
+      serverId: (map['server_id'] as num?)?.toInt(),
+      departmentId: (map['department_id'] as num?)?.toInt(),
     );
   }
 
@@ -63,6 +67,10 @@ class StaffModel {
   final String photoPath;
   final String createdAt;
   final String updatedAt;
+  final int? serverId;
+  final int? departmentId;
+
+  int get effectiveServerId => serverId ?? id;
 
   String get feeFormatted =>
       feePaise > 0 ? '₹${(feePaise / 100).toStringAsFixed(2)}' : '-';
@@ -71,6 +79,8 @@ class StaffModel {
 
   Map<String, dynamic> toMap() => {
         if (id > 0) 'id': id,
+        if (serverId != null) 'server_id': serverId,
+        if (departmentId != null) 'department_id': departmentId,
         'uuid': uuid,
         'name': name,
         'role': role,
@@ -109,6 +119,8 @@ class StaffModel {
     String? photoPath,
     String? createdAt,
     String? updatedAt,
+    int? serverId,
+    int? departmentId,
   }) {
     return StaffModel(
       id: id ?? this.id,
@@ -128,6 +140,8 @@ class StaffModel {
       photoPath: photoPath ?? this.photoPath,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      serverId: serverId ?? this.serverId,
+      departmentId: departmentId ?? this.departmentId,
     );
   }
 

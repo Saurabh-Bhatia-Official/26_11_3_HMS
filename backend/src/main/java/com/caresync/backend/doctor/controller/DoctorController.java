@@ -3,6 +3,7 @@ package com.caresync.backend.doctor.controller;
 import com.caresync.backend.common.dto.PaginationRequest;
 import com.caresync.backend.common.dto.PaginationResponse;
 import com.caresync.backend.doctor.dto.DoctorProfileCreateRequest;
+import com.caresync.backend.doctor.dto.DoctorProvisionRequest;
 import com.caresync.backend.doctor.dto.DoctorProfileResponse;
 import com.caresync.backend.doctor.dto.DoctorProfileStatusRequest;
 import com.caresync.backend.doctor.dto.DoctorProfileUpdateRequest;
@@ -14,6 +15,7 @@ import com.caresync.backend.doctor.dto.DoctorScheduleRequest;
 import com.caresync.backend.doctor.dto.DoctorScheduleResponse;
 import com.caresync.backend.doctor.service.DoctorSchedulingService;
 import com.caresync.backend.doctor.service.DoctorProfileService;
+import com.caresync.backend.doctor.service.DoctorProvisioningService;
 import com.caresync.backend.security.BearerTokenFilter;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -43,10 +45,20 @@ import java.util.List;
 public class DoctorController {
     private final DoctorProfileService doctors;
     private final DoctorSchedulingService schedules;
+    private final DoctorProvisioningService provisioning;
 
-    public DoctorController(DoctorProfileService doctors, DoctorSchedulingService schedules) {
+    public DoctorController(DoctorProfileService doctors, DoctorSchedulingService schedules,
+                            DoctorProvisioningService provisioning) {
         this.doctors = doctors;
         this.schedules = schedules;
+        this.provisioning = provisioning;
+    }
+
+    @PostMapping("/provision")
+    @ResponseStatus(HttpStatus.CREATED)
+    public DoctorProfileResponse provision(@Valid @RequestBody DoctorProvisionRequest request,
+                                           @AuthenticationPrincipal BearerTokenFilter.AuthPrincipal actor) {
+        return provisioning.provision(request, actor);
     }
 
     @PostMapping

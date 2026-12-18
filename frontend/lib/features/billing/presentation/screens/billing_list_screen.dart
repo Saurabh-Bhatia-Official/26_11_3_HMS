@@ -2,11 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/tenant_context_provider.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/billing_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
+import 'package:hospital_management/data/remote/hms_sync_service.dart';
+import 'package:uuid/uuid.dart';
 
 class BillingListScreen extends ConsumerStatefulWidget {
   const BillingListScreen({super.key});
@@ -29,17 +33,23 @@ class _BillingListScreenState extends ConsumerState<BillingListScreen> {
   }
 
   Future<void> _markAsPaid(InvoiceModel item) async {
-    final hospitalKey =
-        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final hospitalKey = TenantScope.requireScopedHospitalKey(
+        ref.read(activeHospitalKeyProvider));
     final guard = TenantRequestGuard(hospitalKey);
     final db = ref.read(appDatabaseProvider);
     await db.hmsDao.updateInvoiceStatus(
       item.invoiceNo,
       'Paid',
       item.totalPaise,
+      paymentMode: item.paymentMode.isNotEmpty ? item.paymentMode : 'Cash',
       hospitalKey: hospitalKey,
     );
     if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+    if ((ref.read(sessionProvider).user?.isHospitalScopedRemote ?? false) &&
+        !hospitalKey.startsWith('local_id:')) {
+      await ref.read(hmsSyncServiceProvider).syncPending();
+      if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
+    }
     ref.invalidate(invoicesListProvider);
     ref.invalidate(dashboardStatsProvider);
     if (mounted) {
@@ -53,8 +63,8 @@ class _BillingListScreenState extends ConsumerState<BillingListScreen> {
   }
 
   void _confirmDeleteInvoice(InvoiceModel item) {
-    final hospitalKey =
-        TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
+    final hospitalKey = TenantScope.requireScopedHospitalKey(
+        ref.read(activeHospitalKeyProvider));
     final guard = TenantRequestGuard(hospitalKey);
     showDialog(
       context: context,
@@ -101,9 +111,50 @@ class _BillingListScreenState extends ConsumerState<BillingListScreen> {
     );
   }
 
-  void _showQuickInvoiceDialog() {
-    final patientsAsync = ref.read(patientListProvider);
-    final patients = patientsAsync.value ?? [];
+  /// Loads patients for the currently active hospital. A tenant switch can
+  /// invalidate an in-flight auto-dispose patient-list request; retry once
+  /// against the new active tenant rather than showing a transient stale-result
+  /// error to the user. The patient provider's tenant guards remain in place.
+  Future<List<dynamic>> _loadPatientsForInvoice() async {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await ref.read(patientListProvider.future);
+      } catch (error) {
+        final isStalePatientResult = error is TenantContextException &&
+            error.message.toLowerCase().contains('stale patient list');
+        final currentHospitalKey = ref.read(activeHospitalKeyProvider);
+
+        if (attempt == 0 &&
+            isStalePatientResult &&
+            TenantScope.isScopedHospitalKey(currentHospitalKey)) {
+          ref.invalidate(patientListProvider);
+          continue;
+        }
+        rethrow;
+      }
+    }
+
+    throw const TenantContextException(
+      'Could not load patients for the active hospital. Please try again.',
+    );
+  }
+
+  Future<void> _showQuickInvoiceDialog() async {
+    final remoteSession = ref.read(sessionProvider).user?.isRemote == true;
+    // Wait for the patient provider so a still-loading list is not mistaken
+    // for an empty hospital and silently converted into a walk-in receipt.
+    List<dynamic> patients;
+    try {
+      patients = await _loadPatientsForInvoice();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not load patients: $error')),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
     final uniquePatients = <String, dynamic>{};
     for (final p in patients) {
       if (p.uhid.isNotEmpty) uniquePatients[p.uhid] = p;
@@ -114,10 +165,25 @@ class _BillingListScreenState extends ConsumerState<BillingListScreen> {
         : 'Walk-in Patient';
     String selectedUhid =
         uniquePatients.isNotEmpty ? uniquePatients.keys.first : 'WALK-IN';
+    String? selectedPatientUuid = uniquePatients.isNotEmpty
+        ? (uniquePatients.values.first.uuid as String)
+        : null;
     String billType = 'OPD Consultation';
     int amountPaise = 0;
     String paymentMode = 'Cash';
     final amountController = TextEditingController();
+
+    if (remoteSession && uniquePatients.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Register and synchronize a patient before creating a remote invoice.',
+          ),
+        ),
+      );
+      amountController.dispose();
+      return;
+    }
 
     showDialog(
       context: context,
@@ -166,6 +232,7 @@ class _BillingListScreenState extends ConsumerState<BillingListScreen> {
                             setModalState(() {
                               selectedUhid = match.uhid;
                               selectedPatientName = match.name;
+                              selectedPatientUuid = match.uuid as String;
                             });
                           }
                         },
@@ -295,56 +362,210 @@ class _BillingListScreenState extends ConsumerState<BillingListScreen> {
                       ref.read(activeHospitalKeyProvider));
                   final guard = TenantRequestGuard(hospitalKey);
                   Navigator.pop(ctx);
-                  final db = ref.read(appDatabaseProvider);
-                  final timeStr = 'Today, ${TimeOfDay.now().format(context)}';
-                  final invNo =
-                      'INV-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}';
+                  try {
+                    final db = ref.read(appDatabaseProvider);
+                    String invoiceNo;
+                    var paymentRecorded = true;
 
-                  final invoice = InvoiceModel(
-                    id: 0,
-                    invoiceNo: invNo,
-                    patientName: selectedPatientName,
-                    uhid: selectedUhid,
-                    billType: billType,
-                    subtotalPaise: amountPaise,
-                    taxPaise: 0,
-                    totalPaise: amountPaise,
-                    paidPaise: amountPaise,
-                    duePaise: 0,
-                    paymentMode: paymentMode,
-                    status: 'Paid',
-                    dateTime: timeStr,
-                    items: [
-                      {
-                        'description': '$billType Fee',
-                        'quantity': 1,
-                        'ratePaise': amountPaise,
-                        'amountPaise': amountPaise,
+                    if (remoteSession) {
+                      final patientUuid = selectedPatientUuid;
+                      if (patientUuid == null || patientUuid.isEmpty) {
+                        throw const BackendApiException(
+                          'Select a registered patient before creating an invoice.',
+                        );
                       }
-                    ],
-                  );
 
-                  await db.hmsDao
-                      .insertInvoice(invoice, hospitalKey: hospitalKey);
-                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
-                    return;
-                  }
-                  ref.invalidate(invoicesListProvider);
-                  ref.invalidate(dashboardStatsProvider);
+                      // A locally registered patient may still be waiting in the
+                      // durable patient outbox. Drain that outbox before asking the
+                      // billing API to create an invoice. The coordinator validates
+                      // the authenticated hospital session and only acknowledges a
+                      // patient after the same hospital confirms the server record.
+                      final syncResult = await ref
+                          .read(patientSyncCoordinatorProvider)
+                          .synchronize();
+                      if (!guard.isStillActive(
+                        ref.read(activeHospitalKeyProvider),
+                      )) {
+                        return;
+                      }
 
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                            'Receipt $invNo created for $selectedPatientName!'),
-                        backgroundColor: Colors.teal.shade800,
-                        action: SnackBarAction(
-                          label: 'View',
-                          textColor: Colors.white,
-                          onPressed: () => context.go('/billing/$invNo'),
+                      final serverPatientId =
+                          await db.patientSyncDao.serverPatientId(
+                        patientUuid,
+                        hospitalKey: hospitalKey,
+                      );
+                      if (!guard.isStillActive(
+                        ref.read(activeHospitalKeyProvider),
+                      )) {
+                        return;
+                      }
+                      if (serverPatientId == null || serverPatientId <= 0) {
+                        final syncState = await db.patientSyncDao.syncState(
+                          patientUuid,
+                          hospitalKey: hospitalKey,
+                        );
+                        if (!guard.isStillActive(
+                          ref.read(activeHospitalKeyProvider),
+                        )) {
+                          return;
+                        }
+                        final syncDetail = syncResult.error ??
+                            (syncResult.blocked
+                                ? 'The active hospital session does not allow patient synchronization.'
+                                : syncState == 'CONFLICT'
+                                    ? 'The patient has a synchronization conflict that must be resolved.'
+                                    : 'The patient is still pending synchronization.');
+                        throw BackendApiException(
+                          'Could not synchronize $selectedPatientName. $syncDetail',
+                        );
+                      }
+
+                      final invoiceType = switch (billType) {
+                        'Lab Investigation' => 'lab',
+                        'Pharmacy Dispensing' => 'pharmacy',
+                        _ => 'opd',
+                      };
+
+                      final created =
+                          await ref.read(backendApiClientProvider).post(
+                        '/api/billing/invoices',
+                        body: {
+                          'patientId': serverPatientId,
+                          'patientName': selectedPatientName,
+                          'uhid': selectedUhid,
+                          'invoiceType': invoiceType,
+                          'discountPaise': 0,
+                          'items': [
+                            {
+                              'itemType': 'service',
+                              'itemId': null,
+                              'description': '$billType Fee',
+                              'qty': 1,
+                              'unitPricePaise': amountPaise,
+                              'discountPaise': 0,
+                              'taxRatePct': 0,
+                            },
+                          ],
+                        },
+                      );
+
+                      if (!guard.isStillActive(
+                        ref.read(activeHospitalKeyProvider),
+                      )) {
+                        return;
+                      }
+                      if (created is! Map) {
+                        throw const BackendApiException(
+                          'The billing server returned an invalid invoice response.',
+                        );
+                      }
+                      final createdInvoice = Map<String, dynamic>.from(created);
+                      final backendInvoiceId =
+                          (createdInvoice['id'] as num?)?.toInt();
+                      invoiceNo = createdInvoice['invoiceNo']?.toString() ?? '';
+                      if (backendInvoiceId == null ||
+                          backendInvoiceId <= 0 ||
+                          invoiceNo.isEmpty) {
+                        throw const BackendApiException(
+                          'The billing server did not return a valid invoice reference.',
+                        );
+                      }
+
+                      // Invoice creation and payment are separate backend operations.
+                      // If payment fails, retain the invoice and report it as unpaid.
+                      if (amountPaise > 0) {
+                        final paymentKey = const Uuid().v4();
+                        try {
+                          await ref.read(backendApiClientProvider).post(
+                            '/api/billing/invoices/$backendInvoiceId/payments',
+                            idempotencyKey: paymentKey,
+                            body: {
+                              'paymentMode': paymentMode,
+                              'amountPaise': amountPaise,
+                              'referenceNo': null,
+                              'idempotencyKey': paymentKey,
+                            },
+                          );
+                          if (!guard.isStillActive(
+                            ref.read(activeHospitalKeyProvider),
+                          )) {
+                            return;
+                          }
+                        } catch (_) {
+                          paymentRecorded = false;
+                        }
+                      }
+                    } else {
+                      final timeStr =
+                          'Today, ${TimeOfDay.now().format(context)}';
+                      invoiceNo =
+                          'INV-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}';
+
+                      final invoice = InvoiceModel(
+                        id: 0,
+                        uuid: const Uuid().v4(),
+                        patientUuid: selectedPatientUuid ?? '',
+                        invoiceNo: invoiceNo,
+                        patientName: selectedPatientName,
+                        uhid: selectedUhid,
+                        billType: billType,
+                        subtotalPaise: amountPaise,
+                        taxPaise: 0,
+                        totalPaise: amountPaise,
+                        paidPaise: amountPaise,
+                        duePaise: 0,
+                        paymentMode: paymentMode,
+                        status: 'Paid',
+                        dateTime: timeStr,
+                        items: [
+                          {
+                            'description': '$billType Fee',
+                            'quantity': 1,
+                            'ratePaise': amountPaise,
+                            'amountPaise': amountPaise,
+                          }
+                        ],
+                      );
+
+                      await db.hmsDao.insertInvoice(
+                        invoice,
+                        hospitalKey: hospitalKey,
+                      );
+                    }
+
+                    if (!guard
+                        .isStillActive(ref.read(activeHospitalKeyProvider))) {
+                      return;
+                    }
+                    ref.invalidate(invoicesListProvider);
+                    ref.invalidate(dashboardStatsProvider);
+
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(paymentRecorded
+                              ? 'Receipt $invoiceNo created for $selectedPatientName!'
+                              : 'Invoice $invoiceNo created, but payment was not recorded. It remains due.'),
+                          backgroundColor: paymentRecorded
+                              ? Colors.teal.shade800
+                              : Colors.orange.shade800,
+                          action: SnackBarAction(
+                            label: 'View',
+                            textColor: Colors.white,
+                            onPressed: () => context.go('/billing/$invoiceNo'),
+                          ),
                         ),
-                      ),
-                    );
+                      );
+                    }
+                  } catch (error) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Could not create receipt: $error'),
+                          backgroundColor: Theme.of(context).colorScheme.error,
+                        ),
+                      );
+                    }
                   }
                 },
                 icon: const Icon(Icons.check, size: 18),
@@ -354,7 +575,7 @@ class _BillingListScreenState extends ConsumerState<BillingListScreen> {
           );
         },
       ),
-    );
+    ).whenComplete(amountController.dispose);
   }
 
   @override
@@ -473,22 +694,22 @@ class _BillingListScreenState extends ConsumerState<BillingListScreen> {
                             child: Icon(Icons.receipt,
                                 color: colorScheme.onPrimaryContainer),
                           ),
-                          title: Row(
+                          title: Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(item.invoiceNo,
                                   style: const TextStyle(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 16)),
-                              const Gap(8),
                               Text(item.patientName,
                                   style: const TextStyle(
                                       fontWeight: FontWeight.w600)),
-                              const Gap(8),
                               Text(item.uhid,
                                   style: TextStyle(
                                       fontSize: 12,
                                       color: colorScheme.onSurfaceVariant)),
-                              const Gap(12),
                               StatusChip(label: item.status),
                             ],
                           ),

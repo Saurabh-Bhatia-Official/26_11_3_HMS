@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hospital_management/core/auth/online_hospital_session.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
@@ -10,6 +11,7 @@ import 'package:hospital_management/core/providers/tenant_context_provider.dart'
 import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/widgets/status_chip.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
 import 'package:hospital_management/domain/entities/patient.dart';
 
 class PatientProfileScreen extends ConsumerWidget {
@@ -21,7 +23,11 @@ class PatientProfileScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final patientAsync = ref.watch(selectedPatientProvider(patientId));
     final allergiesAsync = ref.watch(patientAllergiesProvider(patientId));
-    final online = ref.watch(onlineHospitalSessionProvider).isAuthenticated;
+    final hmsSession = ref.watch(sessionProvider);
+    final online = ref.watch(onlineHospitalSessionProvider).isAuthenticated ||
+        (hmsSession.isAuthenticated &&
+            (hmsSession.user?.isHospitalScopedRemote ?? false) &&
+            ref.watch(backendApiClientProvider).isConfigured);
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(

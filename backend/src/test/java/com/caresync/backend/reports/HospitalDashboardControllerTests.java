@@ -358,8 +358,9 @@ class HospitalDashboardControllerTests {
     }
 
     private String loginPlatform(String username) throws Exception {
-        MvcResult result = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content(mapper.writeValueAsString(java.util.Map.of("username", username, "password", PASSWORD))))
+        MvcResult result = mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(java.util.Map.of("username", username,
+                                "password", PASSWORD, "loginType", "SUPER_ADMIN"))))
                 .andExpect(status().isOk()).andReturn();
         return mapper.readTree(result.getResponse().getContentAsString()).path("accessToken").asText();
     }

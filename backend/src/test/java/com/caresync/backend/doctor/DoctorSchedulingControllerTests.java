@@ -154,6 +154,31 @@ class DoctorSchedulingControllerTests {
                 .andExpect(status().isForbidden());
     }
 
+    @Test
+    void doctorWithoutScheduleReturnsZeroSlotsAndCrossHospitalSchedulesAreIsolated() throws Exception {
+        Hospital hospitalA = hospital("Schedule Isolated A", 247_890_123_005L);
+        DoctorProfile doctorA = doctor(hospitalA, "schedule-doctor-five");
+        String adminA = accountWithToken(hospitalA, MembershipRole.ADMIN, "schedule-admin-five");
+        LocalDate date = futureDate();
+
+        mvc.perform(get("/api/v1/doctors/{id}/availability", doctorA.getId())
+                        .param("date", date.toString()).header("Authorization", bearer(adminA)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+
+        mvc.perform(post("/api/v1/doctors/{id}/schedules", doctorA.getId()).header("Authorization", bearer(adminA))
+                        .contentType(MediaType.APPLICATION_JSON).content(scheduleJson(date, "14:00", "15:00", 20)))
+                .andExpect(status().isCreated());
+
+        Hospital hospitalB = hospital("Schedule Isolated B", 247_890_123_006L);
+        String adminB = accountWithToken(hospitalB, MembershipRole.ADMIN, "schedule-admin-six");
+        mvc.perform(get("/api/v1/doctors/{id}/schedules", doctorA.getId()).header("Authorization", bearer(adminB)))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/doctors/{id}/availability", doctorA.getId())
+                        .param("date", date.toString()).header("Authorization", bearer(adminB)))
+                .andExpect(status().isNotFound());
+    }
+
     private Hospital hospital(String name, long publicId) {
         Hospital hospital = new Hospital(UUID.randomUUID(), name, name.substring(0, 3), "Clinic",
                 null, null, null, null, Instant.now());

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hospital_management/core/auth/session_service.dart';
 import 'package:hospital_management/core/permissions/permission_service.dart';
 import 'package:hospital_management/core/printing/hms_pdf_generator.dart';
 import 'package:hospital_management/core/providers/hospital_name_provider.dart';
@@ -10,6 +11,13 @@ import 'package:hospital_management/core/router/app_routes.dart';
 import 'package:hospital_management/core/providers/hms_providers.dart';
 import 'package:hospital_management/data/database/app_database.dart';
 import 'package:hospital_management/data/models/hms_models.dart';
+import 'package:hospital_management/data/remote/facility_ward_api.dart';
+import 'package:hospital_management/data/remote/facility_room_api.dart';
+import 'package:hospital_management/data/models/bed_models.dart';
+import 'package:hospital_management/data/remote/backend_api_client.dart';
+import 'package:hospital_management/data/remote/hms_remote_repository.dart';
+import 'package:hospital_management/data/remote/hms_sync_service.dart';
+import 'package:hospital_management/features/beds/presentation/widgets/ward_management_dialog.dart';
 
 class BedBoardScreen extends ConsumerStatefulWidget {
   const BedBoardScreen({super.key});
@@ -34,13 +42,51 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
   Future<void> _updateBedStatusForHospital(
     String bedNo,
     String newStatus,
-    String message,
-  ) async {
+    String message, {
+    int? serverBedId,
+    int? roomId,
+    String? roomNo,
+  }) async {
     final hospitalKey =
         TenantScope.requireScopedHospitalKey(ref.read(activeHospitalKeyProvider));
     final guard = TenantRequestGuard(hospitalKey);
     final db = ref.read(appDatabaseProvider);
-    await db.hmsDao.updateBedStatus(bedNo, newStatus, hospitalKey: hospitalKey);
+    final remoteEnabled = ref.read(backendApiClientProvider).isConfigured &&
+        (ref.read(sessionProvider).user?.isHospitalScopedRemote ?? false) &&
+        !hospitalKey.startsWith('local_id:');
+
+    if (remoteEnabled && serverBedId != null && serverBedId > 0) {
+      try {
+        final updated = await ref
+            .read(hmsRemoteRepositoryProvider)
+            .updateBedStatus(serverBedId, newStatus);
+        await db.hmsDao.upsertRemoteBedsCache(
+          [updated],
+          hospitalKey: hospitalKey,
+        );
+      } on BackendConnectionException {
+        await db.hmsDao.updateBedStatus(
+          bedNo,
+          newStatus,
+          serverBedId: serverBedId,
+          roomId: roomId,
+          roomNo: roomNo,
+          hospitalKey: hospitalKey,
+        );
+      }
+    } else {
+      await db.hmsDao.updateBedStatus(
+        bedNo,
+        newStatus,
+        serverBedId: serverBedId,
+        roomId: roomId,
+        roomNo: roomNo,
+        hospitalKey: hospitalKey,
+      );
+      if (remoteEnabled) {
+        await ref.read(hmsSyncServiceProvider).syncPending();
+      }
+    }
     if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) return;
     ref.invalidate(bedsListProvider);
     ref.invalidate(dashboardStatsProvider);
@@ -89,7 +135,7 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                 Text('Bed ${bed.bedNo}',
                     style: const TextStyle(
                         fontWeight: FontWeight.bold, fontSize: 18)),
-                Text('${bed.ward} • ${bed.type}',
+                Text('${bed.ward} • ${bed.roomNo.isNotEmpty ? bed.roomNo : 'Room not set'} • ${bed.type}',
                     style: const TextStyle(fontSize: 12, color: Colors.grey)),
               ],
             ),
@@ -135,6 +181,9 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                       bed.bedNo,
                       'Cleaning',
                       'Bed ${bed.bedNo} sent for cleaning.',
+                      serverBedId: bed.effectiveServerId,
+                      roomId: bed.roomId,
+                      roomNo: bed.roomNo,
                     );
                   },
                   icon: const Icon(Icons.cleaning_services, size: 18),
@@ -166,6 +215,9 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                       bed.bedNo,
                       'Cleaning',
                       'Bed ${bed.bedNo} marked for cleaning.',
+                      serverBedId: bed.effectiveServerId,
+                      roomId: bed.roomId,
+                      roomNo: bed.roomNo,
                     );
                   },
                   icon: const Icon(Icons.cleaning_services_outlined, size: 18),
@@ -182,6 +234,9 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                       bed.bedNo,
                       'Maintenance',
                       'Bed ${bed.bedNo} marked for maintenance.',
+                      serverBedId: bed.effectiveServerId,
+                      roomId: bed.roomId,
+                      roomNo: bed.roomNo,
                     );
                   },
                   icon: const Icon(Icons.build_outlined, size: 18),
@@ -203,6 +258,9 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                       bed.bedNo,
                       'Available',
                       'Bed ${bed.bedNo} is now Available!',
+                      serverBedId: bed.effectiveServerId,
+                      roomId: bed.roomId,
+                      roomNo: bed.roomNo,
                     );
                   },
                   icon: const Icon(Icons.check_circle_outline, size: 18),
@@ -223,6 +281,9 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                       bed.bedNo,
                       'Available',
                       'Bed ${bed.bedNo} restored to Available!',
+                      serverBedId: bed.effectiveServerId,
+                      roomId: bed.roomId,
+                      roomNo: bed.roomNo,
                     );
                   },
                   icon: const Icon(Icons.check_circle_outline, size: 18),
@@ -319,24 +380,61 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
     );
   }
 
+  Future<List<WardModel>> _loadActiveWardsForBedDialog(
+    String hospitalKey,
+  ) async {
+    final guard = TenantRequestGuard(hospitalKey);
+    final wards = await ref.read(facilityWardApiProvider).list();
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+      throw const BackendApiException(
+        'The active hospital changed while wards were loading. Please try again.',
+      );
+    }
+    return wards.where((ward) => ward.isActive).toList(growable: false);
+  }
+
+  Future<List<RoomModel>> _loadActiveRoomsForBedDialog(
+    String hospitalKey,
+    int wardId,
+  ) async {
+    final guard = TenantRequestGuard(hospitalKey);
+    final rooms = await ref.read(facilityRoomApiProvider).list(wardId: wardId);
+    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+      throw const BackendApiException(
+        'The active hospital changed while rooms were loading. Please try again.',
+      );
+    }
+    return rooms.where((room) => room.active).toList(growable: false);
+  }
+
   void _showAddEditBedDialog({BedModel? bed}) {
     final isEditing = bed != null;
     final bedNoController = TextEditingController(text: bed?.bedNo ?? '');
-    final wardController = TextEditingController(
-        text: bed?.ward ??
-            (_selectedWard != 'All Wards' ? _selectedWard : 'General Ward'));
+    final wardController = TextEditingController(text: bed?.ward ?? '');
     final typeController = TextEditingController(text: bed?.type ?? 'General');
     final tariffController = TextEditingController(
-        text: bed != null ? (bed.tariffPaise / 100).toStringAsFixed(0) : '800');
+      text: bed != null ? (bed.tariffPaise / 100).toStringAsFixed(0) : '800',
+    );
     String status = bed?.status ?? 'Available';
+    int? selectedWardId = bed != null && bed.wardId > 0 ? bed.wardId : null;
+    int? selectedRoomId = bed != null && bed.roomId > 0 ? bed.roomId : null;
     final formKey = GlobalKey<FormState>();
+    final dialogHospitalKey = TenantScope.requireScopedHospitalKey(
+      ref.read(activeHospitalKeyProvider),
+    );
+    Future<List<WardModel>> wardsFuture =
+        _loadActiveWardsForBedDialog(dialogHospitalKey);
+    Future<List<RoomModel>>? roomsFuture = selectedWardId == null
+        ? null
+        : _loadActiveRoomsForBedDialog(dialogHospitalKey, selectedWardId!);
 
     showDialog(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
         builder: (ctx, setModalState) => AlertDialog(
           title: Text(
-              isEditing ? 'Edit Bed ${bed.bedNo}' : 'Add New Hospital Bed'),
+            isEditing ? 'Edit Bed ${bed.bedNo}' : 'Add New Hospital Bed',
+          ),
           content: Form(
             key: formKey,
             child: SingleChildScrollView(
@@ -346,21 +444,210 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                   TextFormField(
                     controller: bedNoController,
                     decoration: const InputDecoration(
-                        labelText: 'Bed Identifier / Number *',
-                        hintText: 'e.g. ICU-01, B-101'),
-                    validator: (v) => v == null || v.trim().isEmpty
+                      labelText: 'Bed Identifier / Number *',
+                      hintText: 'e.g. ICU-01, B-101',
+                    ),
+                    validator: (value) => value == null || value.trim().isEmpty
                         ? 'Bed number is required'
                         : null,
                   ),
                   const Gap(12),
-                  TextFormField(
-                    controller: wardController,
-                    decoration: const InputDecoration(
-                        labelText: 'Ward Name *',
-                        hintText: 'e.g. ICU, Male General, Deluxe'),
-                    validator: (v) => v == null || v.trim().isEmpty
-                        ? 'Ward name is required'
-                        : null,
+                  FutureBuilder<List<WardModel>>(
+                    future: wardsFuture,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState != ConnectionState.done) {
+                        return const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 14),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              ),
+                              Gap(12),
+                              Text('Loading hospital wards...'),
+                            ],
+                          ),
+                        );
+                      }
+
+                      if (snapshot.hasError) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Unable to load wards. ${snapshot.error}',
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                            ),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton.icon(
+                                onPressed: () => setModalState(() {
+                                  wardsFuture = _loadActiveWardsForBedDialog(dialogHospitalKey);
+                                }),
+                                icon: const Icon(Icons.refresh, size: 16),
+                                label: const Text('Retry'),
+                              ),
+                            ),
+                          ],
+                        );
+                      }
+
+                      final wards = snapshot.data ?? const <WardModel>[];
+                      if (wards.isEmpty) {
+                        return Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Text(
+                            'No active wards available. Please create a ward first.',
+                          ),
+                        );
+                      }
+
+                      final matchingWard = wards.where(
+                        (ward) => ward.id == selectedWardId ||
+                            (selectedWardId == null &&
+                                ward.name.toLowerCase() ==
+                                    wardController.text.trim().toLowerCase()),
+                      );
+                      final currentWardId = matchingWard.isEmpty
+                          ? null
+                          : matchingWard.first.id;
+
+                      return DropdownButtonFormField<int>(
+                        initialValue: currentWardId,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Ward Name *',
+                        ),
+                        hint: const Text('Select Ward'),
+                        items: wards
+                            .map(
+                              (ward) => DropdownMenuItem<int>(
+                                value: ward.id,
+                                child: Text(ward.name),
+                              ),
+                            )
+                            .toList(growable: false),
+                        validator: (value) => value == null
+                            ? 'Please select an active ward'
+                            : null,
+                        onChanged: (wardId) {
+                          if (wardId == null) return;
+                          final ward = wards.firstWhere(
+                            (item) => item.id == wardId,
+                          );
+                          setModalState(() {
+                            selectedWardId = ward.id;
+                            selectedRoomId = null;
+                            wardController.text = ward.name;
+                            roomsFuture = _loadActiveRoomsForBedDialog(
+                              dialogHospitalKey,
+                              ward.id,
+                            );
+                          });
+                        },
+                      );
+                    },
+                  ),
+                  const Gap(12),
+                  FutureBuilder<List<RoomModel>>(
+                    future: roomsFuture,
+                    builder: (context, snapshot) {
+                      if (selectedWardId == null) {
+                        return const InputDecorator(
+                          decoration: InputDecoration(labelText: 'Room *'),
+                          child: Text('Select a ward first'),
+                        );
+                      }
+                      if (snapshot.connectionState != ConnectionState.done) {
+                        return const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 14),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              ),
+                              Gap(12),
+                              Text('Loading rooms...'),
+                            ],
+                          ),
+                        );
+                      }
+                      if (snapshot.hasError) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Unable to load rooms. ${snapshot.error}',
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                            ),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton.icon(
+                                onPressed: () => setModalState(() {
+                                  roomsFuture = _loadActiveRoomsForBedDialog(
+                                    dialogHospitalKey,
+                                    selectedWardId!,
+                                  );
+                                }),
+                                icon: const Icon(Icons.refresh, size: 16),
+                                label: const Text('Retry'),
+                              ),
+                            ),
+                          ],
+                        );
+                      }
+                      final rooms = snapshot.data ?? const <RoomModel>[];
+                      if (rooms.isEmpty) {
+                        return Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Text(
+                            'No active rooms available in this ward. Please create a room first.',
+                          ),
+                        );
+                      }
+                      final validRoomId = rooms.any((room) => room.id == selectedRoomId)
+                          ? selectedRoomId
+                          : null;
+                      return DropdownButtonFormField<int>(
+                        initialValue: validRoomId,
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: 'Room *'),
+                        hint: const Text('Select Room'),
+                        items: rooms.map((room) => DropdownMenuItem<int>(
+                          value: room.id,
+                          child: Text(
+                            '${room.roomNumber}${room.floor.isNotEmpty ? ' • Floor ${room.floor}' : ''}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        )).toList(growable: false),
+                        validator: (value) => value == null
+                            ? 'Please select an active room'
+                            : null,
+                        onChanged: (roomId) {
+                          setModalState(() => selectedRoomId = roomId);
+                        },
+                      );
+                    },
                   ),
                   const Gap(12),
                   DropdownButtonFormField<String>(
@@ -376,23 +663,16 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                         : 'General',
                     decoration: const InputDecoration(labelText: 'Bed Type'),
                     items: const [
-                      DropdownMenuItem(
-                          value: 'General', child: Text('General')),
-                      DropdownMenuItem(
-                          value: 'ICU', child: Text('ICU / Critical Care')),
-                      DropdownMenuItem(
-                          value: 'Private AC', child: Text('Private AC')),
-                      DropdownMenuItem(
-                          value: 'Semi-Private', child: Text('Semi-Private')),
-                      DropdownMenuItem(
-                          value: 'Emergency',
-                          child: Text('Emergency / Trauma')),
-                      DropdownMenuItem(
-                          value: 'Pediatric', child: Text('Pediatric')),
+                      DropdownMenuItem(value: 'General', child: Text('General')),
+                      DropdownMenuItem(value: 'ICU', child: Text('ICU / Critical Care')),
+                      DropdownMenuItem(value: 'Private AC', child: Text('Private AC')),
+                      DropdownMenuItem(value: 'Semi-Private', child: Text('Semi-Private')),
+                      DropdownMenuItem(value: 'Emergency', child: Text('Emergency / Trauma')),
+                      DropdownMenuItem(value: 'Pediatric', child: Text('Pediatric')),
                     ],
-                    onChanged: (v) {
-                      if (v != null) {
-                        setModalState(() => typeController.text = v);
+                    onChanged: (value) {
+                      if (value != null) {
+                        setModalState(() => typeController.text = value);
                       }
                     },
                   ),
@@ -400,14 +680,17 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                   TextFormField(
                     controller: tariffController,
                     decoration: const InputDecoration(
-                        labelText: 'Daily Tariff (₹) *', hintText: 'e.g. 1200'),
+                      labelText: 'Daily Tariff (₹) *',
+                      hintText: 'e.g. 1200',
+                    ),
                     keyboardType: TextInputType.number,
-                    validator: (v) {
-                      if (v == null || v.trim().isEmpty) {
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) {
                         return 'Tariff is required';
                       }
-                      if (double.tryParse(v.trim()) == null) {
-                        return 'Must be a valid number';
+                      final tariff = double.tryParse(value.trim());
+                      if (tariff == null || tariff < 0) {
+                        return 'Enter a valid non-negative amount';
                       }
                       return null;
                     },
@@ -415,18 +698,14 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                   const Gap(12),
                   DropdownButtonFormField<String>(
                     initialValue: status,
-                    decoration:
-                        const InputDecoration(labelText: 'Initial Status'),
+                    decoration: const InputDecoration(labelText: 'Initial Status'),
                     items: const [
-                      DropdownMenuItem(
-                          value: 'Available', child: Text('Available')),
-                      DropdownMenuItem(
-                          value: 'Cleaning', child: Text('Cleaning')),
-                      DropdownMenuItem(
-                          value: 'Maintenance', child: Text('Maintenance')),
+                      DropdownMenuItem(value: 'Available', child: Text('Available')),
+                      DropdownMenuItem(value: 'Cleaning', child: Text('Cleaning')),
+                      DropdownMenuItem(value: 'Maintenance', child: Text('Maintenance')),
                     ],
-                    onChanged: (v) {
-                      if (v != null) setModalState(() => status = v);
+                    onChanged: (value) {
+                      if (value != null) setModalState(() => status = value);
                     },
                   ),
                 ],
@@ -441,8 +720,76 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
             FilledButton.icon(
               onPressed: () async {
                 if (!formKey.currentState!.validate()) return;
-                final hospitalKey = TenantScope.requireScopedHospitalKey(
-                    ref.read(activeHospitalKeyProvider));
+                late final List<WardModel> wards;
+                try {
+                  wards = await wardsFuture;
+                } catch (error) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Unable to load active wards: $error')),
+                    );
+                  }
+                  return;
+                }
+                final hospitalGuard = TenantRequestGuard(dialogHospitalKey);
+                if (!hospitalGuard.isStillActive(
+                  ref.read(activeHospitalKeyProvider),
+                )) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('The active hospital changed. Reopen the bed form and try again.'),
+                      ),
+                    );
+                  }
+                  return;
+                }
+                final selectedWard = wards.where(
+                  (ward) => ward.id == selectedWardId ||
+                      (selectedWardId == null &&
+                          ward.name.toLowerCase() ==
+                              wardController.text.trim().toLowerCase()),
+                );
+                if (selectedWard.isEmpty) {
+                  setModalState(() => selectedWardId = null);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Please select an active ward.'),
+                    ),
+                  );
+                  return;
+                }
+
+                final ward = selectedWard.first;
+                if (roomsFuture == null) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Please select a room.')),
+                  );
+                  return;
+                }
+                late final List<RoomModel> rooms;
+                try {
+                  rooms = await roomsFuture!;
+                } catch (error) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Unable to load rooms: $error')),
+                    );
+                  }
+                  return;
+                }
+                final matchingRooms = rooms.where(
+                  (room) => room.id == selectedRoomId && room.wardId == ward.id,
+                );
+                if (matchingRooms.isEmpty) {
+                  setModalState(() => selectedRoomId = null);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Please select an active room in the selected ward.')),
+                  );
+                  return;
+                }
+                final room = matchingRooms.first;
+                final hospitalKey = dialogHospitalKey;
                 final guard = TenantRequestGuard(hospitalKey);
                 Navigator.pop(dialogCtx);
 
@@ -450,50 +797,128 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                 final tariffPaise =
                     ((double.tryParse(tariffController.text.trim()) ?? 0) * 100)
                         .round();
+                final remoteEnabled =
+                    ref.read(backendApiClientProvider).isConfigured &&
+                        (ref.read(sessionProvider).user?.isHospitalScopedRemote ??
+                            false) &&
+                        !hospitalKey.startsWith('local_id:');
 
-                if (isEditing) {
-                  final updatedBed = bed.copyWith(
-                    bedNo: bedNoController.text.trim(),
-                    ward: wardController.text.trim(),
-                    type: typeController.text.trim(),
-                    tariffPaise: tariffPaise,
-                    status: status,
-                  );
-                  await db.hmsDao
-                      .updateBed(updatedBed, hospitalKey: hospitalKey);
-                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
-                    return;
-                  }
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                          content: Text('Bed ${updatedBed.bedNo} updated.')),
+                try {
+                  if (isEditing) {
+                    final updatedBed = bed.copyWith(
+                      bedNo: bedNoController.text.trim(),
+                      ward: ward.name,
+                      wardId: ward.id,
+                      roomId: room.id,
+                      roomNo: room.roomNumber,
+                      floor: int.tryParse(room.floor) ?? 0,
+                      type: typeController.text.trim(),
+                      tariffPaise: tariffPaise,
+                      status: status,
                     );
+                    final serverId = updatedBed.effectiveServerId;
+                    if (remoteEnabled && serverId > 0) {
+                      try {
+                        final remote = await ref
+                            .read(hmsRemoteRepositoryProvider)
+                            .updateBed(serverId, {
+                          'roomId': room.id,
+                          'bedNo': updatedBed.bedNo,
+                          'bedType': updatedBed.type,
+                          'dailyTariffPaise': tariffPaise,
+                          'status': status.trim().toUpperCase(),
+                        });
+                        await db.hmsDao.upsertRemoteBedsCache(
+                          [remote],
+                          hospitalKey: hospitalKey,
+                        );
+                      } on BackendConnectionException {
+                        await db.hmsDao.updateBed(
+                          updatedBed,
+                          hospitalKey: hospitalKey,
+                          enqueueSync: true,
+                        );
+                      }
+                    } else {
+                      await db.hmsDao.updateBed(
+                        updatedBed,
+                        hospitalKey: hospitalKey,
+                      );
+                    }
+                    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                      return;
+                    }
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Bed ${updatedBed.bedNo} updated.')),
+                      );
+                    }
+                  } else {
+                    final newBed = BedModel(
+                      id: 0,
+                      bedNo: bedNoController.text.trim(),
+                      ward: ward.name,
+                      wardId: ward.id,
+                      roomId: room.id,
+                      roomNo: room.roomNumber,
+                      floor: int.tryParse(room.floor) ?? 0,
+                      type: typeController.text.trim(),
+                      tariffPaise: tariffPaise,
+                      status: status,
+                    );
+                    if (remoteEnabled) {
+                      try {
+                        final remote = await ref
+                            .read(hmsRemoteRepositoryProvider)
+                            .createBed({
+                          'roomId': room.id,
+                          'bedNo': newBed.bedNo,
+                          'bedType': newBed.type,
+                          'dailyTariffPaise': tariffPaise,
+                          'status': status.trim().toUpperCase(),
+                        });
+                        await db.hmsDao.upsertRemoteBedsCache(
+                          [remote],
+                          hospitalKey: hospitalKey,
+                        );
+                      } on BackendConnectionException {
+                        await db.hmsDao.insertBed(
+                          newBed,
+                          hospitalKey: hospitalKey,
+                          enqueueSync: true,
+                        );
+                      }
+                    } else {
+                      await db.hmsDao.insertBed(
+                        newBed,
+                        hospitalKey: hospitalKey,
+                      );
+                    }
+                    if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
+                      return;
+                    }
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Bed ${newBed.bedNo} added to ${newBed.ward} Ward.',
+                          ),
+                        ),
+                      );
+                    }
                   }
-                } else {
-                  final newBed = BedModel(
-                    id: 0,
-                    bedNo: bedNoController.text.trim(),
-                    ward: wardController.text.trim(),
-                    type: typeController.text.trim(),
-                    tariffPaise: tariffPaise,
-                    status: status,
-                  );
-                  await db.hmsDao.insertBed(newBed, hospitalKey: hospitalKey);
-                  if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
-                    return;
-                  }
+                  ref.invalidate(bedsListProvider);
+                  ref.invalidate(dashboardStatsProvider);
+                } catch (e) {
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                          content: Text(
-                              'Bed ${newBed.bedNo} added to ${newBed.ward} Ward.')),
+                        content: Text('Could not save bed: $e'),
+                        backgroundColor: Colors.red.shade800,
+                      ),
                     );
                   }
                 }
-
-                ref.invalidate(bedsListProvider);
-                ref.invalidate(dashboardStatsProvider);
               },
               icon: Icon(isEditing ? Icons.check : Icons.add, size: 16),
               label: Text(isEditing ? 'Save Changes' : 'Create Bed'),
@@ -532,6 +957,18 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
             label: const Text('Print Bed Census'),
           ),
           const Gap(8),
+          if (checker.can(Modules.beds, AppActions.create) ||
+              checker.can(Modules.beds, AppActions.edit)) ...[
+            OutlinedButton.icon(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => const WardManagementDialog(),
+              ),
+              icon: const Icon(Icons.apartment_outlined, size: 18),
+              label: const Text('Manage Wards & Rooms'),
+            ),
+            const Gap(8),
+          ],
           if (checker.can(Modules.beds, AppActions.create)) ...[
             OutlinedButton.icon(
               onPressed: () => _showAddEditBedDialog(),
@@ -704,7 +1141,7 @@ class _BedBoardScreenState extends ConsumerState<BedBoardScreen> {
                                   ),
                                   const Gap(4),
                                   Text(
-                                    '${bed.ward} • ${bed.type}',
+                                    '${bed.ward} • ${bed.roomNo.isNotEmpty ? bed.roomNo : 'Room not set'} • ${bed.type}',
                                     style: TextStyle(
                                         fontSize: 11,
                                         color: colorScheme.onSurfaceVariant),

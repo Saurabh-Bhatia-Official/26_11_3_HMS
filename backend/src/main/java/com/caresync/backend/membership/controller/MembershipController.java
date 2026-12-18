@@ -17,6 +17,8 @@ import org.springframework.web.bind.annotation.RestController;
 import com.caresync.backend.membership.dto.MembershipCreateRequest;
 import com.caresync.backend.membership.dto.MembershipResponse;
 import com.caresync.backend.membership.dto.MembershipRoleChangeRequest;
+import com.caresync.backend.membership.dto.HospitalAccountCreateRequest;
+import com.caresync.backend.membership.dto.HospitalAccountProvisionResponse;
 import com.caresync.backend.membership.entity.MembershipStatus;
 import com.caresync.backend.membership.service.MembershipService;
 import com.caresync.backend.security.BearerTokenFilter;
@@ -30,6 +32,15 @@ public class MembershipController {
 
     public MembershipController(MembershipService memberships) {
         this.memberships = memberships;
+    }
+
+    @PostMapping("/accounts")
+    @ResponseStatus(HttpStatus.CREATED)
+    public HospitalAccountProvisionResponse provisionAccount(
+            @Valid @RequestBody HospitalAccountCreateRequest request,
+            @AuthenticationPrincipal BearerTokenFilter.AuthPrincipal actor) {
+        return HospitalAccountProvisionResponse.from(memberships.provisionAccount(actor.userId(),
+                request.username(), request.password(), request.fullName(), request.role()));
     }
 
     @PostMapping

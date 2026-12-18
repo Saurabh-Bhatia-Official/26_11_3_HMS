@@ -164,8 +164,8 @@ class IpdControllerTests {
 
         AuthAccount platform = accounts.saveAndFlush(new AuthAccount("ipd-platform-matrix",
                 encoder.encode("CentralPassword9!"), "Platform Administrator", "SUPER_ADMIN", null));
-        String platformJson = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"" + platform.getUsername() + "\",\"password\":\"CentralPassword9!\"}"))
+        String platformJson = mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + platform.getUsername() + "\",\"password\":\"CentralPassword9!\",\"loginType\":\"SUPER_ADMIN\"}"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         assertDeniedOperations(mapper.readTree(platformJson).path("accessToken").asText());
 
@@ -366,8 +366,8 @@ class IpdControllerTests {
                 .andExpect(status().isForbidden());
         AuthAccount platform = accounts.saveAndFlush(new AuthAccount("ipd-platform", encoder.encode("CentralPassword9!"),
                 "Platform Administrator", "SUPER_ADMIN", null));
-        String platformResponse = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"" + platform.getUsername() + "\",\"password\":\"CentralPassword9!\"}"))
+        String platformResponse = mvc.perform(post("/api/auth/hospital-id-login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + platform.getUsername() + "\",\"password\":\"CentralPassword9!\",\"loginType\":\"SUPER_ADMIN\"}"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         String platformToken = mapper.readTree(platformResponse).path("accessToken").asText();
         mvc.perform(get("/api/ipd/admissions").header("Authorization", bearer(platformToken)))

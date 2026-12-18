@@ -75,7 +75,14 @@ public class Invoice extends HospitalScopedEntity {
     public Invoice(long hospitalId, String invoiceNo, long patientId, String patientName, String uhid,
                    Long visitId, Long admissionId, String invoiceType, long subtotalPaise, long discountPaise,
                    String discountReason, long taxPaise, long totalPaise, String notes) {
-        super(hospitalId);
+        this(hospitalId, null, invoiceNo, patientId, patientName, uhid, visitId, admissionId, invoiceType,
+                subtotalPaise, discountPaise, discountReason, taxPaise, totalPaise, notes);
+    }
+
+    public Invoice(long hospitalId, String uuid, String invoiceNo, long patientId, String patientName, String uhid,
+                   Long visitId, Long admissionId, String invoiceType, long subtotalPaise, long discountPaise,
+                   String discountReason, long taxPaise, long totalPaise, String notes) {
+        super(hospitalId, uuid);
         this.invoiceNo = invoiceNo;
         this.patientId = patientId;
         this.patientName = patientName;

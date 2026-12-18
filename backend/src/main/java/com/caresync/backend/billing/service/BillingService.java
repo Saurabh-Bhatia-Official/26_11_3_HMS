@@ -2,15 +2,19 @@ package com.caresync.backend.billing.service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.Objects;
 
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 
 import com.caresync.backend.billing.dto.BillingDtos;
 import com.caresync.backend.billing.entity.BillableService;
@@ -91,11 +95,30 @@ public class BillingService {
     public PaginationResponse<BillingDtos.InvoiceResponse> pageInvoices(
             String query, String status, String invoiceType, PaginationRequest page) {
         requireBillingRole();
-        String normalizedQuery = query == null || query.isBlank() ? null : query.trim();
-        String normalizedStatus = status == null || status.isBlank() ? null : status.trim();
-        String normalizedType = invoiceType == null || invoiceType.isBlank() ? null : invoiceType.trim();
-        Page<Invoice> result = invoices.searchHospitalInvoices(access.hospitalId(), normalizedQuery,
-                normalizedStatus, normalizedType,
+        long hospitalId = access.hospitalId();
+        String normalizedQuery = query == null || query.isBlank() ? null : query.trim().toLowerCase(Locale.ROOT);
+        String normalizedStatus = status == null || status.isBlank() ? null : status.trim().toLowerCase(Locale.ROOT);
+        String normalizedType = invoiceType == null || invoiceType.isBlank() ? null : invoiceType.trim().toLowerCase(Locale.ROOT);
+        Specification<Invoice> spec = (root, criteriaQuery, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("hospitalId"), hospitalId));
+            predicates.add(cb.isFalse(root.get("deleted")));
+            if (normalizedQuery != null) {
+                String pattern = "%" + normalizedQuery + "%";
+                predicates.add(cb.or(
+                        cb.like(cb.lower(root.get("invoiceNo")), pattern),
+                        cb.like(cb.lower(root.get("patientName")), pattern),
+                        cb.like(cb.lower(root.get("uhid")), pattern)));
+            }
+            if (normalizedStatus != null) {
+                predicates.add(cb.equal(cb.lower(root.get("status")), normalizedStatus));
+            }
+            if (normalizedType != null) {
+                predicates.add(cb.equal(cb.lower(root.get("invoiceType")), normalizedType));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+        Page<Invoice> result = invoices.findAll(spec,
                 PageRequest.of(page.page(), page.size(), Sort.by(Sort.Order.desc("createdAt"),
                         Sort.Order.desc("id"))));
         return PaginationResponse.of(result.getContent().stream().map(BillingService::invoiceResponse).toList(),
@@ -160,8 +183,21 @@ public class BillingService {
         }
         long total = itemsTotal - request.discountPaise();
         if (total < 0) throw BusinessException.invalid("Invoice total cannot be negative");
+        String uuid = request.uuid() == null ? null : UUID.fromString(request.uuid()).toString();
+        if (uuid != null) {
+            Invoice prior = invoices.findByUuid(uuid).orElse(null);
+            if (prior != null) {
+                if (Objects.equals(prior.getHospitalId(), hospitalId) && !prior.isDeleted()
+                        && prior.getPatientId() == patient.getId()
+                        && prior.getInvoiceType().equals(request.invoiceType())
+                        && prior.getTotalPaise() == total) {
+                    return invoiceResponse(prior);
+                }
+                throw BusinessException.conflict("Invoice UUID is already associated with a different record");
+            }
+        }
         String invoiceNo = "INV-" + UUID.randomUUID().toString().substring(0, 12).toUpperCase();
-        Invoice invoice = new Invoice(hospitalId, invoiceNo, patient.getId(), patient.getName(),
+        Invoice invoice = new Invoice(hospitalId, uuid, invoiceNo, patient.getId(), patient.getName(),
                 patient.getUhid(), visitId, admissionId, request.invoiceType(), subtotal,
                 request.discountPaise(), request.discountReason(), tax, total, request.notes());
         for (BillingDtos.InvoiceItemRequest item : request.items()) {

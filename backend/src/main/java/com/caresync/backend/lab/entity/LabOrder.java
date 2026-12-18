@@ -79,7 +79,13 @@ public class LabOrder extends HospitalScopedEntity {
 
     public LabOrder(long hospitalId, String orderNo, long patientId, String patientName, String uhid,
                     Long visitId, Long doctorId, String doctorName, LabTest test, String priority, String notes) {
-        super(hospitalId);
+        this(hospitalId, null, orderNo, patientId, patientName, uhid, visitId, doctorId, doctorName, test,
+                priority, notes);
+    }
+
+    public LabOrder(long hospitalId, String uuid, String orderNo, long patientId, String patientName, String uhid,
+                    Long visitId, Long doctorId, String doctorName, LabTest test, String priority, String notes) {
+        super(hospitalId, uuid);
         this.orderNo = orderNo;
         this.patientId = patientId;
         this.patientName = patientName;

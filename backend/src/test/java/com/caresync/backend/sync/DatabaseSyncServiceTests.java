@@ -13,13 +13,41 @@ import java.sql.Statement;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class DatabaseSyncServiceTests {
     @TempDir
     Path tempDir;
+
+    @Test
+    void neonProfileDisablesAutomaticAndDirectDatabaseReplication() {
+        DataSource dataSource = mock(DataSource.class);
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("neon");
+        String sqliteUrl = "jdbc:sqlite:"
+                + tempDir.resolve("production-peer.sqlite").toAbsolutePath();
+
+        DatabaseSyncService service = new DatabaseSyncService(
+                dataSource,
+                environment,
+                true,
+                "jdbc:postgresql://db.example.test/caresync",
+                "",
+                "",
+                "",
+                sqliteUrl);
+
+        assertFalse(service.getStatus().autoSyncEnabled());
+        service.onStartup();
+        service.scheduledSync();
+        service.synchronizeTwoWay();
+
+        verifyNoInteractions(dataSource);
+    }
 
     @Test
     void synchronizesRowsTwoWayBetweenSqliteAndPeerDatabase() throws Exception {
