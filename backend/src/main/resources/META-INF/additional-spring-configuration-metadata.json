@@ -1,0 +1,15 @@
+
+{
+  "properties": [
+    {
+      "name": "caresync.security.cors.allowed-origins",
+      "type": "java.lang.String",
+      "description": "Comma-separated list of allowed HTTP(S) frontend origins."
+    },
+    {
+      "name": "caresync.security.cors.allow-localhost-any-port",
+      "type": "java.lang.Boolean",
+      "description": "Allow localhost requests on any port during local development."
+    }
+  ]
+}
