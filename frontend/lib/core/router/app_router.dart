@@ -109,10 +109,15 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             : AppRoutes.superAdminUnderDevelopment;
       }
 
+      final effectiveRole = user?.backendRole ?? user?.role ?? '';
+
       final roleLanding = user == null
           ? AppRoutes.dashboard
           : _roleLanding(
-              user.role, user.isRemote, ref.read(permissionCheckerProvider));
+              effectiveRole,
+              user.isRemote,
+              ref.read(permissionCheckerProvider),
+            );
 
       // 3. Authenticated + unlocked: don't let them linger on auth screens.
       if (goingToLogin || goingToLock || goingToSuperAdminPlaceholder) {
@@ -137,7 +142,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           final checker = ref.read(permissionCheckerProvider);
           // When permissions are loaded, ensure the user has access to this module
           final moduleAllowed = user.isRemote
-              ? remoteRoleCanAccessModule(user.role, module)
+              ? remoteRoleCanAccessModule(
+                  user.backendRole ?? user.role,
+                  module,
+                )
               : checker.canAccessModule(module);
           if ((user.isRemote || checker.canAccessModule(Modules.dashboard)) &&
               !moduleAllowed) {

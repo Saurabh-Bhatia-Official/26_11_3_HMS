@@ -50,7 +50,9 @@ class SessionUser {
   final bool isRemote;
 
   bool get isPlatformSuperAdmin =>
-      isRemote && hospitalId == null && role.toLowerCase().contains('super');
+      isRemote &&
+      (backendRole ?? '').trim().toUpperCase() == 'SUPER_ADMIN' &&
+      hospitalId == null;
 
   bool get isHospitalScopedRemote => isRemote && hospitalId != null;
 
@@ -784,8 +786,9 @@ final currentUserProvider = Provider<SessionUser?>((ref) {
 });
 
 String _displayRole(String role) {
-  return switch (role) {
-    'SUPER_ADMIN' || 'HOSPITAL_SUPER_ADMIN' => 'Super Admin',
+  return switch (role.trim().toUpperCase()) {
+    'SUPER_ADMIN' => 'Platform Super Admin',
+    'HOSPITAL_SUPER_ADMIN' => 'Hospital Super Admin',
     'ADMIN' || 'HOSPITAL_ADMIN' => 'Admin',
     'LAB_TECHNICIAN' => 'Lab Technician',
     'PHARMACIST' => 'Pharmacist',

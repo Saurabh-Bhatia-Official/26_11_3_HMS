@@ -15,13 +15,23 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "hospitals",
-        uniqueConstraints = @UniqueConstraint(name = "uk_hospital_public_id", columnNames = "hospital_id"),
-        indexes = @Index(name = "ix_hospital_status_name", columnList = "status, name"))
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_hospital_public_id", columnNames = "hospital_id"),
+                @UniqueConstraint(name = "uk_hospital_organization_code", columnNames = {"organization_id", "code"})
+        },
+        indexes = {
+                @Index(name = "ix_hospital_status_name", columnList = "status, name"),
+                @Index(name = "ix_hospital_organization_id", columnList = "organization_id")
+        })
 @Check(name = "ck_hospital_public_id_12_digits", constraints = "hospital_id IS NULL OR hospital_id BETWEEN 100000000000 AND 999999999999")
 public class Hospital {
     @Id
     @Column(name = "hospital_uuid", nullable = false, updatable = false)
     private UUID id;
+
+    /** Logical organization owning this branch; tenant isolation remains strictly by hospital_uuid. */
+    @Column(name = "organization_id", nullable = false)
+    private UUID organizationId;
 
     /** Separate 12-digit identifier; remains null until central approval. */
     @Column(name = "hospital_id")
@@ -63,7 +73,13 @@ public class Hospital {
 
     public Hospital(UUID id, String name, String code, String type, String address, String phone,
                     String email, String taxId, Instant createdAt) {
+        this(id, id, name, code, type, address, phone, email, taxId, createdAt);
+    }
+
+    public Hospital(UUID id, UUID organizationId, String name, String code, String type, String address,
+                    String phone, String email, String taxId, Instant createdAt) {
         this.id = id;
+        this.organizationId = organizationId;
         this.name = name;
         this.code = code;
         this.type = type;
@@ -76,6 +92,7 @@ public class Hospital {
     }
 
     public UUID getId() { return id; }
+    public UUID getOrganizationId() { return organizationId; }
     public Long getHospitalId() { return hospitalId; }
     public String getName() { return name; }
     public String getCode() { return code; }

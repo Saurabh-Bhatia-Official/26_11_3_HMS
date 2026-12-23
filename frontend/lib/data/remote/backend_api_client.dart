@@ -11,10 +11,11 @@ const caresyncApiBaseUrl = String.fromEnvironment(
 );
 
 class BackendApiException implements Exception {
-  const BackendApiException(this.message, {this.statusCode});
+  const BackendApiException(this.message, {this.statusCode, this.errorCode});
 
   final String message;
   final int? statusCode;
+  final String? errorCode;
 
   @override
   String toString() => message;
@@ -115,6 +116,25 @@ class BackendApiClient {
   Future<Map<String, dynamic>> currentHospital() async =>
       _asObject(await get('/api/v1/hospitals/me'));
 
+  Future<List<Map<String, dynamic>>> organizations() async {
+    final response =
+        await _send('GET', '/api/v1/organizations', authenticated: false);
+    if (response is List) {
+      return response.whereType<Map<String, dynamic>>().toList();
+    }
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> organization(String organizationId) async =>
+      _asObject(await _send('GET', '/api/v1/organizations/$organizationId',
+          authenticated: false));
+
+  Future<Map<String, dynamic>> createOrganization(
+          {required String organizationName}) async =>
+      _asObject(await post('/api/v1/organizations', body: {
+        'organizationName': organizationName,
+      }));
+
   /// Creates one account and its active membership in the authenticated
   /// hospital. The server enforces administrator role-grant policy.
   Future<Map<String, dynamic>> createHospitalAccount({
@@ -141,6 +161,8 @@ class BackendApiClient {
     required String adminUsername,
     required String adminPassword,
     required String adminFullName,
+    String? organizationId,
+    String? organizationName,
   }) async {
     final response = await _send(
       'POST',
@@ -157,6 +179,54 @@ class BackendApiClient {
         'adminUsername': adminUsername,
         'adminPassword': adminPassword,
         'adminFullName': adminFullName,
+        if (organizationId != null && organizationId.isNotEmpty)
+          'organizationId': organizationId,
+        if (organizationName != null && organizationName.isNotEmpty)
+          'organizationName': organizationName,
+      },
+    );
+    return _asObject(response);
+  }
+
+  /// BUG-009: Single atomic registration that creates organization, hospital,
+  /// Hospital Super Admin, and starter role accounts only after all validations pass.
+  Future<Map<String, dynamic>> registerHospitalComplete({
+    required String name,
+    required String code,
+    required String type,
+    required String address,
+    required String phone,
+    required String email,
+    required String taxId,
+    required String timeZone,
+    required String adminUsername,
+    required String adminPassword,
+    required String adminFullName,
+    required List<Map<String, String>> roleAccounts,
+    String? organizationId,
+    String? organizationName,
+  }) async {
+    final response = await _send(
+      'POST',
+      '/api/v1/hospital-registrations/complete',
+      authenticated: false,
+      body: {
+        if (organizationId != null && organizationId.isNotEmpty)
+          'organizationId': organizationId,
+        if (organizationName != null && organizationName.isNotEmpty)
+          'organizationName': organizationName,
+        'name': name,
+        'code': code,
+        'type': type,
+        'address': address,
+        'phone': phone,
+        'email': email,
+        'taxId': taxId,
+        'timeZone': timeZone,
+        'adminUsername': adminUsername,
+        'adminPassword': adminPassword,
+        'adminFullName': adminFullName,
+        'roleAccounts': roleAccounts,
       },
     );
     return _asObject(response);
@@ -172,6 +242,8 @@ class BackendApiClient {
     required String email,
     required String taxId,
     required String timeZone,
+    String? organizationId,
+    String? organizationName,
   }) async {
     final response = await _send(
       'POST',
@@ -186,6 +258,10 @@ class BackendApiClient {
         'email': email,
         'taxId': taxId,
         'timeZone': timeZone,
+        if (organizationId != null && organizationId.isNotEmpty)
+          'organizationId': organizationId,
+        if (organizationName != null && organizationName.isNotEmpty)
+          'organizationName': organizationName,
       },
     );
     return _asObject(response);
@@ -447,15 +523,25 @@ class BackendApiClient {
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       String message = 'Backend request failed (${response.statusCode}).';
+      String? errorCode;
       try {
         final decoded = jsonDecode(response.body);
-        if (decoded is Map<String, dynamic> && decoded['error'] is String) {
-          message = decoded['error'] as String;
+        if (decoded is Map<String, dynamic>) {
+          if (decoded['error'] is String) {
+            message = decoded['error'] as String;
+          }
+          if (decoded['errorCode'] is String) {
+            errorCode = decoded['errorCode'] as String;
+          }
         }
       } on FormatException {
         // Keep the generic HTTP error if the response is not JSON.
       }
-      throw BackendApiException(message, statusCode: response.statusCode);
+      throw BackendApiException(
+        message,
+        statusCode: response.statusCode,
+        errorCode: errorCode,
+      );
     }
     if (response.statusCode == 204 || response.body.isEmpty) return null;
     try {

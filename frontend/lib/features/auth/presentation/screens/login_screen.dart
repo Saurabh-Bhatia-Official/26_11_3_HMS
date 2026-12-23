@@ -58,12 +58,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   // ── Step 1B: Create Hospital Form ─────────────────────────────────────────
   final _createHospitalFormKey = GlobalKey<FormState>();
+  final _orgNameController = TextEditingController();
   final _hospNameController = TextEditingController();
   final _hospCodeController = TextEditingController();
   final _hospAddressController = TextEditingController();
   final _hospPhoneController = TextEditingController();
   final _hospEmailController = TextEditingController();
   final _hospTaxIdController = TextEditingController();
+  bool _createNewOrganization = true;
+  List<Map<String, dynamic>> _organizations = const [];
+  String? _selectedOrganizationId;
+  bool _loadingOrganizations = false;
+  String? _organizationsError;
   String _hospType = 'Multispeciality Hospital';
   String _hospTimeZone = 'Asia/Kolkata';
 
@@ -121,6 +127,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   String? _createdHospitalName;
   String? _createdHospitalStatus;
   String? _createdHospitalTimeZone;
+  String? _createdOrganizationId;
+  String? _createdOrganizationName;
   String? _setupToken;
   bool _copiedHospitalId = false;
   // Offline registration is an explicit local-first path. The existing online
@@ -162,6 +170,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     _step = widget.initialTab == AuthTab.createHospital
         ? _AuthFlowStep.createHospitalDetails
         : _AuthFlowStep.getStarted;
+    if (_step == _AuthFlowStep.createHospitalDetails) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadOrganizations();
+      });
+    }
   }
 
   @override
@@ -171,6 +184,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     _passwordController.dispose();
     _passwordFocusNode.dispose();
 
+    _orgNameController.dispose();
     _hospNameController.dispose();
     _hospCodeController.dispose();
     _hospAddressController.dispose();
@@ -189,6 +203,59 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       controller.dispose();
     }
     super.dispose();
+  }
+
+  // ── Load Existing Organizations ───────────────────────────────────────────
+  Future<void> _loadOrganizations() async {
+    final api = ref.read(backendApiClientProvider);
+    if (!api.isConfigured) {
+      if (mounted) {
+        setState(() {
+          _organizations = const [];
+          _organizationsError = 'Backend URL is not configured.';
+        });
+      }
+      return;
+    }
+    setState(() {
+      _loadingOrganizations = true;
+      _organizationsError = null;
+    });
+    try {
+      final list = await api.organizations();
+      if (!mounted) return;
+      final validIds = list
+          .map((o) => o['organizationId']?.toString())
+          .whereType<String>()
+          .toSet();
+      setState(() {
+        _organizations = list;
+        if (_selectedOrganizationId != null &&
+            !validIds.contains(_selectedOrganizationId)) {
+          _selectedOrganizationId = null;
+        }
+        _loadingOrganizations = false;
+      });
+    } on BackendConnectionException {
+      if (!mounted) return;
+      setState(() {
+        _loadingOrganizations = false;
+        _organizationsError =
+            'Backend unavailable. Organizations cannot be loaded right now.';
+      });
+    } on BackendApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingOrganizations = false;
+        _organizationsError = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingOrganizations = false;
+        _organizationsError = 'Failed to load organizations.';
+      });
+    }
   }
 
   // ── Load Approved Online Hospitals ────────────────────────────────────────
@@ -376,82 +443,28 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
   }
 
-  // ── Step 1B: Register Hospital ────────────────────────────────────────────
+  // ── Step 1B: Advance to Admin & Role Accounts (BUG-009: NO persistence yet) ─
   Future<void> _submitHospitalRegistration() async {
     if (_isSubmitting) return;
     if (!(_createHospitalFormKey.currentState?.validate() ?? false)) return;
 
-    final backendApi = ref.read(backendApiClientProvider);
-    if (!backendApi.isConfigured) {
-      await _startOfflineHospitalRegistration();
-      return;
-    }
-
+    // Keep all organization and hospital details in memory only until the
+    // complete registration form (including Hospital Super Admin and all 4
+    // branch role accounts) is submitted and validated by the backend.
     setState(() {
-      _isSubmitting = true;
-      _progressStage = 'Registering hospital...';
+      _isOfflineRegistration = false;
+      _createdHospitalId = null;
+      _createdHospitalName = _hospNameController.text.trim();
+      _createdHospitalStatus = null;
+      _createdHospitalTimeZone = _hospTimeZone;
+      _createdOrganizationId =
+          _createNewOrganization ? null : _selectedOrganizationId;
+      _createdOrganizationName =
+          _createNewOrganization ? _orgNameController.text.trim() : null;
+      _setupToken = null;
+      _copiedHospitalId = false;
+      _step = _AuthFlowStep.createSuperAdmin;
     });
-    final reachable = await backendApi.isBackendReachable(
-      timeout: const Duration(seconds: 2),
-      forceProbe: true,
-    );
-    if (!mounted) return;
-    if (!reachable) {
-      setState(() {
-        _isSubmitting = false;
-        _progressStage = null;
-      });
-      await _startOfflineHospitalRegistration();
-      return;
-    }
-
-    try {
-      final response = await backendApi.registerHospitalOnly(
-        name: _hospNameController.text.trim(),
-        code: _hospCodeController.text.trim().toUpperCase(),
-        type: _hospType,
-        address: _hospAddressController.text.trim(),
-        phone: _hospPhoneController.text.trim(),
-        email: _hospEmailController.text.trim(),
-        taxId: _hospTaxIdController.text.trim(),
-        timeZone: _hospTimeZone,
-      );
-
-      final hospitalId = response['hospitalId']?.toString().trim() ?? '';
-      final setupToken = response['setupToken']?.toString() ?? '';
-      if (!RegExp(r'^\d{12}$').hasMatch(hospitalId) || setupToken.isEmpty) {
-        throw const BackendApiException(
-          'Server returned an incomplete hospital registration response.',
-        );
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _isOfflineRegistration = false;
-        _createdHospitalId = hospitalId;
-        _createdHospitalName = response['hospitalName']?.toString() ??
-            _hospNameController.text.trim();
-        _createdHospitalStatus = response['status']?.toString() ?? 'APPROVED';
-        _createdHospitalTimeZone =
-            response['timeZone']?.toString() ?? _hospTimeZone;
-        _setupToken = setupToken;
-        _copiedHospitalId = false;
-        _step = _AuthFlowStep.hospitalCreated;
-        _isSubmitting = false;
-      });
-    } on BackendConnectionException {
-      if (!mounted) return;
-      setState(() => _isSubmitting = false);
-      await _startOfflineHospitalRegistration();
-    } on BackendApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _isSubmitting = false);
-      _showErrorSnackBar(e.message);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _isSubmitting = false);
-      _showErrorSnackBar('Hospital registration failed: $e');
-    }
   }
 
   /// Starts a clearly marked local registration when the backend is unavailable.
@@ -469,6 +482,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       _createdHospitalName = _hospNameController.text.trim();
       _createdHospitalStatus = 'PENDING_SYNC (LOCAL ONLY)';
       _createdHospitalTimeZone = _hospTimeZone;
+      _createdOrganizationId =
+          _createNewOrganization ? null : _selectedOrganizationId;
+      _createdOrganizationName = _createNewOrganization
+          ? _orgNameController.text.trim()
+          : _organizations
+              .cast<Map<String, dynamic>?>()
+              .firstWhere(
+                (o) =>
+                    o?['organizationId']?.toString() == _selectedOrganizationId,
+                orElse: () => null,
+              )?['organizationName']
+              ?.toString();
       _setupToken = null;
       _copiedHospitalId = false;
       _isSubmitting = false;
@@ -509,13 +534,148 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     setState(() {
       _isSubmitting = true;
       _progressStage = _isOfflineRegistration
-          ? 'Creating Super Admin & local role accounts...'
-          : 'Creating Super Admin & hospital role accounts...';
+          ? 'Creating Hospital Super Admin & local role accounts...'
+          : 'Creating Hospital Super Admin & hospital role accounts...';
     });
     final backendApi = ref.read(backendApiClientProvider);
     final adminUsername = _adminUsernameController.text.trim();
     final adminPassword = _adminPasswordController.text;
     final adminFullName = _adminFullNameController.text.trim();
+
+    if (!_isOfflineRegistration &&
+        backendApi.isConfigured &&
+        await backendApi.isBackendReachable(
+          timeout: const Duration(seconds: 2),
+          forceProbe: true,
+        )) {
+      if (!mounted) return;
+      setState(() {
+        _progressStage =
+            'Validating & creating hospital, organization and role accounts...';
+      });
+      try {
+        final roleAccounts = [
+          for (final role in const [
+            'HOSPITAL_ADMIN',
+            'DOCTOR',
+            'NURSE',
+            'STAFF'
+          ])
+            {
+              'role': role,
+              'username': _roleUsernameControllers[role]!.text.trim(),
+              'password': _rolePasswordControllers[role]!.text,
+            },
+        ];
+        final response = await backendApi.registerHospitalComplete(
+          name: _hospNameController.text.trim(),
+          code: _hospCodeController.text.trim().toUpperCase(),
+          type: _hospType,
+          address: _hospAddressController.text.trim(),
+          phone: _hospPhoneController.text.trim(),
+          email: _hospEmailController.text.trim(),
+          taxId: _hospTaxIdController.text.trim(),
+          timeZone: _hospTimeZone,
+          organizationId:
+              _createNewOrganization ? null : _selectedOrganizationId,
+          organizationName:
+              _createNewOrganization ? _orgNameController.text.trim() : null,
+          adminUsername: adminUsername,
+          adminPassword: adminPassword,
+          adminFullName: adminFullName,
+          roleAccounts: roleAccounts,
+        );
+
+        final generatedHospitalId =
+            response['hospitalId']?.toString().trim() ?? '';
+        if (!RegExp(r'^\d{12}$').hasMatch(generatedHospitalId)) {
+          throw const BackendApiException(
+            'Server returned an incomplete hospital registration response.',
+          );
+        }
+
+        if (!mounted) return;
+        setState(() {
+          _isSubmitting = false;
+          _progressStage = null;
+          _isOfflineRegistration = false;
+          _createdHospitalId = generatedHospitalId;
+          _createdHospitalName = response['hospitalName']?.toString() ??
+              _hospNameController.text.trim();
+          _createdHospitalStatus = response['status']?.toString() ?? 'APPROVED';
+          _createdHospitalTimeZone =
+              response['timeZone']?.toString() ?? _hospTimeZone;
+          _createdOrganizationId = response['organizationId']?.toString();
+          _createdOrganizationName = response['organizationName']?.toString();
+          _loginHospitalIdController.text = generatedHospitalId;
+          _selectedOnlineHospitalLabel = _createdHospitalName;
+          _usernameController.text = adminUsername;
+          _passwordController.clear();
+          _setupToken = null;
+          _copiedHospitalId = false;
+          _step = _AuthFlowStep.hospitalCreated;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Hospital, organization and role accounts created. Sign in using the Hospital Super Admin credentials.',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } on BackendConnectionException {
+        if (!mounted) return;
+        setState(() => _isSubmitting = false);
+        _showErrorSnackBar(
+          'Unable to reach the CareSync server. No permanent hospital records were created.',
+        );
+      } on BackendApiException catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _isSubmitting = false;
+          _progressStage = null;
+        });
+        if (e.errorCode == 'ORGANIZATION_ALREADY_EXISTS') {
+          _showErrorSnackBar(
+            'An organization with this name is already registered. Please select the existing organization.',
+          );
+          setState(() {
+            _createNewOrganization = false;
+            _step = _AuthFlowStep.createHospitalDetails;
+          });
+          _loadOrganizations();
+        } else if (e.errorCode == 'HOSPITAL_ALREADY_EXISTS') {
+          _showErrorSnackBar(
+            'This hospital is already registered with CareSync. Please verify the existing hospital details or contact your organization administrator.',
+          );
+        } else {
+          _showErrorSnackBar(e.message);
+        }
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _isSubmitting = false;
+          _progressStage = null;
+        });
+        _showErrorSnackBar('Registration failed: $e');
+      }
+      return;
+    }
+
+    if (!_isOfflineRegistration) {
+      // Backend is unconfigured or unreachable — save locally as PENDING_SYNC.
+      final localReference =
+          (DateTime.now().microsecondsSinceEpoch % 1000000000000)
+              .toString()
+              .padLeft(12, '0');
+      setState(() {
+        _isOfflineRegistration = true;
+        _createdHospitalId = localReference;
+        _createdHospitalName = _hospNameController.text.trim();
+        _createdHospitalStatus = 'PENDING_SYNC (LOCAL ONLY)';
+        _createdHospitalTimeZone = _hospTimeZone;
+      });
+    }
 
     if (_isOfflineRegistration) {
       try {
@@ -578,6 +738,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             'localHospitalId': localId,
             'localHospitalUuid': hospital.uuid,
             'tempReference': hospitalId,
+            if (_createdOrganizationId != null)
+              'organizationId': _createdOrganizationId,
+            if (_createdOrganizationName != null &&
+                _createdOrganizationName!.isNotEmpty)
+              'organizationName': _createdOrganizationName,
             'name': hospital.name,
             'code': hospital.code,
             'type': hospital.type,
@@ -614,7 +779,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Hospital and role accounts saved locally. Sign in with the Super Admin credentials. Server sync is pending.',
+              'Hospital and role accounts saved locally. Sign in with the Hospital Super Admin credentials. Server sync is pending.',
             ),
             behavior: SnackBarBehavior.floating,
           ),
@@ -673,7 +838,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       if (!mounted) return;
       setState(() => _isSubmitting = false);
       _showErrorSnackBar(
-        'Unable to reach the CareSync server to create the Super Admin account.',
+        'Unable to reach the CareSync server to create the Hospital Super Admin account.',
       );
     } on BackendApiException catch (e) {
       if (!mounted) return;
@@ -682,7 +847,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _isSubmitting = false);
-      _showErrorSnackBar('Failed to create Super Admin: $e');
+      _showErrorSnackBar('Failed to create Hospital Super Admin: $e');
     }
   }
 
@@ -1008,8 +1173,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               child: _buildBigActionCard(
                 icon: Icons.person_add_alt_1_rounded,
                 label: 'Create\nAccount',
-                onTap: () =>
-                    setState(() => _step = _AuthFlowStep.createHospitalDetails),
+                onTap: () {
+                  setState(() => _step = _AuthFlowStep.createHospitalDetails);
+                  _loadOrganizations();
+                },
               ),
             ),
           ],
@@ -1122,6 +1289,130 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             ),
           ),
           const Gap(14),
+          SegmentedButton<bool>(
+            key: const Key('org_mode_selector'),
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment<bool>(
+                value: true,
+                icon: Icon(Icons.add_business_outlined, size: 18),
+                label:
+                    Text('New Organization', overflow: TextOverflow.ellipsis),
+              ),
+              ButtonSegment<bool>(
+                value: false,
+                icon: Icon(Icons.account_tree_outlined, size: 18),
+                label: Text('Existing Organization',
+                    overflow: TextOverflow.ellipsis),
+              ),
+            ],
+            selected: {_createNewOrganization},
+            onSelectionChanged: _isSubmitting
+                ? null
+                : (selection) {
+                    final createNew = selection.first;
+                    setState(() => _createNewOrganization = createNew);
+                    if (!createNew &&
+                        _organizations.isEmpty &&
+                        !_loadingOrganizations) {
+                      _loadOrganizations();
+                    }
+                  },
+          ),
+          const Gap(12),
+          if (_createNewOrganization)
+            TextFormField(
+              key: const Key('organization_name_field'),
+              controller: _orgNameController,
+              decoration: const InputDecoration(
+                labelText: 'Organization Name *',
+                hintText: 'e.g. CarePlus Healthcare Group',
+                prefixIcon: Icon(Icons.corporate_fare_rounded),
+              ),
+              textCapitalization: TextCapitalization.words,
+              textInputAction: TextInputAction.next,
+              validator: (v) =>
+                  _createNewOrganization && (v == null || v.trim().isEmpty)
+                      ? 'Organization name is required'
+                      : null,
+            )
+          else
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        key: const Key('organization_dropdown'),
+                        isExpanded: true,
+                        initialValue: _selectedOrganizationId,
+                        decoration: InputDecoration(
+                          labelText: 'Select Organization *',
+                          prefixIcon: const Icon(Icons.corporate_fare_rounded),
+                          helperText: _loadingOrganizations
+                              ? 'Loading organizations...'
+                              : (_organizations.isEmpty &&
+                                      _organizationsError == null
+                                  ? 'No existing organizations found.'
+                                  : null),
+                        ),
+                        items: _organizations
+                            .map((org) {
+                              final id =
+                                  org['organizationId']?.toString() ?? '';
+                              final name =
+                                  org['organizationName']?.toString() ?? id;
+                              if (id.isEmpty) return null;
+                              return DropdownMenuItem<String>(
+                                value: id,
+                                child: Text(
+                                  name,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              );
+                            })
+                            .whereType<DropdownMenuItem<String>>()
+                            .toList(),
+                        onChanged: (_isSubmitting || _loadingOrganizations)
+                            ? null
+                            : (val) =>
+                                setState(() => _selectedOrganizationId = val),
+                        validator: (val) => !_createNewOrganization &&
+                                (val == null || val.isEmpty)
+                            ? 'Select an organization'
+                            : null,
+                      ),
+                    ),
+                    const Gap(4),
+                    IconButton(
+                      tooltip: 'Refresh organizations',
+                      onPressed: (_isSubmitting || _loadingOrganizations)
+                          ? null
+                          : _loadOrganizations,
+                      icon: _loadingOrganizations
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh_rounded),
+                    ),
+                  ],
+                ),
+                if (_organizationsError != null) ...[
+                  const Gap(4),
+                  Text(
+                    _organizationsError!,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          const Gap(12),
           TextFormField(
             controller: _hospNameController,
             decoration: const InputDecoration(
@@ -1277,11 +1568,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         strokeWidth: 2, color: Colors.white),
                   )
                 : const Icon(Icons.domain_add_rounded),
-            label: Text(
-              _isSubmitting
-                  ? 'Registering Hospital…'
-                  : 'Register Hospital & Generate ID',
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            label: const Text(
+              'Continue to Admin & Role Accounts',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
             ),
             style: FilledButton.styleFrom(
               backgroundColor: const Color(0xFF0E4A86),
@@ -1332,7 +1621,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         Text(
           _isOfflineRegistration
               ? 'Create local accounts now. The hospital will sync when the backend becomes available.'
-              : 'Now create your Super Admin account to manage this hospital.',
+              : 'Your hospital, organization, Hospital Super Admin, and role accounts are ready. You can now sign in.',
           style:
               textTheme.bodyMedium?.copyWith(color: Colors.blueGrey.shade700),
           textAlign: TextAlign.center,
@@ -1432,17 +1721,34 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         ),
         const Gap(18),
         FilledButton(
-          onPressed: () =>
-              setState(() => _step = _AuthFlowStep.createSuperAdmin),
+          onPressed: () {
+            if (!_isOfflineRegistration &&
+                _createdHospitalId != null &&
+                _createdHospitalId!.isNotEmpty) {
+              setState(() {
+                _loginHospitalIdController.text = _createdHospitalId!;
+                _selectedOnlineHospitalLabel = _createdHospitalName;
+                _usernameController.text = _adminUsernameController.text.trim();
+                _passwordController.clear();
+                _step = _AuthFlowStep.normalUserLogin;
+              });
+            } else {
+              setState(() => _step = _AuthFlowStep.createSuperAdmin);
+            }
+          },
           style: FilledButton.styleFrom(
             backgroundColor: const Color(0xFF0E4A86),
             padding: const EdgeInsets.symmetric(vertical: 14),
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           ),
-          child: const Text(
-            'Set Up Hospital & Role Accounts',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          child: Text(
+            !_isOfflineRegistration &&
+                    _createdHospitalId != null &&
+                    _createdHospitalId!.isNotEmpty
+                ? 'Proceed to Hospital Login'
+                : 'Set Up Hospital & Role Accounts',
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
           ),
         ),
       ],
@@ -1459,9 +1765,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           Row(
             children: [
               IconButton(
-                tooltip: 'Back to Hospital ID',
-                onPressed: () =>
-                    setState(() => _step = _AuthFlowStep.hospitalCreated),
+                tooltip: 'Back to Hospital Details',
+                onPressed: _isSubmitting
+                    ? null
+                    : () => setState(
+                        () => _step = _AuthFlowStep.createHospitalDetails),
                 icon: const Icon(Icons.arrow_back_rounded),
               ),
               Expanded(
@@ -1500,7 +1808,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         ),
                       ),
                       Text(
-                        'Hospital ID: ${_createdHospitalId ?? ''}',
+                        _createdHospitalId != null &&
+                                _createdHospitalId!.isNotEmpty
+                            ? 'Hospital ID: $_createdHospitalId'
+                            : 'Hospital ID will be assigned after registration completes',
                         style: const TextStyle(
                           fontFamily: 'monospace',
                           fontSize: 12,
@@ -1517,7 +1828,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           TextFormField(
             controller: _adminFullNameController,
             decoration: const InputDecoration(
-              labelText: 'Super Admin Full Name *',
+              labelText: 'Hospital Super Admin Full Name *',
               hintText: 'e.g. Dr. Arthur Vance',
               prefixIcon: Icon(Icons.badge_outlined),
             ),
@@ -1530,7 +1841,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           TextFormField(
             controller: _adminUsernameController,
             decoration: const InputDecoration(
-              labelText: 'Super Admin Username *',
+              labelText: 'Hospital Super Admin Username *',
               hintText: 'e.g. arthur_superadmin',
               prefixIcon: Icon(Icons.person_outline_rounded),
               helperText: '3–64 characters: letters, numbers, ., _, -',
@@ -1550,7 +1861,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           TextFormField(
             controller: _adminPasswordController,
             decoration: InputDecoration(
-              labelText: 'Password *',
+              labelText: 'Hospital Super Admin Password *',
               helperText: 'Minimum 12 characters required',
               prefixIcon: const Icon(Icons.lock_outline_rounded),
               suffixIcon: IconButton(
@@ -1574,7 +1885,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           TextFormField(
             controller: _adminConfirmPasswordController,
             decoration: InputDecoration(
-              labelText: 'Confirm Password *',
+              labelText: 'Confirm Hospital Super Admin Password *',
               prefixIcon: const Icon(Icons.lock_reset_rounded),
               suffixIcon: IconButton(
                 icon: Icon(_adminObscureConfirm
@@ -1678,9 +1989,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   setState(() => _step = _AuthFlowStep.superAdminLogin),
             );
             final normalCard = _buildBigActionCard(
-              icon: Icons.person_rounded,
-              label: 'Normal\nLogin',
-              subtitle: 'Access hospital services',
+              icon: Icons.local_hospital_rounded,
+              label: 'Hospital Super Admin\n& Staff Login',
+              subtitle: 'Normal Login · Access hospital services',
               onTap: () {
                 setState(() => _step = _AuthFlowStep.normalHospitalSelect);
                 _loadOnlineHospitals();
@@ -2132,6 +2443,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   // ── 6B. Normal User Credentials ───────────────────────────────────────────
+  // ── 6B. Normal User Credentials ───────────────────────────────────────────
   Widget _buildNormalUserLoginView(
     BuildContext context,
     TextTheme textTheme,
@@ -2188,7 +2500,24 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               ],
             ),
           ),
-          const Gap(16),
+          const Gap(18),
+          Text(
+            'Sign in to your account',
+            textAlign: TextAlign.center,
+            style: textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: Colors.blue.shade900,
+            ),
+          ),
+          const Gap(4),
+          Text(
+            'For Hospital Administrators, Doctors, Nurses and Staff',
+            textAlign: TextAlign.center,
+            style: textTheme.bodyMedium?.copyWith(
+              color: Colors.blueGrey.shade600,
+            ),
+          ),
+          const Gap(18),
           TextFormField(
             controller: _usernameController,
             decoration: const InputDecoration(

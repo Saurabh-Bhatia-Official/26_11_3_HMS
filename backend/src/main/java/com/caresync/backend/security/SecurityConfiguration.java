@@ -126,6 +126,7 @@ public class SecurityConfiguration {
                         .requestMatchers(
                                 HttpMethod.POST,
                                 "/api/v1/hospital-registrations",
+                                "/api/v1/hospital-registrations/complete",
                                 "/api/v1/hospital-registrations/hospital",
                                 "/api/v1/hospital-registrations/*/super-admin"
                         ).permitAll()
@@ -133,8 +134,18 @@ public class SecurityConfiguration {
                         .requestMatchers(
                                 HttpMethod.GET,
                                 "/api/v1/hospitals",
-                                "/api/v1/hospitals/lookup/**"
+                                "/api/v1/hospitals/lookup/**",
+                                "/api/v1/organizations",
+                                "/api/v1/organizations/*"
                         ).permitAll()
+
+                        .requestMatchers(HttpMethod.POST, "/api/v1/organizations")
+                        .hasAnyAuthority(
+                                SecurityRole.SUPER_ADMIN.authority(),
+                                SecurityRole.HOSPITAL_SUPER_ADMIN.authority(),
+                                SecurityRole.HOSPITAL_ADMIN.authority(),
+                                SecurityRole.ADMIN.authority()
+                        )
 
                         // ==========================================
                         // 3. AUTHENTICATED USER PROFILE & SYNC

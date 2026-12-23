@@ -149,7 +149,8 @@ void main() {
     const adminPass = 'SuperAdminPass123!';
     const rolePass = 'RolePass123456!';
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Super Admin Password (12+ chars) *'),
+      find.widgetWithText(
+          TextFormField, 'Hospital Super Admin Password (12+ chars) *'),
       adminPass,
     );
     await tester.enterText(

@@ -65,9 +65,12 @@ public class TenantContextFilter extends OncePerRequestFilter {
                 || path.equals(request.getContextPath() + "/api/sync/status")
                 || (HttpMethod.GET.matches(request.getMethod())
                     && (path.equals(request.getContextPath() + "/api/v1/hospitals")
-                        || path.startsWith(request.getContextPath() + "/api/v1/hospitals/lookup/")))
+                        || path.startsWith(request.getContextPath() + "/api/v1/hospitals/lookup/")
+                        || path.equals(request.getContextPath() + "/api/v1/organizations")
+                        || path.startsWith(request.getContextPath() + "/api/v1/organizations/")))
                 || (HttpMethod.POST.matches(request.getMethod())
                     && (path.equals(request.getContextPath() + "/api/v1/hospital-registrations")
-                        || path.startsWith(request.getContextPath() + "/api/v1/hospital-registrations/")));
+                        || path.startsWith(request.getContextPath() + "/api/v1/hospital-registrations/")
+                        || path.equals(request.getContextPath() + "/api/v1/organizations")));
     }
 }

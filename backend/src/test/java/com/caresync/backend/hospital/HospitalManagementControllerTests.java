@@ -3,6 +3,7 @@ package com.caresync.backend.hospital;
 import com.caresync.backend.hospital.entity.Hospital;
 import com.caresync.backend.hospital.entity.HospitalRegistration;
 import com.caresync.backend.hospital.entity.HospitalStatus;
+import com.caresync.backend.hospital.repository.HospitalOrganizationRepository;
 import com.caresync.backend.hospital.repository.HospitalRegistrationRepository;
 import com.caresync.backend.hospital.repository.HospitalRepository;
 import com.caresync.backend.hospital.repository.HospitalIdAllocationRepository;
@@ -70,6 +71,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import(HospitalManagementControllerTests.TestBeans.class)
 class HospitalManagementControllerTests {
     @Autowired MockMvc mvc;
+    @Autowired HospitalOrganizationRepository organizations;
     @Autowired HospitalRepository hospitals;
     @Autowired HospitalRegistrationRepository registrations;
     @Autowired AuthAccountRepository accounts;
@@ -97,6 +99,7 @@ class HospitalManagementControllerTests {
         membershipAuditEvents.deleteAll();
         memberships.deleteAll();
         hospitals.deleteAll();
+        organizations.deleteAll();
         auditEvents.deleteAll();
         accounts.deleteAll();
         TestBeans.candidateIndex.set(0);

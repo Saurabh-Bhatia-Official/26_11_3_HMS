@@ -20,6 +20,23 @@ public interface HospitalRepository extends JpaRepository<Hospital, UUID> {
     Page<Hospital> findAllByOrderByNameAscIdAsc(Pageable pageable);
     Optional<Hospital> findByHospitalIdAndStatus(Long hospitalId, HospitalStatus status);
     boolean existsByHospitalId(Long hospitalId);
+    boolean existsByOrganizationIdAndCodeIgnoreCase(UUID organizationId, String code);
+
+    @Query("select case when count(h) > 0 then true else false end from Hospital h "
+            + "where h.organizationId = :organizationId "
+            + "and upper(trim(h.name)) = :normalizedName "
+            + "and ((:normalizedEmail is null and h.email is null) or upper(trim(h.email)) = :normalizedEmail) "
+            + "and ((:normalizedPhone is null and h.phone is null) or trim(h.phone) = :normalizedPhone)")
+    boolean existsDuplicateHospitalInOrganization(@Param("organizationId") UUID organizationId,
+                                                  @Param("normalizedName") String normalizedName,
+                                                  @Param("normalizedEmail") String normalizedEmail,
+                                                  @Param("normalizedPhone") String normalizedPhone);
+
+    @Query("select case when count(h) > 0 then true else false end from Hospital h "
+            + "where upper(trim(h.email)) = :normalizedEmail "
+            + "and trim(h.phone) = :normalizedPhone")
+    boolean existsByNormalizedEmailAndPhone(@Param("normalizedEmail") String normalizedEmail,
+                                            @Param("normalizedPhone") String normalizedPhone);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select h from Hospital h where h.id = :hospitalUuid")

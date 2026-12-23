@@ -1,6 +1,8 @@
 package com.caresync.backend.staff;
 
 import com.caresync.backend.hospital.entity.Hospital;
+import com.caresync.backend.hospital.entity.HospitalOrganization;
+import com.caresync.backend.hospital.repository.HospitalOrganizationRepository;
 import com.caresync.backend.membership.entity.HospitalMembership;
 import com.caresync.backend.membership.entity.MembershipRole;
 import com.caresync.backend.membership.repository.HospitalMembershipRepository;
@@ -53,6 +55,7 @@ class StaffPostgresIntegrationTests {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
     @Autowired AuthAccountRepository accounts;
+    @Autowired HospitalOrganizationRepository organizations;
     @Autowired HospitalRepository hospitals;
     @Autowired HospitalMembershipRepository memberships;
     @Autowired StaffRepository staff;
@@ -219,9 +222,12 @@ class StaffPostgresIntegrationTests {
 
     private Hospital newHospital(String name) {
         long publicId = TEST_HOSPITAL_IDS.getAndIncrement();
-        Hospital hospital = new Hospital(UUID.randomUUID(), name,
-                UUID.randomUUID().toString().substring(0, 8), "Clinic",
-                null, null, null, null, Instant.now());
+        Instant now = Instant.now();
+        HospitalOrganization org = organizations.saveAndFlush(
+                new HospitalOrganization(UUID.randomUUID(), name + " Group", now, now));
+        Hospital hospital = new Hospital(UUID.randomUUID(), org.getId(), name,
+                UUID.randomUUID().toString().substring(0, 8).toUpperCase(), "Clinic",
+                null, null, null, null, now);
         hospital.approve(publicId);
         return hospitals.saveAndFlush(hospital);
     }

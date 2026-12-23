@@ -9,4 +9,13 @@ public record HospitalRegistrationSubmitted(
         Instant submittedAt,
         String hospitalId,
         String hospitalName,
-        String adminUsername) {}
+        String adminUsername,
+        UUID organizationId,
+        String organizationName) {
+
+    public HospitalRegistrationSubmitted(
+            UUID registrationId, String status, Instant submittedAt,
+            String hospitalId, String hospitalName, String adminUsername) {
+        this(registrationId, status, submittedAt, hospitalId, hospitalName, adminUsername, null, null);
+    }
+}

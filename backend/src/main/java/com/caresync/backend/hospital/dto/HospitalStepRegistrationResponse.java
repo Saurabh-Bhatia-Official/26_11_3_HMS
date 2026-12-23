@@ -11,7 +11,15 @@ public record HospitalStepRegistrationResponse(
         String hospitalId,
         String hospitalName,
         String timeZone,
-        String setupToken) {
+        String setupToken,
+        UUID organizationId,
+        String organizationName) {
+
+    public HospitalStepRegistrationResponse(
+            UUID registrationId, String status, Instant submittedAt,
+            String hospitalId, String hospitalName, String timeZone, String setupToken) {
+        this(registrationId, status, submittedAt, hospitalId, hospitalName, timeZone, setupToken, null, null);
+    }
 
     @Override
     public String toString() {

@@ -2445,12 +2445,12 @@ class HmsDao {
     await db.transaction(() async {
       hospId = await insertHospital(hospital);
 
-      // 1. Super Admin
+      // 1. Hospital Super Admin (never platform SUPER_ADMIN)
       await insertUser(
         uuid: 'user-$ts-sa',
         username: superAdminUsername.trim(),
         fullName: superAdminFullName.trim(),
-        role: 'Super Admin',
+        role: 'HOSPITAL_SUPER_ADMIN',
         passwordHash: hashes[0],
         email: superAdminEmail.trim(),
         hospitalId: hospId,

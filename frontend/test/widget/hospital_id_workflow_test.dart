@@ -79,30 +79,23 @@ void main() {
     addTearDown(() => db.close());
 
     final mockClient = MockClient((request) async {
-      if (request.url.path == '/api/v1/hospital-registrations/hospital') {
-        final registrationBody = jsonDecode(request.body) as Map<String, dynamic>;
-        expect(registrationBody['timeZone'], 'Asia/Kolkata');
-        return http.Response(
-          jsonEncode({
-            'registrationId': '11111111-1111-4111-8111-111111111111',
-            'status': 'APPROVED',
-            'submittedAt': '2026-12-08T10:00:00Z',
-            'hospitalId': '100000000088',
-            'hospitalName': 'Sunrise Medical Center',
-            'timeZone': 'Asia/Kolkata',
-            'setupToken': 'one-time-setup-token-xyz',
-          }),
-          201,
-        );
-      }
-      if (request.url.path ==
-          '/api/v1/hospital-registrations/100000000088/super-admin') {
+      if (request.url.path == '/api/v1/hospital-registrations/complete') {
         final body = jsonDecode(request.body) as Map<String, dynamic>;
-        expect(body['setupToken'], 'one-time-setup-token-xyz');
+
+        expect(body['name'], 'Sunrise Medical Center');
+        expect(body['code'], 'SMC-01');
+        expect(body['timeZone'], 'Asia/Kolkata');
         expect(body['adminUsername'], 'sunrise_admin');
-        final roles = (body['roleAccounts'] as List).cast<Map<String, dynamic>>();
-        expect(roles.map((r) => r['role']).toSet(),
-            {'HOSPITAL_ADMIN', 'DOCTOR', 'NURSE', 'STAFF'});
+        expect(body['adminFullName'], 'Dr. Sunrise');
+
+        final roles =
+            (body['roleAccounts'] as List).cast<Map<String, dynamic>>();
+
+        expect(
+          roles.map((r) => r['role']).toSet(),
+          {'HOSPITAL_ADMIN', 'DOCTOR', 'NURSE', 'STAFF'},
+        );
+
         return http.Response(
           jsonEncode({
             'registrationId': '11111111-1111-4111-8111-111111111111',
@@ -210,71 +203,107 @@ void main() {
     await tester.tap(find.text('Create\nAccount'));
     await tester.pumpAndSettle();
 
+    // Step 1: Enter hospital and organization details.
+    await tester.enterText(
+        find.widgetWithText(TextFormField, 'Organization Name *'),
+        'Sunrise Healthcare Group');
+
     await tester.enterText(
         find.widgetWithText(TextFormField, 'Hospital / Facility Name *'),
         'Sunrise Medical Center');
+
     await tester.enterText(
         find.widgetWithText(TextFormField, 'Branch Code *'), 'SMC-01');
 
-    final registerButton =
-        find.widgetWithText(FilledButton, 'Register Hospital & Generate ID');
-    await tester.ensureVisible(registerButton);
-    await tester.tap(registerButton);
+    // Continue to Hospital Super Admin and role account setup.
+    final continueToAccountsBtn =
+        find.widgetWithText(FilledButton, 'Continue to Admin & Role Accounts');
+
+    await tester.ensureVisible(continueToAccountsBtn);
+    await tester.tap(continueToAccountsBtn);
     await tester.pumpAndSettle();
 
-    // Success screen displays actual backend-generated 12-digit ID
-    expect(find.text('Hospital Account Created Successfully!'), findsOneWidget);
-    expect(find.text('100000000088'), findsOneWidget);
-
-    await tester.tap(find.text('Copy Hospital ID'));
-    await tester.pumpAndSettle();
-    expect(copiedText, '100000000088');
-
-    final continueBtn = find.text('Set Up Hospital & Role Accounts');
-    await tester.ensureVisible(continueBtn);
-    await tester.tap(continueBtn);
-    await tester.pumpAndSettle();
-
+    // Step 2: Create Hospital Super Admin.
     await tester.enterText(
-        find.widgetWithText(TextFormField, 'Super Admin Full Name *'),
+        find.widgetWithText(TextFormField, 'Hospital Super Admin Full Name *'),
         'Dr. Sunrise');
+
     await tester.enterText(
-        find.widgetWithText(TextFormField, 'Super Admin Username *'),
+        find.widgetWithText(TextFormField, 'Hospital Super Admin Username *'),
         'sunrise_admin');
+
     await tester.enterText(
-        find.widgetWithText(TextFormField, 'Password *'), 'StrongPassword12!');
-    await tester.enterText(
-        find.widgetWithText(TextFormField, 'Confirm Password *'),
+        find.widgetWithText(TextFormField, 'Hospital Super Admin Password *'),
         'StrongPassword12!');
+
     await tester.enterText(
-        find.widgetWithText(TextFormField, 'Admin Username *'), 'admin_sunrise');
+        find.widgetWithText(
+            TextFormField, 'Confirm Hospital Super Admin Password *'),
+        'StrongPassword12!');
+
+    // Create starter role accounts.
+    await tester.enterText(
+        find.widgetWithText(TextFormField, 'Admin Username *'),
+        'admin_sunrise');
+
     await tester.enterText(
         find.widgetWithText(TextFormField, 'Admin Password *'),
         'AdminPassword12!');
+
     await tester.enterText(
         find.widgetWithText(TextFormField, 'Doctor Username *'), 'doc_sunrise');
+
     await tester.enterText(
         find.widgetWithText(TextFormField, 'Doctor Password *'),
         'DoctorPass1234!');
+
     await tester.enterText(
-        find.widgetWithText(TextFormField, 'Nurse Username *'), 'nurse_sunrise');
+        find.widgetWithText(TextFormField, 'Nurse Username *'),
+        'nurse_sunrise');
+
     await tester.enterText(
         find.widgetWithText(TextFormField, 'Nurse Password *'),
         'NursePass12345!');
+
     await tester.enterText(
         find.widgetWithText(TextFormField, 'Staff / Receptionist Username *'),
         'staff_sunrise');
+
     await tester.enterText(
         find.widgetWithText(TextFormField, 'Staff / Receptionist Password *'),
         'StaffPass12345!');
 
-    final createAdminBtn =
+    // Submit the complete hospital registration in one API request.
+    final createAccountsBtn =
         find.widgetWithText(FilledButton, 'Create Hospital & Role Accounts');
-    await tester.ensureVisible(createAdminBtn);
-    await tester.tap(createAdminBtn);
+
+    await tester.ensureVisible(createAccountsBtn);
+    await tester.tap(createAccountsBtn);
     await tester.pumpAndSettle();
 
-    // Lands on hospital user sign-in screen with prefilled Hospital ID and username
+    // Step 3: Verify backend-generated Hospital ID.
+    expect(find.text('Hospital Account Created Successfully!'), findsOneWidget);
+    expect(find.text('100000000088'), findsOneWidget);
+
+    // Verify clipboard functionality.
+    await tester.tap(find.text('Copy Hospital ID'));
+    await tester.pumpAndSettle();
+
+    expect(copiedText, '100000000088');
+
+    // Wait for the registration success SnackBar to disappear.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    final proceedBtn = find.widgetWithText(
+      FilledButton,
+      'Proceed to Hospital Login',
+    );
+
+    await tester.ensureVisible(proceedBtn);
+    await tester.tap(proceedBtn);
+    await tester.pumpAndSettle();
+
     expect(find.text('Sign In to Hospital'), findsOneWidget);
     expect(find.text('Hospital ID: 100000000088'), findsOneWidget);
     await tester.enterText(
@@ -331,9 +360,11 @@ void main() {
 
     expect(find.text('Select Login Type'), findsOneWidget);
     expect(find.text('Platform Super Admin\nLogin'), findsOneWidget);
-    expect(find.text('Normal\nLogin'), findsOneWidget);
+    const hospitalLoginLabel = 'Hospital Super Admin\n& Staff Login';
 
-    await tester.tap(find.text('Normal\nLogin'));
+    expect(find.text(hospitalLoginLabel), findsOneWidget);
+
+    await tester.tap(find.text(hospitalLoginLabel));
     await tester.pumpAndSettle();
 
     expect(find.text('Select Hospital / Project'), findsOneWidget);

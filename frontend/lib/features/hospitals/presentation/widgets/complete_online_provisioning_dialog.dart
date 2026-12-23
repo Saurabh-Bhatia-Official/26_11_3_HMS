@@ -403,7 +403,7 @@ class _CompleteOnlineProvisioningDialogState
                   controller: _adminUsername,
                   enabled: !_submitting,
                   decoration: const InputDecoration(
-                    labelText: 'Super Admin Username *',
+                    labelText: 'Hospital Super Admin Username *',
                   ),
                   validator: _validateUsername,
                 ),
@@ -413,7 +413,7 @@ class _CompleteOnlineProvisioningDialogState
                   enabled: !_submitting,
                   obscureText: _obscureAdmin,
                   decoration: InputDecoration(
-                    labelText: 'Super Admin Password (12+ chars) *',
+                    labelText: 'Hospital Super Admin Password (12+ chars) *',
                     suffixIcon: IconButton(
                       icon: Icon(_obscureAdmin
                           ? Icons.visibility_outlined

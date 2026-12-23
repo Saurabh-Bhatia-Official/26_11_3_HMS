@@ -1,5 +1,7 @@
 package com.caresync.backend.hospital.service;
 
+import com.caresync.backend.hospital.dto.CompleteHospitalRegistrationRequest;
+import com.caresync.backend.hospital.dto.CompleteHospitalRegistrationResponse;
 import com.caresync.backend.hospital.dto.HospitalApprovalResponse;
 import com.caresync.backend.hospital.dto.HospitalLoginOption;
 import com.caresync.backend.hospital.dto.HospitalOnlyRegistrationRequest;
@@ -10,12 +12,16 @@ import com.caresync.backend.hospital.dto.HospitalStepRegistrationResponse;
 import com.caresync.backend.hospital.dto.HospitalProfileResponse;
 import com.caresync.backend.hospital.dto.HospitalProfileUpdateRequest;
 import com.caresync.backend.hospital.dto.HospitalTimeZoneRequest;
+import com.caresync.backend.hospital.dto.OrganizationCreateRequest;
+import com.caresync.backend.hospital.dto.OrganizationResponse;
 import com.caresync.backend.hospital.dto.PlatformHospitalResponse;
 import com.caresync.backend.hospital.dto.SuperAdminProvisionedResponse;
 import com.caresync.backend.hospital.dto.SuperAdminSetupRequest;
 import com.caresync.backend.hospital.entity.Hospital;
+import com.caresync.backend.hospital.entity.HospitalOrganization;
 import com.caresync.backend.hospital.entity.HospitalRegistration;
 import com.caresync.backend.hospital.entity.HospitalStatus;
+import com.caresync.backend.hospital.repository.HospitalOrganizationRepository;
 import com.caresync.backend.hospital.repository.HospitalRegistrationRepository;
 import com.caresync.backend.hospital.repository.HospitalRepository;
 import com.caresync.backend.membership.repository.HospitalMembershipRepository;
@@ -53,6 +59,7 @@ import java.util.UUID;
 @Service
 public class HospitalManagementService {
     private final HospitalRepository hospitals;
+    private final HospitalOrganizationRepository organizations;
     private final HospitalIdGenerator hospitalIds;
     private final HospitalRegistrationRepository registrations;
     private final AuthAccountRepository accounts;
@@ -61,10 +68,26 @@ public class HospitalManagementService {
     private final MembershipService memberships;
     private final HospitalMembershipRepository membershipRepository;
     private final TenantContextHolder tenantContext;
+    private static final String ORG_EXISTS_CODE = "ORGANIZATION_ALREADY_EXISTS";
+    private static final String ORG_EXISTS_MESSAGE =
+            "An organization with this name is already registered. Please select the existing organization.";
+    private static final String HOSPITAL_EXISTS_CODE = "HOSPITAL_ALREADY_EXISTS";
+    private static final String HOSPITAL_EXISTS_MESSAGE =
+            "This hospital is already registered with CareSync. Please verify the existing hospital details or contact your organization administrator.";
+    private static final String BRANCH_CODE_EXISTS_CODE = "BRANCH_CODE_ALREADY_EXISTS";
+
+    private static final Object[] ORG_NAME_LOCKS = new Object[64];
+    static {
+        for (int i = 0; i < ORG_NAME_LOCKS.length; i++) {
+            ORG_NAME_LOCKS[i] = new Object();
+        }
+    }
+
     private final java.time.Duration pendingRegistrationTtl;
     private final SecureRandom secureRandom = new SecureRandom();
 
     public HospitalManagementService(HospitalRepository hospitals,
+                                     HospitalOrganizationRepository organizations,
                                      HospitalRegistrationRepository registrations,
                                      AuthAccountRepository accounts,
                                      SecurityAuditEventRepository auditEvents,
@@ -76,6 +99,7 @@ public class HospitalManagementService {
                                      @Value("${caresync.hospital.registration.pending-ttl:PT168H}")
                                      java.time.Duration pendingRegistrationTtl) {
         this.hospitals = hospitals;
+        this.organizations = organizations;
         this.registrations = registrations;
         this.accounts = accounts;
         this.auditEvents = auditEvents;
@@ -91,6 +115,30 @@ public class HospitalManagementService {
     }
 
     @Transactional
+    public OrganizationResponse createOrganization(OrganizationCreateRequest request,
+                                                   BearerTokenFilter.AuthPrincipal actor) {
+        requireOrganizationCreator(actor);
+        Instant now = Instant.now();
+        HospitalOrganization organization = createUniqueOrganization(request.organizationName(), now);
+        auditEvents.save(new SecurityAuditEvent("HOSPITAL_ORGANIZATION_CREATED", actor.userId(), now));
+        return OrganizationResponse.from(organization);
+    }
+
+    @Transactional(readOnly = true)
+    public List<OrganizationResponse> listOrganizations() {
+        return organizations.findAllByOrderByOrganizationNameAscIdAsc().stream()
+                .map(OrganizationResponse::from)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public OrganizationResponse getOrganization(UUID organizationId) {
+        HospitalOrganization organization = organizations.findById(organizationId)
+                .orElseThrow(() -> new HospitalApiException(HttpStatus.NOT_FOUND, "Organization not found"));
+        return OrganizationResponse.from(organization);
+    }
+
+    @Transactional
     public HospitalRegistrationSubmitted submit(HospitalRegistrationRequest request) {
         String username = request.adminUsername().trim().toLowerCase(java.util.Locale.ROOT);
         if (accounts.existsByUsername(username)
@@ -99,9 +147,14 @@ public class HospitalManagementService {
         }
 
         Instant now = Instant.now();
-        Hospital hospital = new Hospital(UUID.randomUUID(), request.name().trim(), request.code().trim().toUpperCase(Locale.ROOT),
+        String branchCode = normalizeBranchCode(request.code());
+        HospitalOrganization organization = resolveOrCreateOrganization(
+                request.organizationId(), request.organizationName(), request.name(), now);
+        ensureBranchCodeAvailable(organization.getId(), branchCode);
+        ensureHospitalNotDuplicate(organization.getId(), request.name(), request.email(), request.phone());
+        Hospital hospital = new Hospital(UUID.randomUUID(), organization.getId(), request.name().trim(), branchCode,
                 request.type().trim(), request.address(), request.phone(), request.email(), request.taxId(), now);
-        hospitals.save(hospital);
+        saveHospitalOrThrowDuplicateCode(hospital, organization.getId(), branchCode);
 
         HospitalRegistration registration = new HospitalRegistration(UUID.randomUUID(), hospital, username,
                 request.adminFullName().trim(), passwordEncoder.encode(request.adminPassword()), now);
@@ -130,7 +183,188 @@ public class HospitalManagementService {
         registrations.save(registration);
         auditEvents.save(new SecurityAuditEvent("HOSPITAL_SELF_REGISTERED", hospitalAdmin.getId(), provisionedAt));
         return new HospitalRegistrationSubmitted(registration.getId(), registration.getStatus().name(),
-                now, Long.toString(hospitalId), hospital.getName(), username);
+                now, Long.toString(hospitalId), hospital.getName(), username,
+                organization.getId(), organization.getOrganizationName());
+    }
+
+    /**
+     * BUG-009: Single atomic hospital registration & provisioning workflow.
+     * Validates all organization, hospital, branch code, duplicate identity,
+     * Hospital Super Admin, and starter role-account constraints BEFORE creating
+     * any permanent UUID, Hospital ID, organization, hospital, user, or membership.
+     */
+    @Transactional
+    public CompleteHospitalRegistrationResponse registerComplete(CompleteHospitalRegistrationRequest request) {
+        final String selectedTimeZone = request.timeZone();
+        try {
+            ZoneId.of(selectedTimeZone);
+        } catch (DateTimeException invalidZone) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST, "A valid IANA time zone is required");
+        }
+        if (!"UTC".equals(selectedTimeZone) && !ZoneId.getAvailableZoneIds().contains(selectedTimeZone)) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST, "A valid IANA time zone is required");
+        }
+
+        if (request.adminPassword().getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST,
+                    "Hospital Super Admin password must not exceed 72 UTF-8 bytes");
+        }
+        String adminUsername = request.adminUsername().trim().toLowerCase(Locale.ROOT);
+        if (accounts.existsByUsername(adminUsername)
+                || registrations.existsByAdminUsernameIgnoreCaseAndStatus(adminUsername, HospitalStatus.PENDING)) {
+            throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
+        }
+
+        java.util.Set<MembershipRole> allowedInitialRoles = java.util.Set.of(
+                MembershipRole.HOSPITAL_ADMIN, MembershipRole.DOCTOR,
+                MembershipRole.NURSE, MembershipRole.STAFF);
+        java.util.Set<String> requestedUsernames = new java.util.HashSet<>();
+        java.util.Set<MembershipRole> createdRoles = new java.util.HashSet<>();
+        java.util.List<SuperAdminSetupRequest.InitialRoleAccount> validatedRoleAccounts = new java.util.ArrayList<>();
+        requestedUsernames.add(adminUsername);
+        for (SuperAdminSetupRequest.InitialRoleAccount roleAccount : request.roleAccounts()) {
+            if (roleAccount == null || !allowedInitialRoles.contains(roleAccount.role())
+                    || !createdRoles.add(roleAccount.role())) {
+                throw new HospitalApiException(HttpStatus.BAD_REQUEST,
+                        "Exactly one Hospital Admin, Doctor, Nurse, and Staff starter account is required");
+            }
+            String roleUsername = roleAccount.username().trim().toLowerCase(Locale.ROOT);
+            if (roleAccount.password().getBytes(StandardCharsets.UTF_8).length > 72) {
+                throw new HospitalApiException(HttpStatus.BAD_REQUEST,
+                        "Role-account passwords must not exceed 72 UTF-8 bytes");
+            }
+            if (!requestedUsernames.add(roleUsername) || accounts.existsByUsername(roleUsername)
+                    || registrations.existsByAdminUsernameIgnoreCaseAndStatus(roleUsername, HospitalStatus.PENDING)) {
+                throw new HospitalApiException(HttpStatus.CONFLICT,
+                        "The requested role-account username is unavailable: " + roleUsername);
+            }
+            validatedRoleAccounts.add(roleAccount);
+        }
+        if (!createdRoles.equals(allowedInitialRoles)) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST,
+                    "Exactly one Hospital Admin, Doctor, Nurse, and Staff starter account is required");
+        }
+
+        // Validate organization, branch code, and duplicate hospital BEFORE allocating any permanent ID.
+        String branchCode = normalizeBranchCode(request.code());
+        boolean hasOrgName = request.organizationName() != null && !request.organizationName().isBlank();
+        if (request.organizationId() != null && hasOrgName) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST,
+                    "Provide either organizationId or organizationName, not both");
+        }
+        HospitalOrganization existingOrganization = null;
+        if (request.organizationId() != null) {
+            existingOrganization = organizations.findByIdForUpdate(request.organizationId())
+                    .orElseThrow(() -> new HospitalApiException(HttpStatus.NOT_FOUND, "Organization not found"));
+            ensureBranchCodeAvailable(existingOrganization.getId(), branchCode);
+            ensureHospitalNotDuplicate(existingOrganization.getId(), request.name(), request.email(), request.phone());
+        } else {
+            String orgName = hasOrgName ? request.organizationName().trim() : request.name().trim();
+            String normalizedOrgName = orgName.toUpperCase(Locale.ROOT);
+            if (normalizedOrgName.isEmpty()) {
+                throw new HospitalApiException(HttpStatus.BAD_REQUEST, "Organization name is required");
+            }
+            if (organizations.existsByNormalizedName(normalizedOrgName)) {
+                throw new HospitalApiException(HttpStatus.CONFLICT, ORG_EXISTS_MESSAGE, ORG_EXISTS_CODE);
+            }
+            String normalizedEmail = (request.email() == null || request.email().isBlank())
+                    ? null : request.email().trim().toUpperCase(Locale.ROOT);
+            String normalizedPhone = (request.phone() == null || request.phone().isBlank())
+                    ? null : request.phone().trim();
+            if (normalizedEmail != null && normalizedPhone != null
+                    && hospitals.existsByNormalizedEmailAndPhone(normalizedEmail, normalizedPhone)) {
+                throw new HospitalApiException(HttpStatus.CONFLICT, HOSPITAL_EXISTS_MESSAGE, HOSPITAL_EXISTS_CODE);
+            }
+        }
+
+        // Hash all 5 passwords in parallel before persisting any permanent identities.
+        java.util.concurrent.CompletableFuture<String> adminHashFuture =
+                java.util.concurrent.CompletableFuture.supplyAsync(
+                        () -> passwordEncoder.encode(request.adminPassword()));
+        java.util.Map<MembershipRole, java.util.concurrent.CompletableFuture<String>> roleHashFutures =
+                new java.util.EnumMap<>(MembershipRole.class);
+        for (SuperAdminSetupRequest.InitialRoleAccount roleAccount : validatedRoleAccounts) {
+            final String rawRolePassword = roleAccount.password();
+            roleHashFutures.put(roleAccount.role(),
+                    java.util.concurrent.CompletableFuture.supplyAsync(
+                            () -> passwordEncoder.encode(rawRolePassword)));
+        }
+        final String adminPasswordHash = adminHashFuture.join();
+        java.util.Map<MembershipRole, String> rolePasswordHashes = new java.util.EnumMap<>(MembershipRole.class);
+        for (var entry : roleHashFutures.entrySet()) {
+            rolePasswordHashes.put(entry.getKey(), entry.getValue().join());
+        }
+
+        // All validations passed — now allocate and persist permanent identities atomically.
+        Instant now = Instant.now();
+        HospitalOrganization organization = existingOrganization != null
+                ? existingOrganization
+                : createUniqueOrganization(
+                        hasOrgName ? request.organizationName() : request.name(), now);
+
+        ensureBranchCodeAvailable(organization.getId(), branchCode);
+        ensureHospitalNotDuplicate(organization.getId(), request.name(), request.email(), request.phone());
+
+        Hospital hospital = new Hospital(UUID.randomUUID(), organization.getId(), request.name().trim(),
+                branchCode, request.type().trim(), request.address(), request.phone(), request.email(),
+                request.taxId(), now);
+        hospital.configureTimeZone(selectedTimeZone);
+        long hospitalId = nextUniqueHospitalId();
+        hospital.approve(hospitalId);
+        saveHospitalOrThrowDuplicateCode(hospital, organization.getId(), branchCode);
+
+        HospitalRegistration registration = new HospitalRegistration(UUID.randomUUID(), hospital, adminUsername,
+                request.adminFullName().trim(), adminPasswordHash, now);
+        try {
+            registrations.saveAndFlush(registration);
+        } catch (org.springframework.dao.DataIntegrityViolationException duplicatePendingUsername) {
+            throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
+        }
+
+        AuthAccount hospitalAdmin;
+        try {
+            hospitalAdmin = accounts.saveAndFlush(new AuthAccount(
+                    adminUsername,
+                    adminPasswordHash,
+                    request.adminFullName().trim(),
+                    "HOSPITAL_SUPER_ADMIN",
+                    hospitalId));
+        } catch (org.springframework.dao.DataIntegrityViolationException duplicateAccountUsername) {
+            throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
+        }
+
+        memberships.provisionHospitalSuperAdmin(hospitalAdmin, hospital, hospitalAdmin.getId());
+
+        for (SuperAdminSetupRequest.InitialRoleAccount roleAccount : validatedRoleAccounts) {
+            String roleUsername = roleAccount.username().trim().toLowerCase(Locale.ROOT);
+            try {
+                memberships.provisionAccountWithEncodedPassword(
+                        hospitalAdmin.getId(),
+                        roleUsername,
+                        rolePasswordHashes.get(roleAccount.role()),
+                        roleAccount.role().name().replace('_', ' '),
+                        roleAccount.role());
+            } catch (org.springframework.dao.DataIntegrityViolationException duplicateAccountUsername) {
+                throw new HospitalApiException(HttpStatus.CONFLICT,
+                        "The requested role-account username is unavailable: " + roleUsername);
+            }
+        }
+
+        Instant completedAt = Instant.now();
+        registration.completeSelfRegistration(completedAt);
+        registrations.save(registration);
+        auditEvents.save(new SecurityAuditEvent("HOSPITAL_SELF_REGISTERED", hospitalAdmin.getId(), completedAt));
+        return new CompleteHospitalRegistrationResponse(
+                registration.getId(),
+                hospital.getStatus().name(),
+                completedAt,
+                hospital.getId(),
+                Long.toString(hospitalId),
+                hospital.getName(),
+                hospital.getTimeZone(),
+                organization.getId(),
+                organization.getOrganizationName(),
+                adminUsername);
     }
 
     /** Step 1: Registers a new hospital, generates a unique backend 12-digit ID, and returns a one-time setup token. */
@@ -146,13 +380,18 @@ public class HospitalManagementService {
             throw new HospitalApiException(HttpStatus.BAD_REQUEST, "A valid IANA time zone is required");
         }
         Instant now = Instant.now();
-        Hospital hospital = new Hospital(UUID.randomUUID(), request.name().trim(),
-                request.code().trim().toUpperCase(Locale.ROOT),
+        String branchCode = normalizeBranchCode(request.code());
+        HospitalOrganization organization = resolveOrCreateOrganization(
+                request.organizationId(), request.organizationName(), request.name(), now);
+        ensureBranchCodeAvailable(organization.getId(), branchCode);
+        ensureHospitalNotDuplicate(organization.getId(), request.name(), request.email(), request.phone());
+        Hospital hospital = new Hospital(UUID.randomUUID(), organization.getId(), request.name().trim(),
+                branchCode,
                 request.type().trim(), request.address(), request.phone(), request.email(), request.taxId(), now);
         hospital.configureTimeZone(selectedTimeZone);
         long hospitalId = nextUniqueHospitalId();
         hospital.approve(hospitalId);
-        hospitals.saveAndFlush(hospital);
+        saveHospitalOrThrowDuplicateCode(hospital, organization.getId(), branchCode);
 
         byte[] tokenBytes = new byte[32];
         secureRandom.nextBytes(tokenBytes);
@@ -169,7 +408,9 @@ public class HospitalManagementService {
                 Long.toString(hospitalId),
                 hospital.getName(),
                 hospital.getTimeZone(),
-                setupToken);
+                setupToken,
+                organization.getId(),
+                organization.getOrganizationName());
     }
 
     /** Step 2: Provisions the sole initial Hospital Super Admin for a newly registered hospital. */
@@ -502,7 +743,119 @@ public class HospitalManagementService {
     private HospitalProfileResponse toProfileResponse(Hospital hospital) {
         return new HospitalProfileResponse(Long.toString(hospital.getHospitalId()), hospital.getName(),
                 hospital.getCode(), hospital.getType(), hospital.getAddress(), hospital.getPhone(), hospital.getEmail(),
-                hospital.getTimeZone(), hospital.getId(), hospital.getStatus().name());
+                hospital.getTimeZone(), hospital.getId(), hospital.getStatus().name(), hospital.getOrganizationId());
+    }
+
+    private HospitalOrganization resolveOrCreateOrganization(UUID requestedOrganizationId,
+                                                             String requestedOrganizationName,
+                                                             String fallbackHospitalName,
+                                                             Instant now) {
+        boolean hasName = requestedOrganizationName != null && !requestedOrganizationName.isBlank();
+        if (requestedOrganizationId != null && hasName) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST,
+                    "Provide either organizationId or organizationName, not both");
+        }
+        if (requestedOrganizationId != null) {
+            return organizations.findByIdForUpdate(requestedOrganizationId)
+                    .orElseThrow(() -> new HospitalApiException(HttpStatus.NOT_FOUND, "Organization not found"));
+        }
+        String organizationName = hasName ? requestedOrganizationName.trim() : fallbackHospitalName.trim();
+        return createUniqueOrganization(organizationName, now);
+    }
+
+    private HospitalOrganization createUniqueOrganization(String rawOrganizationName, Instant now) {
+        String trimmedName = rawOrganizationName == null ? "" : rawOrganizationName.trim();
+        String normalizedName = trimmedName.toUpperCase(Locale.ROOT);
+        if (normalizedName.isEmpty()) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST, "Organization name is required");
+        }
+        Object lock = ORG_NAME_LOCKS[Math.floorMod(normalizedName.hashCode(), ORG_NAME_LOCKS.length)];
+        synchronized (lock) {
+            if (organizations.existsByNormalizedName(normalizedName)) {
+                throw new HospitalApiException(HttpStatus.CONFLICT, ORG_EXISTS_MESSAGE, ORG_EXISTS_CODE);
+            }
+            try {
+                return organizations.saveAndFlush(
+                        new HospitalOrganization(UUID.randomUUID(), trimmedName, now, now));
+            } catch (org.springframework.dao.DataIntegrityViolationException ex) {
+                String message = ex.getMostSpecificCause() != null ? ex.getMostSpecificCause().getMessage() : "";
+                String lower = message == null ? "" : message.toLowerCase(Locale.ROOT);
+                if (lower.contains("uk_hospital_organization_name_norm")
+                        || lower.contains("organization_name")
+                        || organizations.existsByNormalizedName(normalizedName)) {
+                    throw new HospitalApiException(HttpStatus.CONFLICT, ORG_EXISTS_MESSAGE, ORG_EXISTS_CODE);
+                }
+                throw ex;
+            }
+        }
+    }
+
+    private static String normalizeBranchCode(String rawCode) {
+        String normalized = rawCode == null ? "" : rawCode.trim().toUpperCase(Locale.ROOT);
+        if (normalized.isEmpty()) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST, "Branch code is required");
+        }
+        return normalized;
+    }
+
+    private void ensureBranchCodeAvailable(UUID organizationId, String branchCode) {
+        if (hospitals.existsByOrganizationIdAndCodeIgnoreCase(organizationId, branchCode)) {
+            throw new HospitalApiException(
+                    HttpStatus.CONFLICT,
+                    "A hospital branch with code '" + branchCode + "' already exists in this organization.",
+                    BRANCH_CODE_EXISTS_CODE);
+        }
+    }
+
+    private void ensureHospitalNotDuplicate(UUID organizationId,
+                                            String rawName,
+                                            String rawEmail,
+                                            String rawPhone) {
+        String normalizedName = rawName == null ? "" : rawName.trim().toUpperCase(Locale.ROOT);
+        String normalizedEmail = (rawEmail == null || rawEmail.isBlank())
+                ? null : rawEmail.trim().toUpperCase(Locale.ROOT);
+        String normalizedPhone = (rawPhone == null || rawPhone.isBlank())
+                ? null : rawPhone.trim();
+
+        if (hospitals.existsDuplicateHospitalInOrganization(
+                organizationId, normalizedName, normalizedEmail, normalizedPhone)) {
+            throw new HospitalApiException(HttpStatus.CONFLICT, HOSPITAL_EXISTS_MESSAGE, HOSPITAL_EXISTS_CODE);
+        }
+        if (normalizedEmail != null && normalizedPhone != null
+                && hospitals.existsByNormalizedEmailAndPhone(normalizedEmail, normalizedPhone)) {
+            throw new HospitalApiException(HttpStatus.CONFLICT, HOSPITAL_EXISTS_MESSAGE, HOSPITAL_EXISTS_CODE);
+        }
+    }
+
+    private void saveHospitalOrThrowDuplicateCode(Hospital hospital, UUID organizationId, String branchCode) {
+        try {
+            hospitals.saveAndFlush(hospital);
+        } catch (org.springframework.dao.DataIntegrityViolationException ex) {
+            String message = ex.getMostSpecificCause() != null ? ex.getMostSpecificCause().getMessage() : "";
+            String lower = message == null ? "" : message.toLowerCase(Locale.ROOT);
+            if (lower.contains("uk_hospital_organization_code")
+                    || lower.contains("organization_id")
+                    || hospitals.existsByOrganizationIdAndCodeIgnoreCase(organizationId, branchCode)) {
+                throw new HospitalApiException(
+                        HttpStatus.CONFLICT,
+                        "A hospital branch with code '" + branchCode + "' already exists in this organization.",
+                        BRANCH_CODE_EXISTS_CODE);
+            }
+            throw ex;
+        }
+    }
+
+    private static void requireOrganizationCreator(BearerTokenFilter.AuthPrincipal actor) {
+        if (actor == null) {
+            throw new HospitalApiException(HttpStatus.UNAUTHORIZED, "Unauthorized");
+        }
+        String role = actor.role();
+        if (!"SUPER_ADMIN".equals(role)
+                && !"HOSPITAL_SUPER_ADMIN".equals(role)
+                && !"HOSPITAL_ADMIN".equals(role)
+                && !"ADMIN".equals(role)) {
+            throw new HospitalApiException(HttpStatus.FORBIDDEN, "Forbidden");
+        }
     }
 
     private static String sha256Hex(String raw) {
