@@ -205,12 +205,12 @@ void main() {
     expect(
         find.text('Normal Login · Access hospital services'), findsOneWidget);
     expect(find.text('Platform Super Admin\nLogin'), findsOneWidget);
-    expect(find.text('Under Development'), findsOneWidget);
+    expect(find.text('Developer verification required'), findsOneWidget);
 
-    // Tapping Platform Super Admin opens the existing Under Development screen
+    // Tapping Platform Super Admin opens Stage 1 Developer Access Verification
     await tester.tap(find.text('Platform Super Admin\nLogin'));
     await tester.pumpAndSettle();
-    expect(find.text('SUPER_ADMIN – UNDER DEVELOPMENT'), findsOneWidget);
+    expect(find.text('Developer Access Verification'), findsOneWidget);
 
     // Return to Step 3 and tap Hospital Super Admin & Staff Login -> Normal Login
     await tester.ensureVisible(find.text('Back to Login Type'));

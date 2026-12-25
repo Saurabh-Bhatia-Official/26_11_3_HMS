@@ -16,6 +16,7 @@ import 'package:hospital_management/features/auth/presentation/screens/lock_scre
 import 'package:hospital_management/features/auth/presentation/screens/login_screen.dart';
 import 'package:hospital_management/features/auth/presentation/screens/online_hospital_dashboard.dart';
 import 'package:hospital_management/features/auth/presentation/screens/super_admin_under_development_screen.dart';
+import 'package:hospital_management/features/platform_admin/presentation/screens/platform_super_admin_dashboard_screen.dart';
 import 'package:hospital_management/features/beds/presentation/screens/bed_board_screen.dart';
 import 'package:hospital_management/features/billing/presentation/screens/billing_list_screen.dart';
 import 'package:hospital_management/features/billing/presentation/screens/invoice_detail_screen.dart';
@@ -176,7 +177,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.superAdminUnderDevelopment,
         name: 'super-admin',
-        builder: (context, state) => const SuperAdminUnderDevelopmentScreen(),
+        builder: (context, state) {
+          final isAuth = ref.read(sessionProvider).isAuthenticated;
+          return isAuth
+              ? const PlatformSuperAdminDashboardScreen()
+              : const SuperAdminUnderDevelopmentScreen();
+        },
       ),
       GoRoute(
         path: AppRoutes.onlineSessionLoading,

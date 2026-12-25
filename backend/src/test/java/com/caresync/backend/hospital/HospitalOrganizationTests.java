@@ -179,20 +179,48 @@ class HospitalOrganizationTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(validPayload))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.status").value("PENDING"))
                 .andExpect(jsonPath("$.organizationName").value("Atomic Health Group"))
                 .andExpect(jsonPath("$.hospitalName").value("Atomic Main"))
                 .andExpect(jsonPath("$.adminUsername").value("atomic.hsa"))
                 .andReturn();
         JsonNode created = mapper.readTree(ok.getResponse().getContentAsString());
         String hospitalId = created.path("hospitalId").asText();
+        String registrationId = created.path("registrationId").asText();
         assertTrue(hospitalId.matches("[0-9]{12}"));
         assertEquals(1, organizations.count());
         assertEquals(1, hospitals.count());
-        assertEquals(5, accounts.count());
+        // Deferred provisioning: NO accounts or memberships until Platform Super Admin approves.
+        assertEquals(0, accounts.count());
+        assertEquals(0, memberships.count());
+
+        // Pending hospital MUST NOT appear in login selector (/api/v1/hospitals)
+        mvc.perform(get("/api/v1/hospitals"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isEmpty());
+
+        // Platform Super Admin approves the registration -> provisions all 5 accounts & memberships
+        AuthAccount platformAdmin = accounts.saveAndFlush(new AuthAccount(
+                "atomic.platform.root",
+                passwordEncoder.encode("PlatformPass9!"),
+                "Platform Root",
+                "SUPER_ADMIN",
+                null));
+        String platformToken = loginPlatform("atomic.platform.root", "PlatformPass9!");
+        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/approve", registrationId)
+                        .header("Authorization", "Bearer " + platformToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED"));
+
+        // Duplicate approval returns 409 without creating extra accounts
+        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/approve", registrationId)
+                        .header("Authorization", "Bearer " + platformToken))
+                .andExpect(status().isConflict());
+
+        assertEquals(6, accounts.count()); // 1 platform admin + 5 hospital accounts
         assertEquals(5, memberships.count());
 
-        // Created hospital immediately appears in login selector (/api/v1/hospitals)
+        // Approved hospital now appears in login selector (/api/v1/hospitals)
         mvc.perform(get("/api/v1/hospitals"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].hospitalId").value(hospitalId));
@@ -202,6 +230,11 @@ class HospitalOrganizationTests {
         assertEquals("HOSPITAL_SUPER_ADMIN", hsa.getRole());
         String hsaToken = login(hospitalId, "atomic.hsa", "StrongPassphrase9!");
         assertNotNull(hsaToken);
+
+        // Hospital Super Admin CANNOT approve registrations (403)
+        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/approve", registrationId)
+                        .header("Authorization", "Bearer " + hsaToken))
+                .andExpect(status().isForbidden());
 
         // 5. Duplicate organization name on complete endpoint -> 409, no new records
         String dupOrgPayload = mapper.writeValueAsString(Map.ofEntries(
@@ -227,7 +260,7 @@ class HospitalOrganizationTests {
                 .andExpect(jsonPath("$.errorCode").value("ORGANIZATION_ALREADY_EXISTS"));
         assertEquals(1, organizations.count());
         assertEquals(1, hospitals.count());
-        assertEquals(5, accounts.count());
+        assertEquals(6, accounts.count());
         assertEquals(5, memberships.count());
     }
 
@@ -259,9 +292,9 @@ class HospitalOrganizationTests {
         assertNotEquals(mainHospitalId, cityHospitalId);
 
         Hospital mainEntity = hospitals.findByHospitalIdAndStatus(Long.parseLong(mainHospitalId),
-                com.caresync.backend.hospital.entity.HospitalStatus.APPROVED).orElseThrow();
+                com.caresync.backend.hospital.entity.HospitalStatus.PENDING).orElseThrow();
         Hospital cityEntity = hospitals.findByHospitalIdAndStatus(Long.parseLong(cityHospitalId),
-                com.caresync.backend.hospital.entity.HospitalStatus.APPROVED).orElseThrow();
+                com.caresync.backend.hospital.entity.HospitalStatus.PENDING).orElseThrow();
         assertNotEquals(mainEntity.getId(), cityEntity.getId());
         assertEquals(UUID.fromString(orgId), mainEntity.getOrganizationId());
         assertEquals(UUID.fromString(orgId), cityEntity.getOrganizationId());
@@ -456,10 +489,11 @@ class HospitalOrganizationTests {
         String hospitalId1 = branch1.path("hospitalId").asText();
         String token1 = branch1.path("setupToken").asText();
 
-        mvc.perform(post("/api/v1/hospital-registrations/{hospitalId}/super-admin", hospitalId1)
+        JsonNode step2b1 = mapper.readTree(mvc.perform(post("/api/v1/hospital-registrations/{hospitalId}/super-admin", hospitalId1)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(superAdminSetupJson(token1, "metro.super1", "metro1")))
-                .andExpect(status().isCreated());
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString());
 
         // Provision branch 2 under SAME organization + role accounts
         String branch2Payload = mapper.writeValueAsString(Map.of(
@@ -476,10 +510,26 @@ class HospitalOrganizationTests {
         String hospitalId2 = branch2.path("hospitalId").asText();
         String token2 = branch2.path("setupToken").asText();
 
-        mvc.perform(post("/api/v1/hospital-registrations/{hospitalId}/super-admin", hospitalId2)
+        JsonNode step2b2 = mapper.readTree(mvc.perform(post("/api/v1/hospital-registrations/{hospitalId}/super-admin", hospitalId2)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(superAdminSetupJson(token2, "metro.super2", "metro2")))
-                .andExpect(status().isCreated());
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString());
+
+        // Platform Super Admin approves both branches before hospital accounts can authenticate
+        accounts.saveAndFlush(new AuthAccount(
+                "metro.platform.approver",
+                passwordEncoder.encode("StrongPassphrase9!"),
+                "Metro Platform Approver",
+                "SUPER_ADMIN",
+                null));
+        String approverToken = loginPlatform("metro.platform.approver", "StrongPassphrase9!");
+        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/approve", step2b1.path("registrationId").asText())
+                        .header("Authorization", "Bearer " + approverToken))
+                .andExpect(status().isOk());
+        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/approve", step2b2.path("registrationId").asText())
+                        .header("Authorization", "Bearer " + approverToken))
+                .andExpect(status().isOk());
 
         // Login as branch 1 Hospital Super Admin & doctor
         String adminToken1 = login(hospitalId1, "metro.super1", "StrongPassphrase9!");

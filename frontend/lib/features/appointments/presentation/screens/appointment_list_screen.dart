@@ -442,6 +442,46 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
     }
   }
 
+  bool _matchesSelectedFilters(
+    AppointmentModel appointment,
+    List<StaffModel> doctorStaff,
+  ) {
+    final normalizedDoctorFilter = _doctorFilter.trim().toLowerCase();
+    bool matchesDoctor = true;
+    if (_doctorFilter != 'All Doctors') {
+      final selectedDoctor = doctorStaff
+          .where((d) => d.name.trim().toLowerCase() == normalizedDoctorFilter)
+          .firstOrNull;
+      final aptUuid = appointment.doctorUuid.trim();
+      final docUuid = selectedDoctor?.uuid.trim() ?? '';
+      if (aptUuid.isNotEmpty && docUuid.isNotEmpty && aptUuid == docUuid) {
+        matchesDoctor = true;
+      } else {
+        matchesDoctor = appointment.doctorName.trim().toLowerCase() ==
+            normalizedDoctorFilter;
+      }
+    }
+
+    if (_specializationFilter == 'All Specializations') {
+      return matchesDoctor;
+    }
+    final expectedDept = _specializationFilter.trim().toLowerCase();
+    final rawAptDept = appointment.department.trim().toLowerCase();
+    if (rawAptDept.isNotEmpty) {
+      return matchesDoctor && rawAptDept == expectedDept;
+    }
+    // Remote appointments historically omitted department; fall back to the
+    // matching doctor's department/specialization from staff records.
+    final doctorMatch = doctorStaff.where((d) {
+      final aptUuid = appointment.doctorUuid.trim();
+      if (aptUuid.isNotEmpty && d.uuid.trim() == aptUuid) return true;
+      return d.name.trim().toLowerCase() ==
+          appointment.doctorName.trim().toLowerCase();
+    }).firstOrNull;
+    final resolvedDept = doctorMatch?.department.trim().toLowerCase() ?? '';
+    return matchesDoctor && resolvedDept == expectedDept;
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -549,13 +589,8 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
 
                         setState(() {
                           _doctorFilter = value;
-
-                          if (value != 'All Doctors') {
-                            final selectedDoctor = doctorStaff.firstWhere(
-                              (doctor) => doctor.name == value,
-                            );
-                            _specializationFilter =
-                                selectedDoctor.department.trim();
+                          if (value == 'All Doctors') {
+                            _specializationFilter = 'All Specializations';
                           }
                         });
                       },
@@ -604,18 +639,12 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
                     // Summary counts
                     appointmentsAsync.when(
                       data: (list) {
-                        final filtered = list.where((appointment) {
-                          final matchesDoctor = _doctorFilter ==
-                                  'All Doctors' ||
-                              appointment.doctorName.trim() == _doctorFilter;
-
-                          final matchesSpecialization = _specializationFilter ==
-                                  'All Specializations' ||
-                              appointment.department.trim().toLowerCase() ==
-                                  _specializationFilter.trim().toLowerCase();
-
-                          return matchesDoctor && matchesSpecialization;
-                        }).toList();
+                        final filtered = list
+                            .where((appointment) => _matchesSelectedFilters(
+                                  appointment,
+                                  doctorStaff,
+                                ))
+                            .toList();
                         return Text(
                           'Total: ${filtered.length} Slots Booked',
                           style: TextStyle(
@@ -640,17 +669,12 @@ class _AppointmentListScreenState extends ConsumerState<AppointmentListScreen> {
                 error: (e, _) =>
                     Center(child: Text('Error loading appointments: $e')),
                 data: (appointments) {
-                  final filtered = appointments.where((appointment) {
-                    final matchesDoctor = _doctorFilter == 'All Doctors' ||
-                        appointment.doctorName.trim() == _doctorFilter;
-
-                    final matchesSpecialization =
-                        _specializationFilter == 'All Specializations' ||
-                            appointment.department.trim().toLowerCase() ==
-                                _specializationFilter.trim().toLowerCase();
-
-                    return matchesDoctor && matchesSpecialization;
-                  }).toList();
+                  final filtered = appointments
+                      .where((appointment) => _matchesSelectedFilters(
+                            appointment,
+                            doctorStaff,
+                          ))
+                      .toList();
 
                   if (filtered.isEmpty) {
                     return const Center(

@@ -43,7 +43,9 @@ public class AuthController {
         }
         return authService.hospitalIdLogin(request).<ResponseEntity<?>>map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                        .body(new AuthDtos.ErrorResponse("Invalid hospital ID, username, or password")));
+                        .body(new AuthDtos.ErrorResponse(request.isSuperAdminLogin()
+                                ? "Invalid username or password"
+                                : "Invalid hospital ID, username, or password")));
     }
 
     @PostMapping("/refresh")

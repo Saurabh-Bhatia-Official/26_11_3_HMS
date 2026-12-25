@@ -74,8 +74,8 @@ public class AuthService {
     @Transactional
     public Optional<AuthDtos.TokenResponse> hospitalIdLogin(AuthDtos.HospitalIdLoginRequest request) {
         String trimmedHospitalId = request.hospitalId() == null ? "" : request.hospitalId().trim();
-        Long expectedHospitalId = trimmedHospitalId.isEmpty() ? null : Long.parseLong(trimmedHospitalId);
         boolean superAdminMode = request.isSuperAdminLogin();
+        Long expectedHospitalId = (superAdminMode || trimmedHospitalId.isEmpty()) ? null : Long.parseLong(trimmedHospitalId);
 
         String username = request.username().trim().toLowerCase();
         AuthAccount account = accounts.findByUsernameForUpdate(username).orElse(null);
@@ -99,8 +99,10 @@ public class AuthService {
             return Optional.empty();
         }
 
-        if (expectedHospitalId != null
-                && hospitals.findByHospitalIdAndStatus(expectedHospitalId, HospitalStatus.APPROVED).isEmpty()) {
+        if (!superAdminMode && expectedHospitalId != null
+                && hospitals.findByHospitalId(expectedHospitalId)
+                        .filter(h -> h.getStatus().isOperational())
+                        .isEmpty()) {
             audit(LOGIN_FAILED, account.getId(), now);
             return Optional.empty();
         }

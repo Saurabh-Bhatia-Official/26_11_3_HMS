@@ -604,7 +604,8 @@ final invoiceDetailProvider =
 
 // ── Audit Logs Provider ─────────────────────────────────────────────────────
 
-final auditLogsProvider = FutureProvider<List<AuditLogModel>>((ref) {
+final auditLogsProvider =
+    FutureProvider.autoDispose<List<AuditLogModel>>((ref) {
   final db = ref.watch(appDatabaseProvider);
   return _withScopedHospital(
     ref,

@@ -4,7 +4,7 @@
 
 **Document audience:** New team members, project stakeholders, testers, and maintainers  
 **Project type:** Cross-platform hospital operations application  
-**Primary technologies:** Flutter, Dart, Java, Spring Boot, SQLite, PostgreSQL
+**Primary technologies:** Flutter, Dart, Java, Spring Boot, Drift, SQLite, PostgreSQL
 
 ---
 
@@ -23,15 +23,13 @@ CareSync is an information-management tool. It does not replace professional med
 | User application | Flutter and Dart | Screens, navigation, local workflows, and user interaction |
 | Local persistence | Drift and SQLite | Stores application data locally and supports offline workflows |
 | Backend API | Java and Spring Boot | Authentication, authorization, business APIs, and server-side persistence |
-| Backend persistence | SQLite for local development; PostgreSQL configuration is available | Stores backend-managed records |
+| Backend persistence | SQLite for local development; PostgreSQL configuration | Stores backend-managed records |
 | API security | Spring Security and JWT | Authenticates API requests and applies role and hospital access rules |
 | Frontend state and navigation | Riverpod and GoRouter | Shares application state and maps URLs to screens |
 
 The frontend and backend are separate applications. The frontend can be run on its own using local data, or configured to communicate with a running backend.
 
 ## 3. Main Capabilities
-
-The repository contains screens and backend modules for the following areas:
 
 | Capability | Typical use |
 |---|---|
@@ -184,14 +182,14 @@ Additional platform directories under `frontend/` support Flutter targets such a
 
 ## 9. Development Setup
 
-### Prerequisites
+### 9.1 Prerequisites
 
 - Flutter SDK compatible with the constraint in `frontend/pubspec.yaml` (`>=3.4.0 <4.0.0`).
 - Java 21 or a compatible JDK for the backend.
 - Git.
 - A supported development browser or Flutter target device.
 
-### Start the backend on Windows
+### 9.2 Start the backend using the local profile
 
 From the repository root, run:
 
@@ -207,7 +205,7 @@ The backend health endpoint is:
 http://localhost:12223/actuator/health
 ```
 
-### Start the frontend in local mode
+### 9.3 Start the frontend in local mode
 
 In a second terminal:
 
@@ -219,9 +217,68 @@ flutter pub get
 
 The frontend's local sign-in and local data are independent of backend account provisioning.
 
-### Connect the frontend to the backend
+### 9.4 Configure Neon PostgreSQL and development accounts
 
-After starting the backend and provisioning a backend account, the frontend can be launched with the backend base URL:
+To run the backend against Neon PostgreSQL, first obtain the connection details from the relevant Neon project. Stop any currently running backend instance before starting another one on the same port.
+
+Open PowerShell in the `backend` directory. Set the database connection variables using your own Neon credentials:
+
+```powershell
+cd backend
+
+$env:NEON_JDBC_URL = "jdbc:postgresql://<neon-host>/<database>?sslmode=require&channel_binding=require"
+$env:NEON_DB_USERNAME = "<database-user>"
+
+$securePassword = Read-Host "Neon DB password" -AsSecureString
+$passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+try {
+    $env:NEON_DB_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
+} finally {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
+}
+
+$env:CARESYNC_CORS_ALLOWED_ORIGINS = "http://localhost:12221"
+```
+
+Then configure the Spring profile and the two development provisioning stages:
+
+```powershell
+# Database profile
+$env:SPRING_PROFILES_ACTIVE = "neon"
+
+# Developer Access – Stage 1
+$env:CARESYNC_DEV_ACCESS_ENABLED = "true"
+$env:CARESYNC_DEV_ACCESS_USERNAME = "superadmin"
+$env:CARESYNC_DEV_ACCESS_PIN = "123456"
+
+# Platform Super Admin – Stage 2
+$env:CARESYNC_BOOTSTRAP_ENABLED = "true"
+$env:CARESYNC_BOOTSTRAP_USERNAME = "platform_super_admin"
+$env:CARESYNC_BOOTSTRAP_PASSWORD = "12345678"
+$env:CARESYNC_BOOTSTRAP_FULL_NAME = "Platform Super Admin"
+```
+
+The values shown above are examples, not mandatory account details. Developers may choose different usernames, PINs, passwords, and display names, subject to the validation rules enforced by the application. Keep the environment variable names unchanged because they are the configuration keys consumed by the backend.
+
+Start the backend from the same `backend` directory and PowerShell session:
+
+```powershell
+.\mvnw.cmd spring-boot:run
+```
+
+**Important configuration and security notes:**
+
+- `NEON_JDBC_URL`, `NEON_DB_USERNAME`, and `NEON_DB_PASSWORD` must match the database credentials and connection details for the target Neon project.
+- Use strong, unique values for developer access and platform bootstrap accounts. Do not use example credentials in production.
+- The application may enforce password/PIN validation rules. Choose values that satisfy the current backend validation; the examples are not a guarantee that every value will be accepted.
+- These environment variables apply to the current PowerShell session. Open a new terminal or close the session to clear session-scoped values.
+- Disable developer access and bootstrap provisioning when they are no longer required, unless they are intentionally enabled in a controlled development environment.
+- Do not commit credentials, tokens, connection strings, or local secret files to source control.
+- Use a dedicated secret manager or secure environment configuration for shared and deployed environments.
+
+### 9.5 Connect the frontend to the backend
+
+After starting the backend and provisioning a backend account, launch the frontend with the backend base URL:
 
 ```powershell
 cd frontend
@@ -298,4 +355,3 @@ These are areas requiring careful verification, not assumptions that every liste
 | OPD | Outpatient Department; workflows for patients who are not admitted |
 | RBAC | Role-Based Access Control; permissions associated with user roles |
 | Tenant | A hospital's logically isolated data scope in a shared application |
-

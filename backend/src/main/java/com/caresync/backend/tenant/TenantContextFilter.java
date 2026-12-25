@@ -71,6 +71,7 @@ public class TenantContextFilter extends OncePerRequestFilter {
                 || (HttpMethod.POST.matches(request.getMethod())
                     && (path.equals(request.getContextPath() + "/api/v1/hospital-registrations")
                         || path.startsWith(request.getContextPath() + "/api/v1/hospital-registrations/")
-                        || path.equals(request.getContextPath() + "/api/v1/organizations")));
+                        || path.equals(request.getContextPath() + "/api/v1/organizations")
+                        || path.equals(request.getContextPath() + "/api/v1/platform-access/verify")));
     }
 }

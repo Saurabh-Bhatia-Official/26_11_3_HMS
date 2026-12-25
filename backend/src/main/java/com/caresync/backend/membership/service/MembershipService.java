@@ -59,7 +59,7 @@ public class MembershipService {
     @Transactional
     public HospitalMembership provisionHospitalSuperAdmin(AuthAccount account, Hospital hospital, long actorAccountId) {
         if (account.getId() == null || !"HOSPITAL_SUPER_ADMIN".equals(account.getRole())
-                || hospital.getStatus() != HospitalStatus.APPROVED
+                || !hospital.getStatus().isOperational()
                 || !java.util.Objects.equals(account.getHospitalId(), hospital.getHospitalId())) {
             throw new IllegalArgumentException("Initial Hospital Super Admin membership is inconsistent");
         }
@@ -79,8 +79,10 @@ public class MembershipService {
     public HospitalMembership provisionAccount(long actorAccountId, String rawUsername, String rawPassword,
                                                String rawFullName, MembershipRole role) {
         if (rawPassword == null || rawPassword.isBlank()
+                || rawPassword.length() < 6
                 || rawPassword.getBytes(StandardCharsets.UTF_8).length > 72) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid account details");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Password must be at least 6 characters and no more than 72 UTF-8 bytes");
         }
         return provisionAccountWithEncodedPassword(actorAccountId, rawUsername,
                 passwordEncoder.encode(rawPassword), rawFullName, role);
@@ -117,7 +119,7 @@ public class MembershipService {
         }
 
         Hospital hospital = hospitals.findById(actor.hospitalUuid())
-                .filter(value -> value.getStatus() == HospitalStatus.APPROVED)
+                .filter(value -> value.getStatus().isOperational())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN,
                         "Active Hospital is unavailable"));
         AuthAccount account = accounts.saveAndFlush(new AuthAccount(username,
@@ -230,7 +232,7 @@ public class MembershipService {
     @Transactional(readOnly = true)
     public Optional<TenantContext> resolveActiveContext(long accountId, long hospitalId) {
         return memberships.findByAccount_IdAndStatusAndHospital_HospitalId(accountId, MembershipStatus.ACTIVE, hospitalId)
-                .filter(membership -> membership.getHospital().getStatus() == HospitalStatus.APPROVED)
+                .filter(membership -> membership.getHospital().getStatus().isOperational())
                 .filter(membership -> membership.getAccount().isActive())
                 .filter(membership -> java.util.Objects.equals(membership.getAccount().getHospitalId(), hospitalId))
                 .filter(membership -> membership.getAccount().getRole().equals(membership.getRole().name()))
@@ -243,7 +245,7 @@ public class MembershipService {
     public Optional<TenantContext> resolveActiveContext(long accountId) {
         return memberships.findByAccount_Id(accountId)
                 .filter(membership -> membership.getStatus() == MembershipStatus.ACTIVE)
-                .filter(membership -> membership.getHospital().getStatus() == HospitalStatus.APPROVED)
+                .filter(membership -> membership.getHospital().getStatus().isOperational())
                 .filter(membership -> membership.getAccount().isActive())
                 .filter(membership -> membership.getAccount().getRole().equals(membership.getRole().name()))
                 .filter(membership -> membership.getHospital().getHospitalId() != null)

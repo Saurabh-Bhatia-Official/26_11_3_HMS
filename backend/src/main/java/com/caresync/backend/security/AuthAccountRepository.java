@@ -17,4 +17,5 @@ public interface AuthAccountRepository extends JpaRepository<AuthAccount, Long> 
     Optional<AuthAccount> findByIdForUpdate(@Param("id") Long id);
     boolean existsByUsername(String username);
     boolean existsByRoleAndHospitalIdIsNull(String role);
+    java.util.List<AuthAccount> findAllByHospitalIdIsNullOrderByUsernameAsc();
 }

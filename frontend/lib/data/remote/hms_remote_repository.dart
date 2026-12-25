@@ -412,7 +412,14 @@ class HmsRemoteRepository {
       'patient_name': row['patientName']?.toString() ?? '',
       'uhid': row['patientUhid']?.toString() ?? '',
       'doctor_name': row['doctorName']?.toString() ?? '',
-      'department': '',
+      'department': (row['departmentName']?.toString().trim().isNotEmpty == true
+                  ? row['departmentName']
+                  : row['department']?.toString().trim().isNotEmpty == true
+                      ? row['department']
+                      : row['specialization'])
+              ?.toString()
+              .trim() ??
+          '',
       'date': dateStr,
       'time_slot': timeSlot,
       'status': statusLabel,

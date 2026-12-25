@@ -16,7 +16,7 @@ public record HospitalRegistrationRequest(
         @Email @Size(max = 255) String email,
         @Size(max = 255) String taxId,
         @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{3,64}") String adminUsername,
-        @NotBlank @Size(min = 12, max = 256) String adminPassword,
+        @NotBlank @Size(min = 6, max = 72) String adminPassword,
         @NotBlank @Size(max = 160) String adminFullName,
         UUID organizationId,
         @Size(max = 255) String organizationName) {

@@ -27,7 +27,7 @@ public record CompleteHospitalRegistrationRequest(
         @Size(max = 255) String taxId,
         @NotBlank @Size(max = 64) String timeZone,
         @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{3,64}") String adminUsername,
-        @NotBlank @Size(min = 12, max = 256) String adminPassword,
+        @NotBlank @Size(min = 6, max = 72) String adminPassword,
         @NotBlank @Size(max = 160) String adminFullName,
         @NotEmpty @Size(min = 4, max = 4) List<SuperAdminSetupRequest.@Valid InitialRoleAccount> roleAccounts) {
 

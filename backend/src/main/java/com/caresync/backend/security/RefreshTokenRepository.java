@@ -24,6 +24,10 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
 
     List<RefreshToken> findAllByAccount_Id(Long accountId);
 
+    @Modifying
+    @Query("update RefreshToken t set t.revoked = true where t.account.id = :accountId and t.revoked = false")
+    int revokeAllForAccount(@Param("accountId") Long accountId);
+
     boolean existsByFamilyIdAndRevokedFalseAndExpiresAtAfter(String familyId, Instant now);
 
     @Modifying

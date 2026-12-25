@@ -2,7 +2,7 @@
 
 **Connecting Care. Simplifying Healthcare.**
 
-CareSync is a full-stack, offline-capable Hospital Management System (HMS) featuring a modern cross-platform Flutter frontend and a Spring Boot backend.
+CareSync is a full-stack, offline-capable Hospital Management System (HMS) featuring a cross-platform Flutter frontend and a Spring Boot backend.
 
 ## Project Structure
 
@@ -12,48 +12,43 @@ HMS_project_complex/
 │   ├── lib/                      # UI, State, Domain and Data layers
 │   ├── assets/                   # Images and branding
 │   ├── test/                     # Unit and widget tests
-│   ├── android/                  # Android platform
-│   ├── ios/                      # iOS platform
-│   ├── web/                      # Web application (PWA)
-│   ├── macos/                    # macOS platform
-│   ├── linux/                    # Linux platform
-│   ├── windows/                  # Windows platform
-│   └── pubspec.yaml              # Flutter dependencies
-│
+│   ├── android/
+│   ├── ios/
+│   ├── web/
+│   ├── macos/
+│   ├── linux/
+│   ├── windows/
+│   └── pubspec.yaml
 ├── backend/                      # Spring Boot backend
-│   ├── src/main/java/            # Java application source
-│   ├── src/main/resources/       # Application configuration
-│   ├── src/test/java/            # Backend tests
-│   ├── pom.xml                   # Maven configuration
-│   ├── mvnw                      # Maven wrapper (Linux/macOS)
-│   └── mvnw.cmd                  # Maven wrapper (Windows)
-│
+│   ├── src/main/java/
+│   ├── src/main/resources/
+│   ├── src/test/java/
+│   ├── pom.xml
+│   ├── mvnw
+│   └── mvnw.cmd
 ├── .github/
-│   └── workflows/                # GitHub Actions workflows
-│       └── build-release.yml
-│
+│   └── workflows/
 ├── .gitignore
 ├── feature.md
+├── PROJECT_DOCUMENTATION.md
 └── README.md
-
 ```
 
 ## 1. Frontend – Flutter
 
 ### Technologies
-- Flutter
-- Dart
-- SQLite
+- Flutter and Dart
+- SQLite for local/offline storage
 - Cross-platform development
 
-### Running the Frontend
+### Install dependencies
 
-Open the VS Code terminal:
-
-```bash
+```powershell
 cd frontend
 flutter pub get
 ```
+
+### Run the web application
 
 On Windows:
 
@@ -62,21 +57,19 @@ On Windows:
 ```
 
 Alternatively, use VS Code Run and Debug and select the CareSync Web configuration.
-These default launch options use the local database, so the demo credentials shown
-on the sign-in screen work without a backend account.
 
-### Running Frontend Tests
+The default local launch options use the local database. Demo credentials shown on the sign-in screen are intended for local demonstration and do not represent backend accounts.
 
-```bash
+### Run frontend tests
+
+```powershell
 cd frontend
 flutter test
 ```
 
 ### Key Features
-
-- **CareSync Branding:** Modern, responsive user interface.
 - **Multi-Hospital Management:** Super Admin can manage and switch between hospitals and branches.
-- **Role-Based Access Control (RBAC):** Permissions for Admin, Doctor, Nurse, Receptionist, Pharmacist, Lab Technician, Accounts and Staff.
+- **Role-Based Access Control (RBAC):** Role-specific access for Admin, Doctor, Nurse, Receptionist, Pharmacist, Lab Technician, Accounts and Staff.
 - **Patient Management:** Patient registration, demographics, medical history and allergies.
 - **OPD & IPD Management:** Outpatient queues, consultations, admissions and bed allocation.
 - **Appointment Management:** Scheduling, token generation and status tracking.
@@ -89,74 +82,38 @@ flutter test
 ## 2. Backend – Spring Boot
 
 ### Technologies
-
 - Java 21+
 - Spring Boot 4.x
-- Spring Web MVC
-- Spring Data JPA
-- Spring Security
-- JWT-based authentication
-- Spring Validation
-- Spring Boot Actuator
+- Spring Web MVC and Spring Data JPA
+- Spring Security and JWT authentication
+- Spring Validation and Spring Boot Actuator
 - SQLite for local backend development
-- Neon PostgreSQL for server deployments
+- Neon PostgreSQL for the Neon database profile
 
-### Running the Backend
+### Run with the local profile
 
-From the repository root, start the backend in PowerShell with:
+From the repository root:
 
 ```powershell
 .\backend\run-local.cmd
 ```
 
-The backend listens on port `12223` by default. The local profile allows Flutter web apps served from `localhost` or `127.0.0.1` on any port, in addition to the explicit origins in `CARESYNC_CORS_ALLOWED_ORIGINS`; credentials are not allowed. This supports Flutter's dynamically assigned development port. It also generates a fresh random JWT secret on every run, replacing any value inherited from the current shell. The generated key is kept in memory and is not saved or committed; restarting the backend invalidates tokens from the previous run. Production must provide its own private secret of at least 32 bytes through `CARESYNC_JWT_SECRET`.
-
-Alternatively, run Maven directly from `backend/`. The `spring-boot:run` goal activates the `local` profile and generates a new ephemeral JWT secret if `CARESYNC_JWT_SECRET` is not set:
+Or run Maven directly:
 
 ```powershell
 cd backend
 .\mvnw.cmd spring-boot:run
 ```
 
-The ephemeral key is never saved and changes on each start. For non-local deployments, set a private `CARESYNC_JWT_SECRET` of at least 32 UTF-8 bytes; the application fails startup if it is missing or too short.
+The backend listens on port `12223` by default. The local profile supports Flutter web apps served from localhost development ports. It generates an ephemeral JWT secret when one is not supplied; restarting the backend invalidates tokens from the previous run.
 
-### Running Backend Tests
+### Run with the Neon profile
 
-```bash
-cd backend
-.\mvnw.cmd clean test
-```
-
-### Backend Endpoints
-
-| Service | URL |
-|---|---|
-| Backend Server | http://localhost:12223 |
-| Health Check | http://localhost:12223/actuator/health |
-
-### Database Configuration
-
-- Local backend database: `jdbc:sqlite:./data/caresyncdb.sqlite`
-- SQLite files persist under `backend/data/`.
-- The Flutter app retains its own local SQLite database. Existing local history is not uploaded when connecting an account.
-
-### Connecting the Flutter App
-
-Start the backend, provision a backend account, then run Flutter with the backend origin:
-
-```powershell
-cd frontend
-flutter run -d chrome --web-port=12221 --dart-define=CARESYNC_API_BASE_URL=http://localhost:12223
-```
-
-Sign in with the provisioned backend credentials to enable remote reads for staff, lab orders, pharmacy stock resources, invoices, and supported report aggregates. If the backend is unreachable, those screens fall back to their local SQLite data. Local-only accounts and data remain separate from backend accounts and records.
-
-Patient creation, OPD visit starts, and IPD admissions from a backend-authenticated session are queued with stable UUID references and retried on the next backend login. Existing local history is not bulk-uploaded, and edits to visits/admissions are not synchronized. Other mutations—including staff, prescriptions, lab orders/results, pharmacy stock/dispensing, and invoices/payments—remain local-only unless sent directly to the backend APIs. Remote responses are not cached to SQLite, and conflict resolution and audited opening-stock import are not yet implemented.
-
-For Neon, configure `NEON_JDBC_URL` as a JDBC PostgreSQL URL with TLS enabled, along with `NEON_DB_USERNAME` and `NEON_DB_PASSWORD`, then start with the `neon` profile:
+Stop any already-running backend instance first. Open PowerShell in the `backend` directory and configure the Neon database connection:
 
 ```powershell
 cd backend
+
 $env:NEON_JDBC_URL = "jdbc:postgresql://<neon-host>/<database>?sslmode=require&channel_binding=require"
 $env:NEON_DB_USERNAME = "<database-user>"
 $securePassword = Read-Host "Neon DB password" -AsSecureString
@@ -166,83 +123,146 @@ try {
 } finally {
     [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
 }
+
 $env:CARESYNC_CORS_ALLOWED_ORIGINS = "http://localhost:12221"
-$secretBytes = New-Object byte[] 32
-$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-try {
-    $rng.GetBytes($secretBytes)
-    $env:CARESYNC_JWT_SECRET = [Convert]::ToBase64String($secretBytes)
-} finally {
-    $rng.Dispose()
-}
-.\mvnw.cmd "-Dspring-boot.run.profiles=neon" spring-boot:run
 ```
 
-Use a newly rotated database password; never commit or paste connection credentials into source files. Stop any running local backend first because the Neon profile uses the same server port. Hibernate currently updates the schema from the JPA entities at startup. Review and add versioned migrations before evolving a production database.
+Replace the database placeholders with the connection details supplied by your Neon project. Keep database credentials private and do not commit them to source control.
 
-### Backend Authentication
+### Development access and platform bootstrap
 
-The backend requires `CARESYNC_JWT_SECRET` to be set to a unique random value of at least 32 bytes before startup. The initial account can be provisioned by setting `CARESYNC_BOOTSTRAP_USERNAME` and `CARESYNC_BOOTSTRAP_PASSWORD` (at least 12 characters). Set `CARESYNC_BOOTSTRAP_HOSPITAL_ID` to a positive numeric ID to create a hospital-scoped `ADMIN`; if omitted, the account is a `SUPER_ADMIN` without access to hospital-scoped records. Remove bootstrap credentials after the account is created.
+The following environment variables configure two development account provisioning stages. Set them in the same PowerShell session before starting the backend.
+
+```powershell
+# Database profile
+$env:SPRING_PROFILES_ACTIVE = "neon"
+
+# Developer Access – Stage 1
+$env:CARESYNC_DEV_ACCESS_ENABLED = "true"
+$env:CARESYNC_DEV_ACCESS_USERNAME = "superadmin"
+$env:CARESYNC_DEV_ACCESS_PIN = "123456"
+
+# Platform Super Admin – Stage 2
+$env:CARESYNC_BOOTSTRAP_ENABLED = "true"
+$env:CARESYNC_BOOTSTRAP_USERNAME = "platform_super_admin"
+$env:CARESYNC_BOOTSTRAP_PASSWORD = "12345678"
+$env:CARESYNC_BOOTSTRAP_FULL_NAME = "Platform Super Admin"
+
+# Start the backend
+.\mvnw.cmd spring-boot:run
+```
+
+**Configuration note:** The values assigned to these environment variables are examples and are not fixed. Developers may replace the usernames, PIN, password and full name with values of their choice, provided the values satisfy the application's validation rules. The environment variable names must remain unchanged because they are the configuration keys read by the application.
+
+**Security guidance:**
+- Use strong, unique credentials for each environment.
+- Do not use the sample PIN or password in production.
+- Keep real credentials in a secure secret manager or local environment configuration excluded from Git.
+- Disable developer access and bootstrap provisioning after the required accounts have been created, unless they are intentionally needed in a controlled development environment.
+- Never commit real PINs, passwords, JWT secrets or database credentials to GitHub.
+
+### JWT configuration
+
+For non-local deployments, provide `CARESYNC_JWT_SECRET` as a unique random secret of at least 32 bytes. Do not reuse a sample value or commit the secret. The application requires a valid secret outside the local development setup.
+
+### Run backend tests
+
+```powershell
+cd backend
+.\mvnw.cmd clean test
+```
+
+### Backend endpoints
+
+| Service | URL |
+|---|---|
+| Backend Server | `http://localhost:12223` |
+| Health Check | `http://localhost:12223/actuator/health` |
+
+## 3. Connecting the Flutter App to the Backend
+
+Start the backend, ensure a backend account has been provisioned, and run Flutter with the backend API origin:
+
+```powershell
+cd frontend
+flutter run -d chrome --web-port=12221 --dart-define=CARESYNC_API_BASE_URL=http://localhost:12223
+```
+
+Sign in using a provisioned backend account to enable supported remote reads. When the backend is unreachable, supported screens can fall back to local SQLite data. Local-only accounts and data remain separate from backend accounts and records.
+
+Patient creation, OPD visit starts and IPD admissions from a backend-authenticated session are queued with stable UUID references and retried when connectivity returns. Existing local history is not bulk-uploaded. Other mutations may remain local-only unless sent directly to the corresponding backend APIs. Review the current implementation and project documentation before relying on synchronization for workflows not listed as supported.
+
+## 4. Database Configuration
+
+- **Local backend database:** `jdbc:sqlite:./data/caresyncdb.sqlite`
+- **SQLite storage:** `backend/data/`
+- **Remote database:** Neon PostgreSQL, activated with the `neon` Spring profile.
+- The Flutter app maintains its own local SQLite database for offline use.
+
+For Neon, configure `NEON_JDBC_URL`, `NEON_DB_USERNAME` and `NEON_DB_PASSWORD` securely before starting the backend. The JDBC URL should use TLS, for example `sslmode=require`.
+
+## 5. Authentication and API Overview
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/auth/login` | Authenticate and issue access/refresh tokens |
-| POST | `/api/auth/refresh` | Rotate refresh tokens |
-| POST | `/api/auth/logout` | Revoke a refresh token |
-| GET | `/api/auth/me` | Return the authenticated account |
+| `POST` | `/api/auth/login` | Authenticate and issue access/refresh tokens |
+| `POST` | `/api/auth/refresh` | Rotate refresh tokens |
+| `POST` | `/api/auth/logout` | Revoke a refresh token |
+| `GET` | `/api/auth/me` | Return the authenticated account |
 
-Business APIs are available under `/api/staff`, `/api/patients`, `/api/visits`, `/api/admissions`, `/api/prescriptions`, `/api/billing`, `/api/pharmacy`, `/api/lab`, and `/api/reports`. They require a bearer access token and hospital-scoped account; authorization is role-based and each business row is filtered by the account's hospital ID.
+Business APIs are available under `/api/staff`, `/api/patients`, `/api/visits`, `/api/admissions`, `/api/prescriptions`, `/api/billing`, `/api/pharmacy`, `/api/lab` and `/api/reports`. They require bearer-token authentication and apply role-based authorization and hospital-scoped data access.
 
 | API group | Main resources |
 |---|---|
 | `/api/patients` | Patient identity lookup and creation by stable UUID |
-| `/api/visits` | Hospital-scoped visit references created by stable UUID |
-| `/api/admissions` | Admission references linked to the same patient's visit |
-| `/api/prescriptions` | Prescription references linked to a hospital-scoped visit |
+| `/api/visits` | Hospital-scoped visit references |
+| `/api/admissions` | Admission references linked to patient visits |
+| `/api/prescriptions` | Prescription references linked to visits |
 | `/api/staff` | Departments and staff records |
-| `/api/billing` | Service catalogue, invoices, and payments |
-| `/api/pharmacy` | Suppliers, medicines, batches, stock adjustments, and dispensing |
-| `/api/lab` | Test catalogue, lab orders, results, verification, and delivery |
-| `/api/reports` | Summary, daily revenue, and low-stock alerts |
+| `/api/billing` | Service catalogue, invoices and payments |
+| `/api/pharmacy` | Suppliers, medicines, batches, stock adjustments and dispensing |
+| `/api/lab` | Test catalogue, lab orders, results, verification and delivery |
+| `/api/reports` | Summary, daily revenue and low-stock alerts |
 
-Unmapped backend routes are denied by default. Configure browser origins through `CARESYNC_CORS_ALLOWED_ORIGINS`. See [backend/SECURITY.md](backend/SECURITY.md) for authorization, request shapes, data scope, and deployment limitations.
+Unmapped backend routes are denied by default. Configure browser origins through `CARESYNC_CORS_ALLOWED_ORIGINS`.
 
-## 3. Development and Testing
+For authorization rules, request formats, data scope and deployment limitations, see [backend/SECURITY.md](backend/SECURITY.md).
 
-The project uses a modular architecture with separate frontend and backend components.
+## 6. Development and Testing
 
-Developers can run and test each component independently.
+Run frontend and backend tests independently.
 
-**Frontend:**
-```bash
+**Frontend**
+
+```powershell
 cd frontend
 flutter pub get
 flutter test
 ```
 
-**Backend:**
-```bash
+**Backend**
+
+```powershell
 cd backend
 .\mvnw.cmd clean test
 ```
 
-## 4. Security Notice
+## 7. Security Notice
 
-Any sample credentials used for local development should be changed before deployment.
+- Never commit real passwords, PINs, API keys, database credentials or private configuration files.
+- Use strong, unique credentials outside local development.
+- Keep `.env` files and local secret files excluded from version control.
+- Disable temporary developer-access and bootstrap mechanisms when they are no longer required.
+- Use a private JWT signing secret of at least 32 bytes for non-local environments.
+- Rotate credentials immediately if they are exposed.
 
-Do not commit real passwords, API keys, database credentials or private configuration files to GitHub.
+## 8. Project Information
 
-## 5. Project Information
-
-**Project Name:** CareSync – Hospital Management System
-
-**Repository:** HMS_project_complex
-
-**Frontend:** Flutter
-
-**Backend:** Spring Boot
-
-**Database:** SQLite / H2 (with configurable database support)
+- **Project Name:** CareSync – Hospital Management System
+- **Repository:** `HMS_project_complex`
+- **Frontend:** Flutter
+- **Backend:** Spring Boot
+- **Databases:** SQLite and Neon PostgreSQL
 
 ---
 
@@ -250,4 +270,4 @@ Do not commit real passwords, API keys, database credentials or private configur
 
 ## Documentation
 
-For a structured project overview, architecture guide, setup instructions, workflows, and current limitations, see [PROJECT_DOCUMENTATION.md](PROJECT_DOCUMENTATION.md). For a plain-language feature list, see [feature.md](feature.md).
+For the structured project overview, architecture guide, setup instructions, workflows and current limitations, see [PROJECT_DOCUMENTATION.md](PROJECT_DOCUMENTATION.md). For the feature list, see [feature.md](feature.md).

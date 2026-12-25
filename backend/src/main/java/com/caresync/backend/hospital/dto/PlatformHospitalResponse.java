@@ -15,16 +15,38 @@ public record PlatformHospitalResponse(
         String type,
         String status,
         String address,
+        String city,
+        String district,
+        String state,
+        String pincode,
         String phone,
         String email,
         String timeZone,
-        Instant createdAt) {
+        String statusReason,
+        Instant statusUpdatedAt,
+        Instant createdAt,
+        Instant updatedAt) {
 
     public static PlatformHospitalResponse from(Hospital hospital) {
-        return new PlatformHospitalResponse(hospital.getId(), hospital.getOrganizationId(),
+        return new PlatformHospitalResponse(
+                hospital.getId(),
+                hospital.getOrganizationId(),
                 hospital.getHospitalId() == null ? null : hospital.getHospitalId().toString(),
-                hospital.getName(), hospital.getCode(), hospital.getType(), hospital.getStatus().name(),
-                hospital.getAddress(), hospital.getPhone(), hospital.getEmail(), hospital.getTimeZone(),
-                hospital.getCreatedAt());
+                hospital.getName(),
+                hospital.getCode(),
+                hospital.getType(),
+                hospital.getStatus().name(),
+                hospital.getAddress(),
+                hospital.getCity(),
+                hospital.getDistrict(),
+                hospital.getState(),
+                hospital.getPincode(),
+                hospital.getPhone(),
+                hospital.getEmail(),
+                hospital.getTimeZone(),
+                hospital.getStatusReason(),
+                hospital.getStatusUpdatedAt(),
+                hospital.getCreatedAt(),
+                hospital.getUpdatedAt());
     }
 }

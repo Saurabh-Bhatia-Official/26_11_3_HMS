@@ -41,11 +41,12 @@ public final class AuthDtos {
             if (!"USER".equals(normalizedType) && !"SUPER_ADMIN".equals(normalizedType)) {
                 return false;
             }
-            String trimmedHospitalId = hospitalId == null ? "" : hospitalId.trim();
             if ("USER".equals(normalizedType)) {
+                String trimmedHospitalId = hospitalId == null ? "" : hospitalId.trim();
                 return trimmedHospitalId.matches("[0-9]{12}");
             }
-            return trimmedHospitalId.isEmpty() || trimmedHospitalId.matches("[0-9]{12}");
+            // Platform SUPER_ADMIN login authenticates with username and password only.
+            return true;
         }
         @Override public String toString() { return "HospitalIdLoginRequest[credentials=<redacted>]"; }
     }

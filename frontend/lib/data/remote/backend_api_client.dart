@@ -317,9 +317,14 @@ class BackendApiClient {
       _asObject(await post(
           '/api/v1/platform/hospital-registrations/$registrationId/approve'));
 
-  Future<void> rejectHospitalRegistration(String registrationId) async {
+  Future<void> rejectHospitalRegistration(
+    String registrationId, {
+    required String reason,
+  }) async {
     await post(
-        '/api/v1/platform/hospital-registrations/$registrationId/reject');
+      '/api/v1/platform/hospital-registrations/$registrationId/reject',
+      body: {'reason': reason.trim()},
+    );
   }
 
   Future<Map<String, dynamic>> platformHospitals(
@@ -331,6 +336,124 @@ class BackendApiClient {
     };
     return _asObject(await get('/api/v1/platform/hospitals', query: query));
   }
+
+  /// Stage 1 Developer Access Verification — does NOT authenticate a user.
+  Future<Map<String, dynamic>> verifyDeveloperAccess({
+    required String username,
+    required String pin,
+  }) async {
+    final response = await _send(
+      'POST',
+      '/api/v1/platform-access/verify',
+      authenticated: false,
+      body: {'username': username, 'pin': pin},
+    );
+    return _asObject(response);
+  }
+
+  Future<Map<String, dynamic>> platformDashboard() async =>
+      _asObject(await get('/api/v1/platform/dashboard'));
+
+  Future<Map<String, dynamic>> searchPlatformHospitals({
+    String? query,
+    String? status,
+    int page = 0,
+    int size = 20,
+  }) async {
+    final params = <String, String>{
+      'page': '$page',
+      'size': '$size',
+      if (query != null && query.trim().isNotEmpty) 'query': query.trim(),
+      if (status != null && status.isNotEmpty) 'status': status,
+    };
+    return _asObject(
+        await get('/api/v1/platform/hospitals/search', query: params));
+  }
+
+  Future<Map<String, dynamic>> updatePlatformHospitalProfile(
+    String hospitalUuid,
+    Map<String, dynamic> body,
+  ) async =>
+      _asObject(
+          await patch('/api/v1/platform/hospitals/$hospitalUuid', body: body));
+
+  Future<Map<String, dynamic>> updatePlatformHospitalStatus(
+    String hospitalUuid, {
+    required String status,
+    String? reason,
+  }) async =>
+      _asObject(
+          await post('/api/v1/platform/hospitals/$hospitalUuid/status', body: {
+        'status': status,
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      }));
+
+  Future<Map<String, dynamic>> platformSettings() async =>
+      _asObject(await get('/api/v1/platform/settings'));
+
+  Future<Map<String, dynamic>> updatePlatformSettings(
+          Map<String, dynamic> body) async =>
+      _asObject(await put('/api/v1/platform/settings', body: body));
+
+  Future<List<Map<String, dynamic>>> platformAdmins() async {
+    final res = await get('/api/v1/platform/admins');
+    if (res is List) return res.whereType<Map<String, dynamic>>().toList();
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> createPlatformAdmin({
+    required String username,
+    required String password,
+    required String fullName,
+  }) async =>
+      _asObject(await post('/api/v1/platform/admins', body: {
+        'username': username,
+        'password': password,
+        'fullName': fullName,
+      }));
+
+  Future<Map<String, dynamic>> deactivatePlatformAdmin(int accountId) async =>
+      _asObject(await post('/api/v1/platform/admins/$accountId/deactivate'));
+
+  Future<void> revokePlatformAdminSessions(int accountId) async {
+    await post('/api/v1/platform/admins/$accountId/revoke-sessions');
+  }
+
+  Future<Map<String, dynamic>> platformAuditLogs({
+    String? query,
+    String? action,
+    String? result,
+    int page = 0,
+    int size = 20,
+  }) async {
+    final params = <String, String>{
+      'page': '$page',
+      'size': '$size',
+      if (query != null && query.trim().isNotEmpty) 'query': query.trim(),
+      if (action != null && action.isNotEmpty) 'action': action,
+      if (result != null && result.isNotEmpty) 'result': result,
+    };
+    return _asObject(await get('/api/v1/platform/audit-logs', query: params));
+  }
+
+  Future<Map<String, dynamic>> platformMonitoring() async =>
+      _asObject(await get('/api/v1/platform/monitoring'));
+
+  Future<Map<String, dynamic>> developerAccessStatus() async =>
+      _asObject(await get('/api/v1/platform/developer-access/status'));
+
+  Future<Map<String, dynamic>> updateDeveloperCredentials({
+    required String currentPin,
+    String? newUsername,
+    String? newPin,
+  }) async =>
+      _asObject(
+          await put('/api/v1/platform/developer-access/credentials', body: {
+        'currentPin': currentPin,
+        if (newUsername != null && newUsername.trim().isNotEmpty)
+          'newUsername': newUsername.trim(),
+        if (newPin != null && newPin.isNotEmpty) 'newPin': newPin,
+      }));
 
   Future<Map<String, dynamic>?> syncStatus() async {
     if (!isConfigured) return null;

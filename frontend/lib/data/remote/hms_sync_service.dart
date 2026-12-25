@@ -57,6 +57,9 @@ class HmsSyncService {
         _syncPatients = syncPatients;
 
   static final Set<String> _activeSyncHospitalKeys = <String>{};
+  static final Set<String> _activeSyncAllHospitalKeys = <String>{};
+  final Map<String, int> _consecutiveFailuresByHospital = <String, int>{};
+  final Map<String, DateTime> _nextRetryAtByHospital = <String, DateTime>{};
 
   final AppDatabase _database;
   final BackendApiClient _api;
@@ -90,8 +93,32 @@ class HmsSyncService {
 
   bool get isSyncing {
     final key = _resolveScopedHospitalKey();
-    if (key != null) return _activeSyncHospitalKeys.contains(key);
-    return _activeSyncHospitalKeys.isNotEmpty;
+    if (key != null) {
+      return _activeSyncHospitalKeys.contains(key) ||
+          _activeSyncAllHospitalKeys.contains(key);
+    }
+    return _activeSyncHospitalKeys.isNotEmpty ||
+        _activeSyncAllHospitalKeys.isNotEmpty;
+  }
+
+  bool _isInBackoff(String hospitalKey) {
+    final retryAt = _nextRetryAtByHospital[hospitalKey];
+    if (retryAt == null) return false;
+    return DateTime.now().isBefore(retryAt);
+  }
+
+  void _recordSyncOutcome(String hospitalKey, List<String> errors) {
+    if (errors.isEmpty) {
+      _consecutiveFailuresByHospital.remove(hospitalKey);
+      _nextRetryAtByHospital.remove(hospitalKey);
+      return;
+    }
+    final nextCount = (_consecutiveFailuresByHospital[hospitalKey] ?? 0) + 1;
+    _consecutiveFailuresByHospital[hospitalKey] = nextCount;
+    final delaySeconds =
+        (15 * (1 << (nextCount - 1).clamp(0, 3))).clamp(15, 120);
+    _nextRetryAtByHospital[hospitalKey] =
+        DateTime.now().add(Duration(seconds: delaySeconds));
   }
 
   Future<SyncStatusInfo> getStatus() async {
@@ -139,21 +166,28 @@ class HmsSyncService {
     String? backendPeerDb;
     bool backendPeerConnected = false;
     if (_api.isConfigured && isAuthenticated) {
-      final remoteStatus = await _api.syncStatus();
-      if (!_isStillActiveHospital(hospitalKey)) {
-        throw const TenantContextException(
-          'Hospital changed while fetching backend synchronization status.',
-        );
-      }
-      if (remoteStatus != null) {
-        backendPrimaryDb = remoteStatus['primaryDatabase']?.toString();
-        backendPeerDb = remoteStatus['peerDatabase']?.toString();
-        backendPeerConnected = remoteStatus['peerConnected'] == true;
+      try {
+        final remoteStatus = await _api.syncStatus();
+        if (!_isStillActiveHospital(hospitalKey)) {
+          throw const TenantContextException(
+            'Hospital changed while fetching backend synchronization status.',
+          );
+        }
+        if (remoteStatus != null) {
+          backendPrimaryDb = remoteStatus['primaryDatabase']?.toString();
+          backendPeerDb = remoteStatus['peerDatabase']?.toString();
+          backendPeerConnected = remoteStatus['peerConnected'] == true;
+        }
+      } on TenantContextException {
+        rethrow;
+      } catch (_) {
+        // Keep local sync status readable even when backend status probe fails.
       }
     }
 
     return SyncStatusInfo(
-      isSyncing: _activeSyncHospitalKeys.contains(hospitalKey),
+      isSyncing: _activeSyncHospitalKeys.contains(hospitalKey) ||
+          _activeSyncAllHospitalKeys.contains(hospitalKey),
       isConfigured: _api.isConfigured,
       pendingCount: pending,
       failedCount: failed,
@@ -1117,7 +1151,7 @@ class HmsSyncService {
     await syncPending();
   }
 
-  Future<List<String>> syncAll() async {
+  Future<List<String>> syncAll({bool force = false}) async {
     final hospitalKey = _resolveScopedHospitalKey();
     if (!_api.isConfigured ||
         !isAuthenticated ||
@@ -1126,22 +1160,36 @@ class HmsSyncService {
         !_isStillActiveHospital(hospitalKey)) {
       return const [];
     }
-    // Automatically re-queue only transient failures in background sync.
-    // Conflicts (409), permission errors (403), and invalid transitions stay
-    // visibly failed until explicitly reconciled or manually retried.
-    await _database.hmsDao.retryTransientFailedSyncOperations(
-      hospitalKey: hospitalKey,
-    );
+    if (_activeSyncAllHospitalKeys.contains(hospitalKey)) {
+      return const [];
+    }
+    _activeSyncAllHospitalKeys.add(hospitalKey);
+    List<String> errors = const [];
     try {
-      final errors = await syncPending();
+      // Automatically re-queue only transient failures in background sync.
+      // Conflicts (409), permission errors (403), and invalid transitions stay
+      // visibly failed until explicitly reconciled or manually retried.
+      await _database.hmsDao.retryTransientFailedSyncOperations(
+        hospitalKey: hospitalKey,
+      );
+      // Always copy into a growable list: syncPending() may return const [].
+      errors = List<String>.of(await syncPending());
       if (_api.isConfigured &&
           isHospitalScoped &&
           _isStillActiveHospital(hospitalKey)) {
         final pullErrors = await pullLatestChanges();
         errors.addAll(pullErrors);
       }
+      _recordSyncOutcome(hospitalKey, errors);
+      return errors;
+    } catch (e) {
+      errors = ['Synchronization interrupted: $e'];
+      _recordSyncOutcome(hospitalKey, errors);
       return errors;
     } finally {
+      _activeSyncAllHospitalKeys.remove(hospitalKey);
+      // Fire onSyncFinished AFTER releasing the lock so refresh() immediately
+      // observes isSyncing == false and transitions cleanly to Synced.
       onSyncFinished?.call();
     }
   }
@@ -1403,14 +1451,14 @@ class HmsSyncService {
   Timer? _autoSyncTimer;
   Timer? _debounceTimer;
 
-  void startAutoSync({Duration interval = const Duration(seconds: 12)}) {
+  void startAutoSync({Duration interval = const Duration(seconds: 30)}) {
     _autoSyncTimer?.cancel();
     _database.hmsDao.onSyncEnqueued = _scheduleImmediateSync;
     if (_api.isConfigured &&
         isAuthenticated &&
         isHospitalScoped &&
         _resolveScopedHospitalKey() != null) {
-      unawaited(syncAll());
+      unawaited(syncAll(force: true));
     }
     _autoSyncTimer = Timer.periodic(interval, (_) async {
       final key = _resolveScopedHospitalKey();
@@ -1419,7 +1467,9 @@ class HmsSyncService {
           isHospitalScoped &&
           key != null &&
           _isStillActiveHospital(key) &&
-          !_activeSyncHospitalKeys.contains(key)) {
+          !_activeSyncHospitalKeys.contains(key) &&
+          !_activeSyncAllHospitalKeys.contains(key) &&
+          !_isInBackoff(key)) {
         try {
           await syncAll();
         } catch (_) {}
@@ -1444,8 +1494,9 @@ class HmsSyncService {
           isHospitalScoped &&
           currentKey != null &&
           _isStillActiveHospital(currentKey) &&
-          !_activeSyncHospitalKeys.contains(currentKey)) {
-        unawaited(syncAll());
+          !_activeSyncHospitalKeys.contains(currentKey) &&
+          !_activeSyncAllHospitalKeys.contains(currentKey)) {
+        unawaited(syncAll(force: true));
       }
     });
   }
@@ -1485,6 +1536,8 @@ class SyncStatusNotifier extends StateNotifier<AsyncValue<SyncStatusInfo>> {
     try {
       final status = await _syncService.getStatus();
       if (mounted) state = AsyncData(status);
+    } on TenantContextException {
+      // Ignore stale refreshes triggered right as the active hospital changed.
     } catch (e, st) {
       if (mounted) state = AsyncError(e, st);
     }
@@ -1505,7 +1558,7 @@ class SyncStatusNotifier extends StateNotifier<AsyncValue<SyncStatusInfo>> {
         backendPeerConnected: current.backendPeerConnected,
       ));
     }
-    final errors = await _syncService.syncAll();
+    final errors = await _syncService.syncAll(force: true);
     await refresh();
     return errors;
   }

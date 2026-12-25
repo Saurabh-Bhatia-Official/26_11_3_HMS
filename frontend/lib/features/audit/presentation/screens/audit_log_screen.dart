@@ -17,6 +17,11 @@ class AuditLogScreen extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('Security & Regulatory Audit Trail'),
         actions: [
+          IconButton(
+            tooltip: 'Refresh Audit Logs',
+            onPressed: () => ref.invalidate(auditLogsProvider),
+            icon: const Icon(Icons.refresh_rounded),
+          ),
           OutlinedButton.icon(
             onPressed: () async {
               final logs = logsAsync.value ?? [];

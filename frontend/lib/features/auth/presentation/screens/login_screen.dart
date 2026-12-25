@@ -21,6 +21,7 @@ enum _AuthFlowStep {
   hospitalCreated,
   createSuperAdmin,
   chooseLoginType,
+  developerAccessVerify,
   superAdminLogin,
   normalHospitalSelect,
   normalUserLogin,
@@ -48,6 +49,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _passwordController = TextEditingController();
   final _passwordFocusNode = FocusNode();
   bool _obscurePassword = true;
+  final _devAccessFormKey = GlobalKey<FormState>();
+  final _devUsernameController = TextEditingController();
+  final _devPinController = TextEditingController();
+  bool _obscureDevPin = true;
+  bool _developerAccessVerified = false;
   HospitalModel? _selectedOfflineHospital;
   String? _selectedOnlineHospitalId;
   String? _selectedOnlineHospitalLabel;
@@ -129,6 +135,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   String? _createdHospitalTimeZone;
   String? _createdOrganizationId;
   String? _createdOrganizationName;
+  String? _createdRegistrationId;
+  String? _createdSubmittedAt;
   String? _setupToken;
   bool _copiedHospitalId = false;
   // Offline registration is an explicit local-first path. The existing online
@@ -183,6 +191,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     _usernameController.dispose();
     _passwordController.dispose();
     _passwordFocusNode.dispose();
+    _devUsernameController.dispose();
+    _devPinController.dispose();
 
     _orgNameController.dispose();
     _hospNameController.dispose();
@@ -389,7 +399,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
 
     final error = await ref.read(sessionProvider.notifier).loginWithHospitalId(
-          hospitalId: hospitalIdText.isEmpty ? null : hospitalIdText,
+          hospitalId: isSuperAdmin
+              ? null
+              : (hospitalIdText.isEmpty ? null : hospitalIdText),
           username: username,
           password: password,
           loginType: isSuperAdmin ? 'SUPER_ADMIN' : 'USER',
@@ -602,11 +614,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           _createdHospitalId = generatedHospitalId;
           _createdHospitalName = response['hospitalName']?.toString() ??
               _hospNameController.text.trim();
-          _createdHospitalStatus = response['status']?.toString() ?? 'APPROVED';
+          _createdHospitalStatus = response['status']?.toString() ?? 'PENDING';
           _createdHospitalTimeZone =
               response['timeZone']?.toString() ?? _hospTimeZone;
           _createdOrganizationId = response['organizationId']?.toString();
           _createdOrganizationName = response['organizationName']?.toString();
+          _createdRegistrationId = response['registrationId']?.toString();
+          _createdSubmittedAt = response['submittedAt']?.toString();
           _loginHospitalIdController.text = generatedHospitalId;
           _selectedOnlineHospitalLabel = _createdHospitalName;
           _usernameController.text = adminUsername;
@@ -618,7 +632,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Hospital, organization and role accounts created. Sign in using the Hospital Super Admin credentials.',
+              'Hospital registration submitted and awaiting Platform Super Admin approval.',
             ),
             behavior: SnackBarBehavior.floating,
           ),
@@ -966,7 +980,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         _AuthFlowStep.createSuperAdmin =>
           '2. Hospital Account Created',
         _AuthFlowStep.chooseLoginType => '3. Choose Login Type',
-        _AuthFlowStep.superAdminLogin => '4A. SUPER_ADMIN – Under Development',
+        _AuthFlowStep.developerAccessVerify =>
+          '4A. Developer Access Verification',
+        _AuthFlowStep.superAdminLogin => '4B. Platform Super Admin Login',
         _AuthFlowStep.normalHospitalSelect ||
         _AuthFlowStep.normalUserLogin =>
           '6. Normal Login',
@@ -1120,12 +1136,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       _AuthFlowStep.createSuperAdmin =>
         _buildCreateSuperAdminStep(context, textTheme),
       _AuthFlowStep.chooseLoginType => _buildChooseLoginTypeView(textTheme),
-      _AuthFlowStep.superAdminLogin => SuperAdminUnderDevelopmentContent(
-          embedded: true,
-          buttonLabel: 'Back to Login Type',
-          onReturnToLogin: () =>
-              setState(() => _step = _AuthFlowStep.chooseLoginType),
-        ),
+      _AuthFlowStep.developerAccessVerify =>
+        _buildDeveloperAccessVerifyView(context, textTheme),
+      _AuthFlowStep.superAdminLogin => _developerAccessVerified
+          ? _buildSuperAdminLoginView(context, textTheme)
+          : _buildDeveloperAccessVerifyView(context, textTheme),
       _AuthFlowStep.normalHospitalSelect =>
         _buildNormalHospitalSelectView(context, textTheme, hospitals),
       _AuthFlowStep.normalUserLogin =>
@@ -1584,11 +1599,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     );
   }
 
-  // ── 2. Hospital Account Created Successfully ──────────────────────────────
+  // ── 2. Hospital Registration Submitted / Ready ────────────────────────────
   Widget _buildHospitalCreatedStep(BuildContext context, TextTheme textTheme) {
     final hospitalId = _createdHospitalId ?? '';
     final hospitalName = _createdHospitalName ?? '';
-    final status = _createdHospitalStatus ?? 'APPROVED';
+    final rawStatus = (_createdHospitalStatus ?? 'PENDING').toUpperCase();
+    final isPendingApproval = !_isOfflineRegistration && rawStatus == 'PENDING';
+    final displayStatus = isPendingApproval ? 'PENDING APPROVAL' : rawStatus;
+    final registrationRef = _createdRegistrationId ?? '';
+    final submittedAt = _createdSubmittedAt ?? '';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1599,18 +1618,25 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           child: Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: Colors.green.shade500,
+              color: isPendingApproval
+                  ? Colors.orange.shade600
+                  : Colors.green.shade500,
               shape: BoxShape.circle,
             ),
-            child:
-                const Icon(Icons.check_rounded, size: 32, color: Colors.white),
+            child: Icon(
+              isPendingApproval
+                  ? Icons.hourglass_top_rounded
+                  : Icons.check_rounded,
+              size: 32,
+              color: Colors.white,
+            ),
           ),
         ),
         const Gap(12),
         Text(
           _isOfflineRegistration
               ? 'Hospital Details Ready for Offline Setup'
-              : 'Hospital Account Created Successfully!',
+              : 'Hospital Registration Submitted Successfully!',
           style: textTheme.titleLarge?.copyWith(
             fontWeight: FontWeight.w800,
             color: Colors.blue.shade900,
@@ -1621,7 +1647,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         Text(
           _isOfflineRegistration
               ? 'Create local accounts now. The hospital will sync when the backend becomes available.'
-              : 'Your hospital, organization, Hospital Super Admin, and role accounts are ready. You can now sign in.',
+              : 'Your application has been submitted and is awaiting Platform Super Admin review.',
           style:
               textTheme.bodyMedium?.copyWith(color: Colors.blueGrey.shade700),
           textAlign: TextAlign.center,
@@ -1630,20 +1656,46 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: Colors.blue.shade50,
+            color:
+                isPendingApproval ? Colors.orange.shade50 : Colors.blue.shade50,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.blue.shade200),
+            border: Border.all(
+              color: isPendingApproval
+                  ? Colors.orange.shade200
+                  : Colors.blue.shade200,
+            ),
           ),
           child: Column(
             children: [
               Text(
-                '$hospitalName · Status: $status',
+                '$hospitalName · Status: $displayStatus',
                 style: textTheme.labelLarge?.copyWith(
                   fontWeight: FontWeight.w700,
                   color: Colors.blue.shade900,
                 ),
                 textAlign: TextAlign.center,
               ),
+              if (registrationRef.isNotEmpty) ...[
+                const Gap(4),
+                Text(
+                  'Registration Reference: $registrationRef',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: Colors.blueGrey.shade800,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+              if (submittedAt.isNotEmpty) ...[
+                const Gap(2),
+                Text(
+                  'Submitted: $submittedAt',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: Colors.blueGrey.shade700,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
               if (_createdHospitalTimeZone != null) ...[
                 const Gap(4),
                 Text(
@@ -1708,7 +1760,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               Text(
                 _isOfflineRegistration
                     ? 'This temporary reference is local to this installation. A canonical Hospital ID will be assigned after successful server synchronization.'
-                    : 'This public Hospital ID is for reference and lookup. It is not required for login.',
+                    : 'Next step: Login access and hospital role accounts will be activated only after a Platform Super Admin approves your registration.',
                 style: TextStyle(
                   fontSize: 12,
                   color: Colors.amber.shade900,
@@ -1722,7 +1774,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         const Gap(18),
         FilledButton(
           onPressed: () {
-            if (!_isOfflineRegistration &&
+            if (isPendingApproval) {
+              setState(() => _step = _AuthFlowStep.getStarted);
+            } else if (!_isOfflineRegistration &&
                 _createdHospitalId != null &&
                 _createdHospitalId!.isNotEmpty) {
               setState(() {
@@ -1743,11 +1797,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           ),
           child: Text(
-            !_isOfflineRegistration &&
-                    _createdHospitalId != null &&
-                    _createdHospitalId!.isNotEmpty
-                ? 'Proceed to Hospital Login'
-                : 'Set Up Hospital & Role Accounts',
+            isPendingApproval
+                ? 'Return to Login'
+                : !_isOfflineRegistration &&
+                        _createdHospitalId != null &&
+                        _createdHospitalId!.isNotEmpty
+                    ? 'Proceed to Hospital Login'
+                    : 'Set Up Hospital & Role Accounts',
             style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
           ),
         ),
@@ -1862,7 +1918,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             controller: _adminPasswordController,
             decoration: InputDecoration(
               labelText: 'Hospital Super Admin Password *',
-              helperText: 'Minimum 12 characters required',
+              helperText: 'Minimum 6 characters, maximum 72 UTF-8 bytes',
               prefixIcon: const Icon(Icons.lock_outline_rounded),
               suffixIcon: IconButton(
                 icon: Icon(_adminObscurePassword
@@ -1876,8 +1932,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             textInputAction: TextInputAction.next,
             validator: (v) {
               if (v == null || v.isEmpty) return 'Password is required';
-              if (v.length < 12) return 'At least 12 characters required';
-              if (v.length > 72) return 'Maximum 72 characters';
+              if (v.length < 6) return 'At least 6 characters required';
+              if (utf8.encode(v).length > 72) {
+                return 'Maximum 72 UTF-8 bytes allowed';
+              }
               return null;
             },
           ),
@@ -1984,9 +2042,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             final superAdminCard = _buildBigActionCard(
               icon: Icons.admin_panel_settings_rounded,
               label: 'Platform Super Admin\nLogin',
-              subtitle: 'Under Development',
-              onTap: () =>
-                  setState(() => _step = _AuthFlowStep.superAdminLogin),
+              subtitle: 'Developer verification required',
+              onTap: () => setState(() {
+                _developerAccessVerified = false;
+                _devPinController.clear();
+                _step = _AuthFlowStep.developerAccessVerify;
+              }),
             );
             final normalCard = _buildBigActionCard(
               icon: Icons.local_hospital_rounded,
@@ -2085,11 +2146,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   ),
                 ),
                 validator: (value) {
-                  if (value == null || value.isEmpty)
+                  if (value == null || value.isEmpty) {
                     return 'Password is required';
-                  if (value.length < 12)
-                    return 'At least 12 characters required';
-                  if (value.length > 72) return 'Maximum 72 characters';
+                  }
+                  if (value.length < 6) return 'At least 6 characters required';
+                  if (utf8.encode(value).length > 72) {
+                    return 'Maximum 72 UTF-8 bytes allowed';
+                  }
                   return null;
                 },
               ),
@@ -2099,6 +2162,164 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         const Gap(12),
       ],
     ];
+  }
+
+  Future<void> _submitDeveloperAccessVerification() async {
+    if (_isSubmitting) return;
+    if (!(_devAccessFormKey.currentState?.validate() ?? false)) return;
+    setState(() {
+      _isSubmitting = true;
+      _progressStage = 'Verifying developer access...';
+    });
+    try {
+      final res =
+          await ref.read(backendApiClientProvider).verifyDeveloperAccess(
+                username: _devUsernameController.text.trim(),
+                pin: _devPinController.text,
+              );
+      if (!mounted) return;
+      if (res['verified'] == true) {
+        setState(() {
+          _developerAccessVerified = true;
+          _devPinController.clear();
+          _isSubmitting = false;
+          _progressStage = null;
+          _step = _AuthFlowStep.superAdminLogin;
+        });
+      } else {
+        setState(() {
+          _isSubmitting = false;
+          _progressStage = null;
+        });
+        _showErrorSnackBar('Invalid developer credentials.');
+      }
+    } on BackendConnectionException {
+      if (!mounted) return;
+      setState(() {
+        _isSubmitting = false;
+        _progressStage = null;
+      });
+      _showErrorSnackBar(
+          'Backend is unavailable. Developer verification requires the CareSync server.');
+    } on BackendApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isSubmitting = false;
+        _progressStage = null;
+      });
+      _showErrorSnackBar(e.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isSubmitting = false;
+        _progressStage = null;
+      });
+      _showErrorSnackBar('Invalid developer credentials.');
+    }
+  }
+
+  Widget _buildDeveloperAccessVerifyView(
+    BuildContext context,
+    TextTheme textTheme,
+  ) {
+    return Form(
+      key: _devAccessFormKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildCareSyncBrand(logoHeight: 48),
+          const Gap(14),
+          Text(
+            'Developer Access Verification',
+            style: textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: Colors.blue.shade900,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const Gap(6),
+          Text(
+            'Stage 1 of 2 · Enter deployment-provisioned developer credentials to continue to Platform Super Admin Login.',
+            style:
+                textTheme.bodySmall?.copyWith(color: Colors.blueGrey.shade700),
+            textAlign: TextAlign.center,
+          ),
+          const Gap(16),
+          TextFormField(
+            controller: _devUsernameController,
+            decoration: const InputDecoration(
+              labelText: 'Developer Username *',
+              prefixIcon: Icon(Icons.engineering_outlined),
+            ),
+            autocorrect: false,
+            textInputAction: TextInputAction.next,
+            validator: (v) => v == null || v.trim().isEmpty
+                ? 'Developer username is required'
+                : null,
+          ),
+          const Gap(12),
+          TextFormField(
+            controller: _devPinController,
+            decoration: InputDecoration(
+              labelText: 'Developer PIN *',
+              helperText: 'Exactly 6 numeric digits (0–9)',
+              prefixIcon: const Icon(Icons.pin_outlined),
+              suffixIcon: IconButton(
+                icon: Icon(_obscureDevPin
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined),
+                onPressed: () =>
+                    setState(() => _obscureDevPin = !_obscureDevPin),
+              ),
+            ),
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(6),
+            ],
+            obscureText: _obscureDevPin,
+            textInputAction: TextInputAction.done,
+            onFieldSubmitted: (_) => _submitDeveloperAccessVerification(),
+            validator: (v) {
+              if (v == null || v.isEmpty) return 'Developer PIN is required';
+              if (!RegExp(r'^[0-9]{6}$').hasMatch(v)) {
+                return 'Developer PIN must be exactly 6 numeric digits.';
+              }
+              return null;
+            },
+          ),
+          const Gap(16),
+          FilledButton.icon(
+            onPressed:
+                _isSubmitting ? null : _submitDeveloperAccessVerification,
+            icon: _isSubmitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white),
+                  )
+                : const Icon(Icons.verified_user_outlined),
+            label: Text(_isSubmitting ? 'Verifying…' : 'Verify Access'),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF0E4A86),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+          const Gap(8),
+          Center(
+            child: TextButton.icon(
+              onPressed: () =>
+                  setState(() => _step = _AuthFlowStep.chooseLoginType),
+              icon: const Icon(Icons.arrow_back_rounded, size: 16),
+              label: const Text('Back to Login Type'),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   // ── 4A. Platform Super Admin Login (Two-Pane Layout) ─────────────────────
@@ -2123,33 +2344,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           ),
           const Gap(14),
           TextFormField(
-            controller: _loginHospitalIdController,
-            decoration: const InputDecoration(
-              labelText: '12-Digit Hospital ID (optional)',
-              prefixIcon: Icon(Icons.local_hospital_outlined),
-              hintText: 'Enter Hospital ID when applicable',
-              helperText:
-                  'Optional reference only; platform access remains hospital-independent.',
-            ),
-            keyboardType: TextInputType.number,
-            inputFormatters: [
-              FilteringTextInputFormatter.digitsOnly,
-              LengthLimitingTextInputFormatter(12),
-            ],
-            textInputAction: TextInputAction.next,
-            validator: (value) {
-              final id = value?.trim() ?? '';
-              if (id.isNotEmpty && !RegExp(r'^\d{12}$').hasMatch(id)) {
-                return 'Hospital ID must contain exactly 12 digits';
-              }
-              return null;
-            },
-          ),
-          const Gap(12),
-          TextFormField(
             controller: _usernameController,
             decoration: const InputDecoration(
-              labelText: 'Username or email',
+              labelText: 'Username',
               prefixIcon: Icon(Icons.person_outline_rounded),
             ),
             textInputAction: TextInputAction.next,
@@ -2200,21 +2397,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             ),
           ),
           const Gap(8),
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            children: [
-              TextButton(
-                onPressed: () =>
-                    setState(() => _step = _AuthFlowStep.chooseLoginType),
-                child: const Text('Change Login Type'),
-              ),
-              TextButton(
-                onPressed: _showHelpDialog,
-                child: const Text('Forgot Password?'),
-              ),
-            ],
+          Center(
+            child: TextButton(
+              onPressed: () =>
+                  setState(() => _step = _AuthFlowStep.chooseLoginType),
+              child: const Text('Change Login Type'),
+            ),
           ),
         ],
       ),

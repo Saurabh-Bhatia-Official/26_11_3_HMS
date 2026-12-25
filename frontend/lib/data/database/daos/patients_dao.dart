@@ -127,19 +127,37 @@ class PatientsDao extends DatabaseAccessor<AppDatabase>
     int limit = 20,
     int offset = 0,
     String? hospitalKey,
-  }) {
+  }) async {
     final key = _requireHospitalKey(hospitalKey);
-    final q = '%$query%';
-    return (select(patients)
-          ..where(
-            (t) =>
-                t.hospitalKey.equals(key) &
-                t.isDeleted.equals(false) &
-                (t.name.like(q) | t.uhid.like(q) | t.phone.like(q)),
-          )
-          ..orderBy([(t) => OrderingTerm.asc(t.name)])
-          ..limit(limit, offset: offset))
-        .get();
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      return getAllPatients(limit: limit, offset: offset, hospitalKey: key);
+    }
+    final pattern = '%${trimmed.toLowerCase()}%';
+    final rows = await customSelect(
+      'SELECT p.* FROM patients p '
+      'LEFT JOIN patient_sync_states s '
+      '  ON s.patient_uuid = p.uuid AND s.hospital_key = p.hospital_key '
+      'WHERE p.hospital_key = ? AND p.is_deleted = 0 AND ('
+      "  LOWER(COALESCE(p.name, '')) LIKE ? "
+      "  OR LOWER(COALESCE(p.uhid, '')) LIKE ? "
+      "  OR LOWER(COALESCE(s.canonical_uhid, '')) LIKE ? "
+      "  OR LOWER(COALESCE(p.phone, '')) LIKE ?"
+      ') '
+      'ORDER BY p.name ASC '
+      'LIMIT ? OFFSET ?',
+      variables: [
+        Variable<String>(key),
+        Variable<String>(pattern),
+        Variable<String>(pattern),
+        Variable<String>(pattern),
+        Variable<String>(pattern),
+        Variable<int>(limit),
+        Variable<int>(offset),
+      ],
+      readsFrom: {patients},
+    ).get();
+    return rows.map((row) => patients.map(row.data)).toList();
   }
 
   Future<List<PatientRow>> getAllPatients({

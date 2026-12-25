@@ -143,14 +143,18 @@ void main() {
     // 1. Validation rejects short / empty passwords.
     await tester.tap(find.text('Provision Online'));
     await tester.pumpAndSettle();
-    expect(find.text('Password must be 12–72 characters'), findsWidgets);
+    expect(
+      find.text(
+          'Password must be at least 6 characters and max 72 UTF-8 bytes'),
+      findsWidgets,
+    );
 
-    // Fill valid 12+ char passwords.
+    // Fill valid 6+ char passwords.
     const adminPass = 'SuperAdminPass123!';
     const rolePass = 'RolePass123456!';
     await tester.enterText(
       find.widgetWithText(
-          TextFormField, 'Hospital Super Admin Password (12+ chars) *'),
+          TextFormField, 'Hospital Super Admin Password (6+ chars) *'),
       adminPass,
     );
     await tester.enterText(

@@ -18,10 +18,16 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-      'HospitalsScreen builds cleanly and Add/Edit hospital dialog handles Multispeciality Hospital without Dropdown assertion',
+      'HospitalsScreen builds cleanly, hides legacy local registration bypass, and Edit dialog handles Multispeciality Hospital',
       (tester) async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     await db.open();
+    await db.hmsDao.insertHospital(const HospitalModel(
+      uuid: 'local-edit-test',
+      name: 'CareSync Edit Hospital',
+      code: 'CS-EDIT',
+      type: 'Multispeciality Hospital',
+    ));
 
     await tester.binding.setSurfaceSize(const Size(1200, 900));
 
@@ -47,18 +53,18 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Verify HospitalsScreen renders
+    // Verify HospitalsScreen renders and legacy approval-bypass button is hidden
     expect(tester.takeException(), isNull);
     expect(find.text('Hospitals & Multi-Branch Network'), findsOneWidget);
+    expect(find.text('Register New Hospital'), findsNothing);
 
-    // Tap Register New Hospital button
-    final addButton = find.text('Register New Hospital');
-    expect(addButton, findsOneWidget);
-    await tester.tap(addButton);
+    // Tap Edit Hospital Details icon button
+    final editButton = find.byTooltip('Edit Hospital Details').first;
+    await tester.tap(editButton);
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    expect(find.text('Register New Hospital / Branch'), findsOneWidget);
+    expect(find.text('Edit Hospital Entity'), findsOneWidget);
     expect(find.text('Multispeciality Hospital'), findsWidgets);
 
     // Close dialog
@@ -67,6 +73,106 @@ void main() {
     expect(tester.takeException(), isNull);
 
     await db.close();
+  });
+
+  testWidgets(
+      'Platform Super Admin rejection dialog requires reason and sends it to backend',
+      (tester) async {
+    FlutterSecureStorage.setMockInitialValues({
+      'caresync_access_token': 'platform-access-token',
+    });
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    await db.open();
+    addTearDown(db.close);
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+
+    String? capturedReason;
+    bool rejected = false;
+    final api = BackendApiClient(
+      baseUrl: 'http://127.0.0.1:12223',
+      client: MockClient((req) async {
+        if (req.url.path == '/api/v1/platform/hospital-registrations') {
+          if (rejected) return http.Response('[]', 200);
+          return http.Response(
+            jsonEncode([
+              {
+                'registrationId': 'reg-123',
+                'name': 'Pending Test Hospital',
+                'code': 'PTH',
+                'type': 'General Hospital',
+                'firstAdminUsername': 'pth_admin',
+              }
+            ]),
+            200,
+          );
+        }
+        if (req.url.path ==
+            '/api/v1/platform/hospital-registrations/reg-123/reject') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          capturedReason = body['reason']?.toString();
+          rejected = true;
+          return http.Response('', 204);
+        }
+        return http.Response('[]', 200);
+      }),
+    );
+
+    const platformUser = SessionUser(
+      id: 1,
+      uuid: 'platform-1',
+      username: 'platform_super_admin',
+      fullName: 'Platform Super Admin',
+      role: 'Super Admin',
+      email: 'platform@caresync.test',
+      backendRole: 'SUPER_ADMIN',
+      isRemote: true,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          backendApiClientProvider.overrideWithValue(api),
+          currentUserProvider.overrideWithValue(platformUser),
+        ],
+        child: const MaterialApp(home: HospitalsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pending Test Hospital (PTH)'), findsOneWidget);
+    await tester.tap(find.text('Reject'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Confirm Rejection'), findsOneWidget);
+    // Confirm Reject button is disabled when reason is empty
+    final confirmBtnFinder =
+        find.widgetWithText(FilledButton, 'Confirm Reject');
+    expect(
+      tester.widget<FilledButton>(confirmBtnFinder).onPressed,
+      isNull,
+    );
+
+    // Entering a reason enables Confirm Reject
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Rejection Reason *'),
+      'Missing accreditation document',
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<FilledButton>(confirmBtnFinder).onPressed,
+      isNotNull,
+    );
+
+    await tester.tap(confirmBtnFinder);
+    await tester.pumpAndSettle();
+
+    expect(capturedReason, equals('Missing accreditation document'));
+    expect(find.text('Pending Test Hospital (PTH)'), findsNothing);
+    expect(
+      find.text('Rejected registration for Pending Test Hospital.'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('remote hospital admin sees the backend hospital, not local rows',

@@ -139,11 +139,14 @@ public class HospitalController {
         return hospitals.approve(registrationId, principal);
     }
 
+    public record RejectRegistrationRequest(String reason) {}
+
     @PostMapping("/platform/hospital-registrations/{registrationId}/reject")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void reject(@PathVariable UUID registrationId,
+            @RequestBody(required = false) RejectRegistrationRequest request,
             @AuthenticationPrincipal BearerTokenFilter.AuthPrincipal principal) {
-        hospitals.reject(registrationId, principal);
+        hospitals.reject(registrationId, request == null ? null : request.reason(), principal);
     }
 
     @GetMapping("/platform/hospitals")

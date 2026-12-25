@@ -59,6 +59,14 @@ public class HospitalRegistration {
     @Column(name = "setup_token_hash", length = 64)
     private String setupTokenHash;
 
+    /** BCrypt-hashed starter role accounts awaiting Platform Super Admin approval; cleared after review. */
+    @Column(name = "pending_role_accounts_json", length = 4000)
+    private String pendingRoleAccountsJson;
+
+    /** Mandatory reason recorded when Platform Super Admin rejects the registration. */
+    @Column(name = "rejection_reason", length = 500)
+    private String rejectionReason;
+
     protected HospitalRegistration() {}
 
     public HospitalRegistration(UUID id, Hospital hospital, String adminUsername, String adminFullName,
@@ -83,6 +91,12 @@ public class HospitalRegistration {
     public Instant getReviewedAt() { return reviewedAt; }
     public Long getReviewedByAccountId() { return reviewedByAccountId; }
     public String getSetupTokenHash() { return setupTokenHash; }
+    public String getPendingRoleAccountsJson() { return pendingRoleAccountsJson; }
+    public String getRejectionReason() { return rejectionReason; }
+
+    public void setPendingRoleAccountsJson(String pendingRoleAccountsJson) {
+        this.pendingRoleAccountsJson = pendingRoleAccountsJson;
+    }
 
     /** Creates a Step 1 registration awaiting initial Super Admin provisioning via one-time setup token. */
     public static HospitalRegistration awaitingInitialSuperAdmin(UUID id, Hospital hospital,
@@ -98,6 +112,21 @@ public class HospitalRegistration {
         registration.status = HospitalStatus.PENDING;
         registration.submittedAt = submittedAt;
         return registration;
+    }
+
+    /** Records Step 2 two-step credentials while keeping the registration PENDING Platform Super Admin approval. */
+    public void recordPendingInitialSuperAdminSetup(String adminUsername, String adminFullName,
+                                                      String adminPasswordHash, String pendingRoleAccountsJson) {
+        if (status != HospitalStatus.PENDING || setupTokenHash == null) {
+            throw new IllegalStateException("Hospital registration is not awaiting initial Super Admin setup");
+        }
+        this.adminUsername = adminUsername;
+        this.adminUsernameReservation = adminUsername;
+        this.adminFullName = adminFullName;
+        this.adminPasswordHash = adminPasswordHash;
+        this.pendingRoleAccountsJson = pendingRoleAccountsJson;
+        this.setupTokenHash = null;
+        this.status = HospitalStatus.PENDING;
     }
 
     /** Completes Step 2 two-step provisioning once the sole initial Hospital Super Admin is created. */
@@ -121,6 +150,7 @@ public class HospitalRegistration {
         reviewedByAccountId = reviewerAccountId;
         reviewedAt = now;
         adminPasswordHash = null;
+        pendingRoleAccountsJson = null;
         adminUsernameReservation = null;
     }
 
@@ -131,15 +161,22 @@ public class HospitalRegistration {
         reviewedByAccountId = null;
         reviewedAt = now;
         adminPasswordHash = null;
+        pendingRoleAccountsJson = null;
         adminUsernameReservation = null;
     }
 
     public void reject(long reviewerAccountId, Instant now) {
+        reject(reviewerAccountId, null, now);
+    }
+
+    public void reject(long reviewerAccountId, String reason, Instant now) {
         if (status != HospitalStatus.PENDING) throw new IllegalStateException("Only pending registrations can be rejected");
         status = HospitalStatus.REJECTED;
         reviewedByAccountId = reviewerAccountId;
         reviewedAt = now;
+        rejectionReason = (reason == null || reason.isBlank()) ? null : reason.trim();
         adminPasswordHash = null;
+        pendingRoleAccountsJson = null;
         adminUsernameReservation = null;
     }
 
@@ -150,6 +187,7 @@ public class HospitalRegistration {
         reviewedByAccountId = null;
         reviewedAt = now;
         adminPasswordHash = null;
+        pendingRoleAccountsJson = null;
         adminUsernameReservation = null;
         setupTokenHash = null;
         if (hospital.getStatus() == HospitalStatus.PENDING) {

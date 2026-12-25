@@ -1,9 +1,16 @@
 
 package com.caresync.backend.security;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import jakarta.validation.ConstraintViolationException;
@@ -22,6 +29,7 @@ import com.caresync.backend.common.BusinessException;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
+    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<AuthDtos.ErrorResponse> validation(
@@ -104,9 +112,24 @@ public ResponseEntity<AuthDtos.ErrorResponse> roomAlreadyExists(
                 .body(new AuthDtos.ErrorResponse(exception.getMessage()));
     }
 
+    @ExceptionHandler({
+            DataAccessResourceFailureException.class,
+            CannotCreateTransactionException.class,
+            TransientDataAccessResourceException.class,
+            QueryTimeoutException.class,
+            TransactionSystemException.class
+    })
+    public ResponseEntity<AuthDtos.ErrorResponse> databaseUnavailable(Exception exception) {
+        log.warn("Database connection/transaction interruption: {}", exception.getMessage());
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(new AuthDtos.ErrorResponse(
+                        "Database service is temporarily unavailable. Please try again."));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<AuthDtos.ErrorResponse> unexpected(
             Exception exception) {
+        log.error("Unhandled API exception", exception);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(new AuthDtos.ErrorResponse(
                         "Request could not be completed"));

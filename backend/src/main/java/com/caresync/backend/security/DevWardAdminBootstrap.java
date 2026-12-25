@@ -56,9 +56,9 @@ public class DevWardAdminBootstrap implements CommandLineRunner {
     @Transactional
     public void run(String... args) {
 
-        if (username.isBlank() || password.length() < 12) {
+        if (username.isBlank() || password.length() < 6) {
             throw new IllegalStateException(
-                    "Development Ward ADMIN requires a username and password of at least 12 characters"
+                    "Development Ward ADMIN requires a username and password of at least 6 characters"
             );
         }
 

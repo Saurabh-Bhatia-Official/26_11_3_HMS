@@ -128,7 +128,8 @@ public class SecurityConfiguration {
                                 "/api/v1/hospital-registrations",
                                 "/api/v1/hospital-registrations/complete",
                                 "/api/v1/hospital-registrations/hospital",
-                                "/api/v1/hospital-registrations/*/super-admin"
+                                "/api/v1/hospital-registrations/*/super-admin",
+                                "/api/v1/platform-access/verify"
                         ).permitAll()
 
                         .requestMatchers(

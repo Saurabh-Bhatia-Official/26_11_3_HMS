@@ -282,7 +282,10 @@ void main() {
     await tester.pumpAndSettle();
 
     // Step 3: Verify backend-generated Hospital ID.
-    expect(find.text('Hospital Account Created Successfully!'), findsOneWidget);
+    expect(
+      find.text('Hospital Registration Submitted Successfully!'),
+      findsOneWidget,
+    );
     expect(find.text('100000000088'), findsOneWidget);
 
     // Verify clipboard functionality.

@@ -123,8 +123,8 @@ class _CompleteOnlineProvisioningDialogState
 
   String? _validatePassword(String? value) {
     final raw = value ?? '';
-    if (raw.length < 12 || raw.length > 72) {
-      return 'Password must be 12–72 characters';
+    if (raw.length < 6 || utf8.encode(raw).length > 72) {
+      return 'Password must be at least 6 characters and max 72 UTF-8 bytes';
     }
     return null;
   }
@@ -413,7 +413,7 @@ class _CompleteOnlineProvisioningDialogState
                   enabled: !_submitting,
                   obscureText: _obscureAdmin,
                   decoration: InputDecoration(
-                    labelText: 'Hospital Super Admin Password (12+ chars) *',
+                    labelText: 'Hospital Super Admin Password (6+ chars) *',
                     suffixIcon: IconButton(
                       icon: Icon(_obscureAdmin
                           ? Icons.visibility_outlined

@@ -18,7 +18,22 @@ public interface HospitalRepository extends JpaRepository<Hospital, UUID> {
     List<Hospital> findAllByStatusOrderByNameAsc(HospitalStatus status);
     Page<Hospital> findAllByStatusOrderByNameAscIdAsc(HospitalStatus status, Pageable pageable);
     Page<Hospital> findAllByOrderByNameAscIdAsc(Pageable pageable);
+    long countByStatus(HospitalStatus status);
+    List<Hospital> findTop10ByOrderByCreatedAtDesc();
+
+    @Query("select h from Hospital h "
+            + "where (:status is null or h.status = :status) "
+            + "and (:query is null "
+            + "     or lower(h.name) like :query "
+            + "     or lower(coalesce(h.email, '')) like :query "
+            + "     or cast(h.hospitalId as string) like :query "
+            + "     or lower(h.code) like :query) "
+            + "order by h.name asc, h.id asc")
+    Page<Hospital> searchForPlatform(@Param("status") HospitalStatus status,
+                                     @Param("query") String query,
+                                     Pageable pageable);
     Optional<Hospital> findByHospitalIdAndStatus(Long hospitalId, HospitalStatus status);
+    Optional<Hospital> findByHospitalId(Long hospitalId);
     boolean existsByHospitalId(Long hospitalId);
     boolean existsByOrganizationIdAndCodeIgnoreCase(UUID organizationId, String code);
 

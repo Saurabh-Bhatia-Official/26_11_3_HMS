@@ -35,6 +35,88 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
   final _searchController = TextEditingController();
   String _searchQuery = '';
   final Set<int> _provisioningHospitalIds = <int>{};
+  final Set<String> _processingRegistrationIds = <String>{};
+
+  Future<void> _confirmAndRejectRegistration(
+    Map<String, dynamic> reg,
+  ) async {
+    final id = reg['registrationId']?.toString();
+    if (id == null || id.isEmpty || _processingRegistrationIds.contains(id)) {
+      return;
+    }
+    final hospitalName = reg['name']?.toString() ?? 'Hospital';
+    final confirmedReason = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _RejectRegistrationDialog(hospitalName: hospitalName),
+    );
+    if (confirmedReason == null || confirmedReason.isEmpty || !mounted) return;
+
+    setState(() => _processingRegistrationIds.add(id));
+    try {
+      await ref.read(backendApiClientProvider).rejectHospitalRegistration(
+            id,
+            reason: confirmedReason,
+          );
+      ref.invalidate(pendingOnlineRegistrationsProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Rejected registration for $hospitalName.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to reject registration: $e'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _processingRegistrationIds.remove(id));
+      }
+    }
+  }
+
+  Future<void> _approveRegistration(
+    Map<String, dynamic> reg,
+  ) async {
+    final id = reg['registrationId']?.toString();
+    if (id == null || id.isEmpty || _processingRegistrationIds.contains(id)) {
+      return;
+    }
+    setState(() => _processingRegistrationIds.add(id));
+    try {
+      final approved = await ref
+          .read(backendApiClientProvider)
+          .approveHospitalRegistration(id);
+      ref.invalidate(pendingOnlineRegistrationsProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Approved hospital ID ${approved['hospitalId']}'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to approve registration: $e'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _processingRegistrationIds.remove(id));
+      }
+    }
+  }
 
   Future<void> _openOnlineProvisioningDialog(HospitalModel hospital) async {
     if (_provisioningHospitalIds.contains(hospital.id)) return;
@@ -262,44 +344,16 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
                   );
                 }
               } else {
-                final code = codeCtrl.text.trim().toUpperCase();
-                final name = nameCtrl.text.trim();
-                final newHospital = HospitalModel(
-                  uuid: 'hosp-${DateTime.now().millisecondsSinceEpoch}',
-                  name: name,
-                  code: code,
-                  type: typeCtrl.text.trim(),
-                  address: addressCtrl.text.trim(),
-                  phone: phoneCtrl.text.trim(),
-                  email: emailCtrl.text.trim(),
-                  taxId: taxIdCtrl.text.trim(),
-                  status: 'Active',
-                );
-                await db.hmsDao.createHospitalWithDefaultStaff(
-                  hospital: newHospital,
-                  superAdminUsername: '${code.toLowerCase()}_superadmin',
-                  superAdminFullName: '$name Super Administrator',
-                  superAdminEmail: emailCtrl.text.trim().isNotEmpty
-                      ? emailCtrl.text.trim()
-                      : 'superadmin@${code.toLowerCase()}.health',
-                  superAdminPassword: 'SuperAdmin@1234',
-                  adminUsername: '${code.toLowerCase()}_admin',
-                  adminPassword: 'Admin@1234',
-                  doctorUsername: '${code.toLowerCase()}_doctor',
-                  doctorPassword: 'Doctor@1234',
-                  nurseUsername: '${code.toLowerCase()}_nurse',
-                  nursePassword: 'Nurse@1234',
-                  staffUsername: '${code.toLowerCase()}_staff',
-                  staffPassword: 'Staff@1234',
-                );
-                ref.invalidate(allHospitalsProvider);
+                // Legacy local registration with hardcoded default passwords and
+                // status 'Active' is disabled so it cannot bypass the mandatory
+                // Platform Super Admin approval workflow.
                 if (mounted) {
                   Navigator.pop(ctx);
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
+                    const SnackBar(
                       content: Text(
-                          'Registered hospital $name with Super Admin, Admin, Doctor, Nurse & Staff accounts!'),
-                      backgroundColor: Colors.teal.shade800,
+                        'New hospital registrations must use the official registration workflow and await Platform Super Admin approval.',
+                      ),
                     ),
                   );
                 }
@@ -385,17 +439,6 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
       backgroundColor: colorScheme.surfaceContainerLowest,
       appBar: AppBar(
         title: const Text('Hospitals & Multi-Branch Network'),
-        actions: [
-          if (!isRemoteHospitalAccount &&
-              checker.can(Modules.hospitals, AppActions.create)) ...[
-            FilledButton.icon(
-              onPressed: () => _showAddEditHospitalDialog(),
-              icon: const Icon(Icons.add_business_rounded, size: 18),
-              label: const Text('Register New Hospital'),
-            ),
-            const Gap(16),
-          ],
-        ],
       ),
       body: hospitalsAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),
@@ -540,39 +583,24 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     OutlinedButton(
-                                      onPressed: () async {
-                                        final id =
-                                            reg['registrationId']?.toString();
-                                        if (id == null) return;
-                                        await ref
-                                            .read(backendApiClientProvider)
-                                            .rejectHospitalRegistration(id);
-                                        ref.invalidate(
-                                            pendingOnlineRegistrationsProvider);
-                                      },
+                                      onPressed: _processingRegistrationIds
+                                              .contains(reg['registrationId']
+                                                  ?.toString())
+                                          ? null
+                                          : () => _confirmAndRejectRegistration(
+                                                reg,
+                                              ),
                                       child: const Text('Reject'),
                                     ),
                                     const Gap(8),
                                     FilledButton(
-                                      onPressed: () async {
-                                        final id =
-                                            reg['registrationId']?.toString();
-                                        if (id == null) return;
-                                        final approved = await ref
-                                            .read(backendApiClientProvider)
-                                            .approveHospitalRegistration(id);
-                                        ref.invalidate(
-                                            pendingOnlineRegistrationsProvider);
-                                        if (context.mounted) {
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                  'Approved hospital ID ${approved['hospitalId']}'),
-                                            ),
-                                          );
-                                        }
-                                      },
+                                      onPressed: _processingRegistrationIds
+                                              .contains(reg['registrationId']
+                                                  ?.toString())
+                                          ? null
+                                          : () => _approveRegistration(
+                                                reg,
+                                              ),
                                       child: const Text('Approve'),
                                     ),
                                   ],
@@ -975,6 +1003,79 @@ class _HospitalsScreenState extends ConsumerState<HospitalsScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _RejectRegistrationDialog extends StatefulWidget {
+  const _RejectRegistrationDialog({required this.hospitalName});
+
+  final String hospitalName;
+
+  @override
+  State<_RejectRegistrationDialog> createState() =>
+      _RejectRegistrationDialogState();
+}
+
+class _RejectRegistrationDialogState extends State<_RejectRegistrationDialog> {
+  final _reasonCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasReason = _reasonCtrl.text.trim().isNotEmpty;
+    return AlertDialog(
+      title: const Row(
+        children: [
+          Icon(Icons.cancel_outlined, color: Colors.red),
+          Gap(8),
+          Text('Confirm Rejection'),
+        ],
+      ),
+      content: SizedBox(
+        width: 440,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Reject registration for "${widget.hospitalName}"? A mandatory reason is required.',
+            ),
+            const Gap(12),
+            TextField(
+              controller: _reasonCtrl,
+              maxLines: 3,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Rejection Reason *',
+                hintText: 'Enter the reason for rejecting this request',
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+          onPressed: hasReason
+              ? () => Navigator.pop(context, _reasonCtrl.text.trim())
+              : null,
+          child: const Text('Confirm Reject'),
+        ),
+      ],
     );
   }
 }

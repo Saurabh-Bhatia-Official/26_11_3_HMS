@@ -208,6 +208,7 @@ class TenantCacheCoordinator {
   final Ref _ref;
   ProviderSubscription<TenantHospitalContext?>? _subscription;
   String? _lastHospitalKey;
+  bool _disposed = false;
 
   /// Partitioned cache of verified hospital display names keyed by `hospitalKey`.
   final TenantCache<String, String> brandingCache =
@@ -218,14 +219,17 @@ class TenantCacheCoordinator {
 
   void _bindDatabaseResolver() {
     final db = _ref.read(appDatabaseProvider);
-    db.activeHospitalKeyResolver = () => _ref.read(activeHospitalKeyProvider);
+    // Return the cached reactive hospital key rather than reading
+    // activeHospitalKeyProvider inside Riverpod build/notification cycles,
+    // which previously caused CircularDependencyError.
+    db.activeHospitalKeyResolver = () => _lastHospitalKey;
   }
 
   void _initialSync() {
     final initial = _ref.read(activeTenantContextProvider);
     _lastHospitalKey = initial?.hospitalKey;
     if (initial != null) {
-      _persistBrandingIfPresent(initial);
+      Future.microtask(() => _persistBrandingIfPresent(initial));
     }
   }
 
@@ -233,23 +237,34 @@ class TenantCacheCoordinator {
     TenantHospitalContext? previous,
     TenantHospitalContext? next,
   ) {
+    if (_disposed) return;
     _bindDatabaseResolver();
     final prevKey = previous?.hospitalKey ?? _lastHospitalKey;
     final nextKey = next?.hospitalKey;
+    final changed = prevKey != nextKey;
 
-    if (prevKey != nextKey) {
+    if (changed) {
       _lastHospitalKey = nextKey;
-      // Reset UI filter/pagination state so another hospital's query or page
-      // offset does not bleed into the newly selected hospital.
-      _ref.read(patientSearchQueryProvider.notifier).state = '';
-      _ref.read(patientListPageProvider.notifier).state = 0;
-      _ref.invalidate(hospitalNameProvider);
-      _ref.invalidate(hospitalInfoProvider);
     }
 
-    if (next != null) {
-      _persistBrandingIfPresent(next);
-    }
+    // Defer provider mutations/reads outside the synchronous notification cycle
+    // to prevent Riverpod CircularDependencyError.
+    Future.microtask(() async {
+      if (_disposed) return;
+      if (changed) {
+        try {
+          _ref.read(patientSearchQueryProvider.notifier).state = '';
+          _ref.read(patientListPageProvider.notifier).state = 0;
+          _ref.invalidate(hospitalNameProvider);
+          _ref.invalidate(hospitalInfoProvider);
+        } catch (_) {
+          // Ignore teardown/disposed container errors during navigation/logout.
+        }
+      }
+      if (next != null) {
+        await _persistBrandingIfPresent(next);
+      }
+    });
   }
 
   /// Persists [TenantHospitalContext.hospitalName] under [context.hospitalKey]
@@ -260,6 +275,7 @@ class TenantCacheCoordinator {
       _persistBrandingIfPresent(context);
 
   Future<void> _persistBrandingIfPresent(TenantHospitalContext context) async {
+    if (_disposed) return;
     final rawName = context.hospitalName?.trim();
     if (rawName == null || rawName.isEmpty) return;
 
@@ -267,7 +283,7 @@ class TenantCacheCoordinator {
     if (!TenantScope.isScopedHospitalKey(hospitalKey)) return;
 
     final guard = TenantRequestGuard(hospitalKey);
-    if (!guard.isStillActive(_ref.read(activeHospitalKeyProvider))) return;
+    if (!guard.isStillActive(_lastHospitalKey)) return;
 
     brandingCache.put(
       hospitalKey: hospitalKey,
@@ -275,20 +291,26 @@ class TenantCacheCoordinator {
       value: rawName,
     );
 
-    final db = _ref.read(appDatabaseProvider);
-    await db.settingsDao.upsertHospitalSetting(
-      'hospital_name',
-      rawName,
-      hospitalKey: hospitalKey,
-    );
+    try {
+      final db = _ref.read(appDatabaseProvider);
+      await db.settingsDao.upsertHospitalSetting(
+        'hospital_name',
+        rawName,
+        hospitalKey: hospitalKey,
+      );
 
-    if (guard.isStillActive(_ref.read(activeHospitalKeyProvider))) {
-      _ref.invalidate(hospitalNameProvider);
-      _ref.invalidate(hospitalInfoProvider);
+      if (_disposed) return;
+      if (guard.isStillActive(_lastHospitalKey)) {
+        _ref.invalidate(hospitalNameProvider);
+        _ref.invalidate(hospitalInfoProvider);
+      }
+    } catch (_) {
+      // Never leak unhandled async exceptions from background branding sync.
     }
   }
 
   void dispose() {
+    _disposed = true;
     _subscription?.close();
     _subscription = null;
   }

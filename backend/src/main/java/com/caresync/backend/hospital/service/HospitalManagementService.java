@@ -154,6 +154,8 @@ public class HospitalManagementService {
         ensureHospitalNotDuplicate(organization.getId(), request.name(), request.email(), request.phone());
         Hospital hospital = new Hospital(UUID.randomUUID(), organization.getId(), request.name().trim(), branchCode,
                 request.type().trim(), request.address(), request.phone(), request.email(), request.taxId(), now);
+        long hospitalId = nextUniqueHospitalId();
+        hospital.assignPendingHospitalId(hospitalId);
         saveHospitalOrThrowDuplicateCode(hospital, organization.getId(), branchCode);
 
         HospitalRegistration registration = new HospitalRegistration(UUID.randomUUID(), hospital, username,
@@ -164,24 +166,9 @@ public class HospitalManagementService {
             throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
         }
 
-        // Temporary development workflow: provision the hospital administrator immediately.
-        // The hospital, account, membership and registration transition share this transaction.
-        long hospitalId = nextUniqueHospitalId();
-        hospital.approve(hospitalId);
-        hospitals.saveAndFlush(hospital);
-        AuthAccount hospitalAdmin;
-        try {
-            hospitalAdmin = accounts.saveAndFlush(new AuthAccount(username,
-                    registration.getAdminPasswordHash(), registration.getAdminFullName(),
-                    "HOSPITAL_SUPER_ADMIN", hospitalId));
-        } catch (org.springframework.dao.DataIntegrityViolationException duplicateAccountUsername) {
-            throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
-        }
-        memberships.provisionHospitalSuperAdmin(hospitalAdmin, hospital, hospitalAdmin.getId());
-        Instant provisionedAt = Instant.now();
-        registration.completeSelfRegistration(provisionedAt);
-        registrations.save(registration);
-        auditEvents.save(new SecurityAuditEvent("HOSPITAL_SELF_REGISTERED", hospitalAdmin.getId(), provisionedAt));
+        // Mandatory Platform Super Admin approval workflow: keep hospital and registration PENDING.
+        // Do NOT create AuthAccount, memberships, or operational access until explicitly approved.
+        auditEvents.save(new SecurityAuditEvent("HOSPITAL_REGISTRATION_SUBMITTED", null, now));
         return new HospitalRegistrationSubmitted(registration.getId(), registration.getStatus().name(),
                 now, Long.toString(hospitalId), hospital.getName(), username,
                 organization.getId(), organization.getOrganizationName());
@@ -310,54 +297,25 @@ public class HospitalManagementService {
                 request.taxId(), now);
         hospital.configureTimeZone(selectedTimeZone);
         long hospitalId = nextUniqueHospitalId();
-        hospital.approve(hospitalId);
+        hospital.assignPendingHospitalId(hospitalId);
         saveHospitalOrThrowDuplicateCode(hospital, organization.getId(), branchCode);
 
         HospitalRegistration registration = new HospitalRegistration(UUID.randomUUID(), hospital, adminUsername,
                 request.adminFullName().trim(), adminPasswordHash, now);
+        registration.setPendingRoleAccountsJson(serializePendingRoleAccounts(validatedRoleAccounts, rolePasswordHashes));
         try {
             registrations.saveAndFlush(registration);
         } catch (org.springframework.dao.DataIntegrityViolationException duplicatePendingUsername) {
             throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
         }
 
-        AuthAccount hospitalAdmin;
-        try {
-            hospitalAdmin = accounts.saveAndFlush(new AuthAccount(
-                    adminUsername,
-                    adminPasswordHash,
-                    request.adminFullName().trim(),
-                    "HOSPITAL_SUPER_ADMIN",
-                    hospitalId));
-        } catch (org.springframework.dao.DataIntegrityViolationException duplicateAccountUsername) {
-            throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
-        }
-
-        memberships.provisionHospitalSuperAdmin(hospitalAdmin, hospital, hospitalAdmin.getId());
-
-        for (SuperAdminSetupRequest.InitialRoleAccount roleAccount : validatedRoleAccounts) {
-            String roleUsername = roleAccount.username().trim().toLowerCase(Locale.ROOT);
-            try {
-                memberships.provisionAccountWithEncodedPassword(
-                        hospitalAdmin.getId(),
-                        roleUsername,
-                        rolePasswordHashes.get(roleAccount.role()),
-                        roleAccount.role().name().replace('_', ' '),
-                        roleAccount.role());
-            } catch (org.springframework.dao.DataIntegrityViolationException duplicateAccountUsername) {
-                throw new HospitalApiException(HttpStatus.CONFLICT,
-                        "The requested role-account username is unavailable: " + roleUsername);
-            }
-        }
-
-        Instant completedAt = Instant.now();
-        registration.completeSelfRegistration(completedAt);
-        registrations.save(registration);
-        auditEvents.save(new SecurityAuditEvent("HOSPITAL_SELF_REGISTERED", hospitalAdmin.getId(), completedAt));
+        // Mandatory Platform Super Admin approval workflow:
+        // Hospital & registration remain PENDING. Accounts & memberships are created only upon approval.
+        auditEvents.save(new SecurityAuditEvent("HOSPITAL_REGISTRATION_SUBMITTED", null, now));
         return new CompleteHospitalRegistrationResponse(
                 registration.getId(),
                 hospital.getStatus().name(),
-                completedAt,
+                now,
                 hospital.getId(),
                 Long.toString(hospitalId),
                 hospital.getName(),
@@ -390,7 +348,7 @@ public class HospitalManagementService {
                 request.type().trim(), request.address(), request.phone(), request.email(), request.taxId(), now);
         hospital.configureTimeZone(selectedTimeZone);
         long hospitalId = nextUniqueHospitalId();
-        hospital.approve(hospitalId);
+        hospital.assignPendingHospitalId(hospitalId);
         saveHospitalOrThrowDuplicateCode(hospital, organization.getId(), branchCode);
 
         byte[] tokenBytes = new byte[32];
@@ -421,7 +379,8 @@ public class HospitalManagementService {
             throw new HospitalApiException(HttpStatus.NOT_FOUND, "Hospital not found");
         }
         long hospitalId = Long.parseLong(hospitalIdParam);
-        Hospital hospital = hospitals.findByHospitalIdAndStatus(hospitalId, HospitalStatus.APPROVED)
+        Hospital hospital = hospitals.findByHospitalId(hospitalId)
+                .filter(h -> h.getStatus() == HospitalStatus.PENDING || h.getStatus().isOperational())
                 .orElseThrow(() -> new HospitalApiException(HttpStatus.NOT_FOUND, "Hospital not found"));
 
         HospitalRegistration registration = registrations.findByHospitalIdForUpdate(hospital.getId())
@@ -501,39 +460,18 @@ public class HospitalManagementService {
             rolePasswordHashes.put(entry.getKey(), entry.getValue().join());
         }
 
-        AuthAccount hospitalAdmin;
+        // Store BCrypt-hashed credentials while keeping the hospital and registration PENDING
+        // until a Platform Super Admin explicitly approves the request.
+        String pendingRolesJson = serializePendingRoleAccounts(validatedRoleAccounts, rolePasswordHashes);
+        registration.recordPendingInitialSuperAdminSetup(
+                username, request.adminFullName().trim(), adminPasswordHash, pendingRolesJson);
         try {
-            hospitalAdmin = accounts.saveAndFlush(new AuthAccount(
-                    username,
-                    adminPasswordHash,
-                    request.adminFullName().trim(),
-                    "HOSPITAL_SUPER_ADMIN",
-                    hospitalId));
-        } catch (org.springframework.dao.DataIntegrityViolationException duplicateAccountUsername) {
+            registrations.saveAndFlush(registration);
+        } catch (org.springframework.dao.DataIntegrityViolationException duplicatePendingUsername) {
             throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
         }
-
-        memberships.provisionHospitalSuperAdmin(hospitalAdmin, hospital, hospitalAdmin.getId());
-
-        // Provision the validated starter hospital roles in the same transaction using pre-computed hashes.
-        for (SuperAdminSetupRequest.InitialRoleAccount roleAccount : validatedRoleAccounts) {
-            String roleUsername = roleAccount.username().trim().toLowerCase(Locale.ROOT);
-            try {
-                memberships.provisionAccountWithEncodedPassword(
-                        hospitalAdmin.getId(),
-                        roleUsername,
-                        rolePasswordHashes.get(roleAccount.role()),
-                        roleAccount.role().name().replace('_', ' '),
-                        roleAccount.role());
-            } catch (org.springframework.dao.DataIntegrityViolationException duplicateAccountUsername) {
-                throw new HospitalApiException(HttpStatus.CONFLICT,
-                        "The requested role-account username is unavailable: " + roleUsername);
-            }
-        }
         Instant now = Instant.now();
-        registration.completeInitialSuperAdminSetup(username, request.adminFullName().trim(), now);
-        registrations.save(registration);
-        auditEvents.save(new SecurityAuditEvent("HOSPITAL_SUPER_ADMIN_CREATED", hospitalAdmin.getId(), now));
+        auditEvents.save(new SecurityAuditEvent("HOSPITAL_REGISTRATION_SUBMITTED", null, now));
         return new SuperAdminProvisionedResponse(
                 registration.getId(),
                 registration.getStatus().name(),
@@ -557,6 +495,9 @@ public class HospitalManagementService {
         requirePlatformAdministrator(actor);
         HospitalRegistration registration = registrations.findByIdForUpdate(registrationId)
                 .orElseThrow(() -> new HospitalApiException(HttpStatus.NOT_FOUND, "Registration not found"));
+        if (registration.getStatus() == HospitalStatus.APPROVED) {
+            throw new HospitalApiException(HttpStatus.CONFLICT, "Registration is already approved");
+        }
         if (registration.getStatus() != HospitalStatus.PENDING || registration.getAdminPasswordHash() == null) {
             throw new HospitalApiException(HttpStatus.CONFLICT, "Registration is no longer pending");
         }
@@ -571,34 +512,72 @@ public class HospitalManagementService {
         long hospitalId = (hospital.getHospitalId() != null && isTwelveDigitHospitalId(hospital.getHospitalId()))
                 ? hospital.getHospitalId()
                 : nextUniqueHospitalId();
-        if (hospital.getHospitalId() == null) {
-            hospital.approve(hospitalId);
-        } else if (hospital.getStatus() == HospitalStatus.PENDING) {
+        if (hospital.getStatus() == HospitalStatus.PENDING || hospital.getStatus() == HospitalStatus.UNDER_REVIEW
+                || hospital.getHospitalId() == null) {
             hospital.approve(hospitalId);
         }
         hospitals.saveAndFlush(hospital);
-        AuthAccount hospitalAdmin = accounts.saveAndFlush(new AuthAccount(registration.getAdminUsername(),
-                registration.getAdminPasswordHash(), registration.getAdminFullName(), "HOSPITAL_SUPER_ADMIN", hospitalId));
+        AuthAccount hospitalAdmin;
+        try {
+            hospitalAdmin = accounts.saveAndFlush(new AuthAccount(registration.getAdminUsername(),
+                    registration.getAdminPasswordHash(), registration.getAdminFullName(),
+                    "HOSPITAL_SUPER_ADMIN", hospitalId));
+        } catch (org.springframework.dao.DataIntegrityViolationException duplicateAccountUsername) {
+            throw new HospitalApiException(HttpStatus.CONFLICT, "The requested administrator username is unavailable");
+        }
         memberships.provisionHospitalSuperAdmin(hospitalAdmin, hospital, actor.userId());
-        registration.approve(actor.userId(), Instant.now());
+
+        // Provision any deferred starter role accounts stored as BCrypt hashes during registration.
+        List<PendingRoleAccount> deferredRoles = deserializePendingRoleAccounts(
+                registration.getPendingRoleAccountsJson());
+        for (PendingRoleAccount roleAccount : deferredRoles) {
+            if (accounts.existsByUsername(roleAccount.username())) {
+                throw new HospitalApiException(HttpStatus.CONFLICT,
+                        "The requested role-account username is unavailable: " + roleAccount.username());
+            }
+            try {
+                memberships.provisionAccountWithEncodedPassword(
+                        hospitalAdmin.getId(),
+                        roleAccount.username(),
+                        roleAccount.passwordHash(),
+                        roleAccount.role().name().replace('_', ' '),
+                        roleAccount.role());
+            } catch (org.springframework.dao.DataIntegrityViolationException duplicateAccountUsername) {
+                throw new HospitalApiException(HttpStatus.CONFLICT,
+                        "The requested role-account username is unavailable: " + roleAccount.username());
+            }
+        }
+
+        Instant now = Instant.now();
+        registration.approve(actor.userId(), now);
         registrations.save(registration);
-        auditEvents.save(new SecurityAuditEvent("HOSPITAL_APPROVED", actor.userId(), Instant.now()));
+        auditEvents.save(new SecurityAuditEvent("HOSPITAL_APPROVED", actor.userId(), now));
         return new HospitalApprovalResponse(hospital.getId(), Long.toString(hospitalId), hospital.getName(), hospital.getStatus().name());
     }
 
     @Transactional
     public void reject(UUID registrationId, BearerTokenFilter.AuthPrincipal actor) {
+        reject(registrationId, null, actor);
+    }
+
+    @Transactional
+    public void reject(UUID registrationId, String reason, BearerTokenFilter.AuthPrincipal actor) {
         requirePlatformAdministrator(actor);
+        String trimmedReason = reason == null ? null : reason.trim();
+        if (trimmedReason == null || trimmedReason.isEmpty()) {
+            throw new HospitalApiException(HttpStatus.BAD_REQUEST, "A rejection reason is required.");
+        }
         HospitalRegistration registration = registrations.findByIdForUpdate(registrationId)
                 .orElseThrow(() -> new HospitalApiException(HttpStatus.NOT_FOUND, "Registration not found"));
         if (registration.getStatus() != HospitalStatus.PENDING) {
             throw new HospitalApiException(HttpStatus.CONFLICT, "Registration is no longer pending");
         }
-        registration.getHospital().reject();
-        registration.reject(actor.userId(), Instant.now());
+        Instant now = Instant.now();
+        registration.getHospital().transitionPlatformStatus(HospitalStatus.REJECTED, trimmedReason, now);
+        registration.reject(actor.userId(), trimmedReason, now);
         hospitals.save(registration.getHospital());
         registrations.save(registration);
-        auditEvents.save(new SecurityAuditEvent("HOSPITAL_REJECTED", actor.userId(), Instant.now()));
+        auditEvents.save(new SecurityAuditEvent("HOSPITAL_REJECTED", actor.userId(), now));
     }
 
     @Transactional
@@ -616,7 +595,9 @@ public class HospitalManagementService {
 
     @Transactional(readOnly = true)
     public List<HospitalLoginOption> approvedHospitals() {
-        return hospitals.findAllByStatusOrderByNameAsc(HospitalStatus.APPROVED).stream()
+        return hospitals.findAll().stream()
+                .filter(hospital -> hospital.getStatus().isOperational() && hospital.getHospitalId() != null)
+                .sorted(java.util.Comparator.comparing(Hospital::getName, String.CASE_INSENSITIVE_ORDER))
                 .map(hospital -> new HospitalLoginOption(Long.toString(hospital.getHospitalId()),
                         hospital.getName(), hospital.getType())).toList();
     }
@@ -660,7 +641,8 @@ public class HospitalManagementService {
         if (!isTwelveDigitHospitalId(hospitalId)) {
             throw new HospitalApiException(HttpStatus.NOT_FOUND, "Hospital not found");
         }
-        Hospital hospital = hospitals.findByHospitalIdAndStatus(hospitalId, HospitalStatus.APPROVED)
+        Hospital hospital = hospitals.findByHospitalId(hospitalId)
+                .filter(h -> h.getStatus().isOperational())
                 .orElseThrow(() -> new HospitalApiException(HttpStatus.NOT_FOUND, "Hospital not found"));
         return new HospitalLoginOption(Long.toString(hospitalId), hospital.getName(), hospital.getType());
     }
@@ -734,7 +716,7 @@ public class HospitalManagementService {
         java.util.Optional<Hospital> result = lockForUpdate
                 ? hospitals.findByIdForUpdate(tenant.hospitalUuid())
                 : hospitals.findById(tenant.hospitalUuid());
-        Hospital hospital = result.filter(value -> value.getStatus() == HospitalStatus.APPROVED
+        Hospital hospital = result.filter(value -> value.getStatus().isOperational()
                         && value.getHospitalId() != null && value.getHospitalId() == tenant.hospitalId())
                 .orElseThrow(() -> new HospitalApiException(HttpStatus.FORBIDDEN, "Hospital access is unavailable"));
         return hospital;
@@ -893,11 +875,69 @@ public class HospitalManagementService {
         return id >= 100_000_000_000L && id <= 999_999_999_999L;
     }
 
+    private record PendingRoleAccount(MembershipRole role, String username, String passwordHash) {}
+
+    /**
+     * Serializes BCrypt-hashed starter role accounts without adding external dependencies.
+     * Format: one line per entry -> ROLE|username|passwordHash
+     */
+    private static String serializePendingRoleAccounts(
+            List<SuperAdminSetupRequest.InitialRoleAccount> accountsList,
+            java.util.Map<MembershipRole, String> passwordHashes) {
+        if (accountsList == null || accountsList.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        for (SuperAdminSetupRequest.InitialRoleAccount acc : accountsList) {
+            if (sb.length() > 0) sb.append('\n');
+            String username = acc.username().trim().toLowerCase(Locale.ROOT);
+            String hash = passwordHashes.get(acc.role());
+            sb.append(acc.role().name()).append('|').append(username).append('|').append(hash);
+        }
+        return sb.toString();
+    }
+
+    private static List<PendingRoleAccount> deserializePendingRoleAccounts(String raw) {
+        if (raw == null || raw.isBlank()) return List.of();
+        List<PendingRoleAccount> result = new java.util.ArrayList<>();
+        for (String line : raw.split("\n")) {
+            if (line.isBlank()) continue;
+            String[] parts = line.split("\\|", 3);
+            if (parts.length != 3) {
+                throw new IllegalStateException("Corrupted pending role accounts payload");
+            }
+            result.add(new PendingRoleAccount(
+                    MembershipRole.valueOf(parts[0].trim()),
+                    parts[1].trim().toLowerCase(Locale.ROOT),
+                    parts[2]));
+        }
+        return result;
+    }
+
     private HospitalRegistrationReviewResponse toReviewResponse(HospitalRegistration registration) {
         Hospital hospital = registration.getHospital();
-        return new HospitalRegistrationReviewResponse(registration.getId(), registration.getStatus().name(), hospital.getName(),
-                hospital.getCode(), hospital.getType(), hospital.getAddress(), hospital.getPhone(), hospital.getEmail(),
-                hospital.getTaxId(), registration.getAdminUsername(), registration.getAdminFullName(), registration.getSubmittedAt());
+        String orgName = organizations.findById(hospital.getOrganizationId())
+                .map(HospitalOrganization::getOrganizationName)
+                .orElse(null);
+        return new HospitalRegistrationReviewResponse(
+                registration.getId(),
+                registration.getStatus().name(),
+                hospital.getHospitalId() == null ? null : Long.toString(hospital.getHospitalId()),
+                hospital.getName(),
+                hospital.getCode(),
+                hospital.getType(),
+                hospital.getOrganizationId(),
+                orgName,
+                hospital.getAddress(),
+                hospital.getCity(),
+                hospital.getState(),
+                hospital.getPhone(),
+                hospital.getEmail(),
+                hospital.getTaxId(),
+                registration.getAdminUsername(),
+                registration.getAdminFullName(),
+                registration.getRejectionReason(),
+                registration.getSubmittedAt(),
+                registration.getReviewedAt(),
+                registration.getReviewedByAccountId());
     }
 
     private static void requirePlatformAdministrator(BearerTokenFilter.AuthPrincipal actor) {

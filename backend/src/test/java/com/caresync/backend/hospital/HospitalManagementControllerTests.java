@@ -106,11 +106,11 @@ class HospitalManagementControllerTests {
     }
 
     @Test
-    void publicRegistrationImmediatelyProvisionsHospitalAndFirstAdmin() throws Exception {
+    void publicRegistrationStartsPendingAndProvisionsOnlyAfterPlatformApproval() throws Exception {
         String response = mvc.perform(post("/api/v1/hospital-registrations")
                         .contentType(MediaType.APPLICATION_JSON).content(registrationJson("first-admin", "RegistrationPassphrase9!")))
                 .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.status").value("PENDING"))
                 .andExpect(jsonPath("$.hospitalId").exists())
                 .andExpect(jsonPath("$.adminUsername").value("first-admin"))
                 .andReturn().getResponse().getContentAsString();
@@ -119,17 +119,40 @@ class HospitalManagementControllerTests {
         assertEquals(1, hospitals.count());
         Hospital hospital = hospitals.findAll().getFirst();
         HospitalRegistration registration = registrations.findAll().getFirst();
-        assertEquals(HospitalStatus.APPROVED, hospital.getStatus());
+        assertEquals(HospitalStatus.PENDING, hospital.getStatus());
         assertNotNull(hospital.getHospitalId());
+        assertEquals(HospitalStatus.PENDING, registration.getStatus());
+        assertTrue(accounts.findByUsername("first-admin").isEmpty());
+        assertTrue(response.contains(registration.getId().toString()));
+
+        // Pending hospital must NOT appear in public login options
+        mvc.perform(get("/api/v1/hospitals"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isEmpty());
+
+        // Platform Super Admin approves -> provisions HOSPITAL_SUPER_ADMIN account & membership
+        String superAdminToken = createTokenAccount("platform-approver", "SUPER_ADMIN", null);
+        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/approve", registration.getId())
+                        .header("Authorization", "Bearer " + superAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED"));
+
+        // Duplicate approval must return 409 and NOT create duplicate accounts
+        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/approve", registration.getId())
+                        .header("Authorization", "Bearer " + superAdminToken))
+                .andExpect(status().isConflict());
+
+        Hospital approvedHospital = hospitals.findById(hospital.getId()).orElseThrow();
+        HospitalRegistration approvedReg = registrations.findById(registration.getId()).orElseThrow();
+        assertEquals(HospitalStatus.APPROVED, approvedHospital.getStatus());
+        assertEquals(HospitalStatus.APPROVED, approvedReg.getStatus());
+        assertNull(approvedReg.getAdminPasswordHash());
+        assertNotNull(approvedReg.getReviewedByAccountId());
         AuthAccount admin = accounts.findByUsername("first-admin").orElseThrow();
         assertEquals("HOSPITAL_SUPER_ADMIN", admin.getRole());
-        assertEquals(hospital.getHospitalId(), admin.getHospitalId());
+        assertEquals(approvedHospital.getHospitalId(), admin.getHospitalId());
         assertTrue(passwordEncoder.matches("RegistrationPassphrase9!", admin.getPasswordHash()));
-        assertEquals(HospitalStatus.APPROVED, registration.getStatus());
-        assertNull(registration.getAdminPasswordHash());
-        assertNull(registration.getReviewedByAccountId());
         assertTrue(memberships.findByAccount_Id(admin.getId()).isPresent());
-        assertTrue(response.contains(registration.getId().toString()));
     }
 
     @Test
@@ -665,11 +688,20 @@ class HospitalManagementControllerTests {
         String registrationId = createLegacyPendingRegistration("rejected-admin", "HospitalPassword9!");
         String centralToken = createTokenAccount("central-reviewer", "SUPER_ADMIN", null);
 
+        // Missing rejection reason must fail validation
         mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/reject", registrationId)
                         .header("Authorization", "Bearer " + centralToken))
+                .andExpect(status().isBadRequest());
+
+        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/reject", registrationId)
+                        .header("Authorization", "Bearer " + centralToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Missing valid license documentation\"}"))
                 .andExpect(status().isNoContent());
         mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/reject", registrationId)
-                        .header("Authorization", "Bearer " + centralToken))
+                        .header("Authorization", "Bearer " + centralToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Duplicate rejection attempt\"}"))
                 .andExpect(status().isConflict());
 
         assertEquals(0, accounts.findAll().stream().filter(a -> "rejected-admin".equals(a.getUsername())).count());
@@ -677,6 +709,7 @@ class HospitalManagementControllerTests {
         HospitalRegistration reviewed = registrations.findById(UUID.fromString(registrationId)).orElseThrow();
         assertNull(reviewed.getAdminPasswordHash());
         assertEquals(HospitalStatus.REJECTED, reviewed.getStatus());
+        assertEquals("Missing valid license documentation", reviewed.getRejectionReason());
         assertNotNull(reviewed.getReviewedAt());
         assertEquals(accounts.findByUsername("central-reviewer").orElseThrow().getId(), reviewed.getReviewedByAccountId());
         mvc.perform(get("/api/v1/hospitals")).andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
@@ -750,7 +783,7 @@ class HospitalManagementControllerTests {
                         .content("{\"name\":\"Sunrise Care\",\"code\":\"SUN-1\",\"type\":\"General Hospital\",\"address\":\"10 Main Rd\",\"email\":\"ops@sunrise.test\",\"timeZone\":\"Asia/Kolkata\"}"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.hospitalId").value(org.hamcrest.Matchers.matchesPattern("[0-9]{12}")))
-                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.status").value("PENDING"))
                 .andExpect(jsonPath("$.timeZone").value("Asia/Kolkata"))
                 .andExpect(jsonPath("$.setupToken").isNotEmpty())
                 .andReturn().getResponse().getContentAsString();
@@ -758,7 +791,7 @@ class HospitalManagementControllerTests {
         var step1Json = new tools.jackson.databind.ObjectMapper().readTree(step1Body);
         String hospitalId = step1Json.path("hospitalId").asText();
         String setupToken = step1Json.path("setupToken").asText();
-        Hospital persisted = hospitals.findByHospitalIdAndStatus(Long.parseLong(hospitalId), HospitalStatus.APPROVED)
+        Hospital persisted = hospitals.findByHospitalIdAndStatus(Long.parseLong(hospitalId), HospitalStatus.PENDING)
                 .orElseThrow();
         assertEquals("Asia/Kolkata", persisted.getTimeZone());
 
@@ -771,16 +804,30 @@ class HospitalManagementControllerTests {
                 .andExpect(status().isForbidden());
         assertTrue(accounts.findByUsername("hijacker").isEmpty());
 
-        // Valid initial Super Admin creation associates admin with hospital UUID and ID
-        mvc.perform(post("/api/v1/hospital-registrations/{hospitalId}/super-admin", hospitalId)
+        // Valid initial Super Admin setup stores credentials as PENDING awaiting Platform Super Admin approval
+        String step2Body = mvc.perform(post("/api/v1/hospital-registrations/{hospitalId}/super-admin", hospitalId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"setupToken":"%s","adminUsername":"sunrise-admin","adminPassword":"StrongPassword12!","adminFullName":"Dr. Sunrise","roleAccounts":[{"username":"sunrise-ops","password":"AdminPassword12!","role":"HOSPITAL_ADMIN"},{"username":"sunrise-doctor","password":"DoctorPassword12!","role":"DOCTOR"},{"username":"sunrise-nurse","password":"NursePassword12!","role":"NURSE"},{"username":"sunrise-staff","password":"StaffPassword12!","role":"STAFF"}]}
                                 """.formatted(setupToken)))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.status").value("PENDING"))
                 .andExpect(jsonPath("$.hospitalId").value(hospitalId))
-                .andExpect(jsonPath("$.adminUsername").value("sunrise-admin"));
+                .andExpect(jsonPath("$.adminUsername").value("sunrise-admin"))
+                .andReturn().getResponse().getContentAsString();
+
+        String regId = new tools.jackson.databind.ObjectMapper().readTree(step2Body).path("registrationId").asText();
+        assertTrue(accounts.findByUsername("sunrise-admin").isEmpty());
+
+        // Platform Super Admin approves -> provisions HOSPITAL_SUPER_ADMIN and all 4 starter role accounts
+        String approverToken = createTokenAccount("two-step-approver", "SUPER_ADMIN", null);
+        mvc.perform(post("/api/v1/platform/hospital-registrations/{id}/approve", regId)
+                        .header("Authorization", "Bearer " + approverToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED"));
+
+        persisted = hospitals.findByHospitalIdAndStatus(Long.parseLong(hospitalId), HospitalStatus.APPROVED)
+                .orElseThrow();
 
         AuthAccount admin = accounts.findByUsername("sunrise-admin").orElseThrow();
         assertEquals("HOSPITAL_SUPER_ADMIN", admin.getRole());

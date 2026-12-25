@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hospital_management/core/auth/online_hospital_session.dart';
 import 'package:hospital_management/core/auth/session_service.dart';
@@ -102,28 +105,34 @@ final patientListProvider =
       (hmsSession.isAuthenticated &&
           (hmsSession.user?.isHospitalScopedRemote ?? false) &&
           backendConfigured);
-  if (online) {
-    try {
-      final syncResult =
-          await ref.read(patientSyncCoordinatorProvider).synchronize();
-      ref.read(patientSyncNoticeProvider.notifier).state = syncResult.error;
-    } catch (error) {
-      // A server outage does not block the local offline-first patient list,
-      // but keep the retry outcome available to patient screens.
-      ref.read(patientSyncNoticeProvider.notifier).state =
-          'Patient data remains saved locally. Retry failed: $error';
-    }
-    guard.assertStillActive(
-      'Discarded stale patient list sync after hospital switch.',
-    );
-  }
   final query = ref.watch(patientSearchQueryProvider);
   final page = ref.watch(patientListPageProvider);
   final repo = ref.watch(patientRepositoryProvider);
+  final trimmedQuery = query.trim();
 
-  final patients = query.isEmpty
+  // Do NOT block displaying locally cached patients while waiting for remote sync.
+  // Trigger background sync only on the default unfiltered first page.
+  if (online && trimmedQuery.isEmpty && page == 0) {
+    unawaited(() async {
+      try {
+        final syncResult =
+            await ref.read(patientSyncCoordinatorProvider).synchronize();
+        if (guard.isStillActive) {
+          ref.read(patientSyncNoticeProvider.notifier).state = syncResult.error;
+        }
+      } catch (error) {
+        if (guard.isStillActive) {
+          ref.read(patientSyncNoticeProvider.notifier).state =
+              'Patient data remains saved locally. Retry failed: $error';
+        }
+      }
+    }());
+  }
+
+  final patients = trimmedQuery.isEmpty
       ? await repo.getAll(limit: _kPageSize, offset: page * _kPageSize)
-      : await repo.search(query, limit: _kPageSize, offset: page * _kPageSize);
+      : await repo.search(trimmedQuery,
+          limit: _kPageSize, offset: page * _kPageSize);
   guard.assertStillActive(
     'Discarded stale patient list result after hospital switch.',
   );
@@ -172,6 +181,28 @@ class PatientMutationNotifier extends AsyncNotifier<void> {
 
   PatientRepository get _repo => ref.read(patientRepositoryProvider);
 
+  Future<void> _recordPatientAudit({
+    required String action,
+    required String details,
+    required String hospitalKey,
+  }) async {
+    try {
+      final user = ref.read(sessionProvider).user;
+      final actor = (user?.username.trim().isNotEmpty == true)
+          ? user!.username.trim()
+          : 'system';
+      await ref.read(appDatabaseProvider).hmsDao.insertAuditLog(
+            actor,
+            action,
+            'Patient',
+            details,
+            hospitalKey: hospitalKey,
+          );
+    } catch (e) {
+      debugPrint('Audit log write failed: $e');
+    }
+  }
+
   Future<Patient> createPatient(Patient patient) async {
     final guard = TenantRequestGuard(ref.read(activeHospitalKeyProvider));
     if (!guard.hasValidScope) {
@@ -187,6 +218,11 @@ class PatientMutationNotifier extends AsyncNotifier<void> {
           'Active hospital changed during patient creation.',
         );
       }
+      await _recordPatientAudit(
+        action: 'CREATE',
+        details: 'Registered patient record (${created.uhid})',
+        hospitalKey: guard.capturedHospitalKey!,
+      );
       ref.invalidate(patientListProvider);
       await _syncIfOnline(ref);
       if (!guard.isStillActive(ref.read(activeHospitalKeyProvider))) {
@@ -223,6 +259,11 @@ class PatientMutationNotifier extends AsyncNotifier<void> {
           'Active hospital changed during patient update.',
         );
       }
+      await _recordPatientAudit(
+        action: 'UPDATE',
+        details: 'Updated patient record (${updated.uhid})',
+        hospitalKey: guard.capturedHospitalKey!,
+      );
       ref.invalidate(patientListProvider);
       ref.invalidate(selectedPatientProvider(patient.id));
       await _syncIfOnline(ref);
@@ -260,6 +301,11 @@ class PatientMutationNotifier extends AsyncNotifier<void> {
           'Active hospital changed during patient archive.',
         );
       }
+      await _recordPatientAudit(
+        action: 'ARCHIVE',
+        details: 'Archived patient record (id: $id)',
+        hospitalKey: guard.capturedHospitalKey!,
+      );
       ref.invalidate(patientListProvider);
       await _syncIfOnline(ref);
       if (guard.isStillActive(ref.read(activeHospitalKeyProvider))) {

@@ -531,6 +531,29 @@ class HmsDao {
         created_at TEXT
       );
     ''');
+    // Ensure legacy Drift-created audit_logs tables have the columns required
+    // by insertAuditLog() and getAllAuditLogs() without dropping tamper-evidence
+    // columns (prev_hash, hash) or existing rows.
+    final auditCols =
+        (await db.customSelect('PRAGMA table_info(audit_logs)').get())
+            .map((r) => (r.data['name'] ?? '').toString().toLowerCase())
+            .toSet();
+    if (!auditCols.contains('hospital_key')) {
+      await db.customStatement(
+          'ALTER TABLE audit_logs ADD COLUMN hospital_key TEXT;');
+    }
+    if (!auditCols.contains('user_name')) {
+      await db.customStatement(
+          "ALTER TABLE audit_logs ADD COLUMN user_name TEXT NOT NULL DEFAULT 'system';");
+    }
+    if (!auditCols.contains('details')) {
+      await db.customStatement(
+          "ALTER TABLE audit_logs ADD COLUMN details TEXT NOT NULL DEFAULT '';");
+    }
+    if (!auditCols.contains('timestamp')) {
+      await db.customStatement(
+          "ALTER TABLE audit_logs ADD COLUMN timestamp TEXT NOT NULL DEFAULT '';");
+    }
 
     // 11. Suppliers Table
     await db.customStatement('''
